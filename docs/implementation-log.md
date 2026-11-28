@@ -7,10 +7,10 @@ keine Vollständigkeitsbehauptung bei ausgelassenen Prüfungen.
 
 ## B0 – Vorbereitung (28.11.2026)
 
-Die Arbeitsgrundlage wurde als Dateibaum vorbereitet: AGENTS.md, fünf
-Repository-Skills, Etappenplan und dieses Protokoll. Es wurde bewusst kein
-Java-Code, Build oder CI erstellt. R0 und sämtliche Implementierungstests
-sind noch offen.
+### Vorgeschichte des Ausgangsstands
+
+Die Arbeitsgrundlage mit AGENTS.md, fünf Repository-Skills, Etappenplan und
+diesem Protokoll wurde vor der Abnahme als Dateibaum und ZIP vorbereitet.
 
 Vorlagen: `gretl-runtime` (AGENTS.md, simplify-change, review-change),
 `hop-raster-type-plugin`, `hop-vector-raster-plugin`,
@@ -19,40 +19,47 @@ Vorlagen: `gretl-runtime` (AGENTS.md, simplify-change, review-change),
 Die Regeln wurden auf die Rasterbibliothek zugeschnitten; projektspezifische
 Maven/Hop-/GRETL-Aufgaben wurden nicht übernommen.
 
-Das geplante Repository `edigonzales/raster-java` lieferte beim Zugriff via
-GitHub-Connector 404; der Connector stellt keine Repository-Erstellung zur
-Verfügung. Der vorbereitete Dateibaum ist deshalb noch nicht committed oder
-gepusht. Java-21-Release-Level und Native-25-Build sind Arbeitsvorgaben für
-R0, keine bereits nachgewiesene Kompatibilität.
+Für diese Vorbereitung wurden UTF-8, lokale Links, Skill-Frontmatter und
+Skill-Verweise in den neun Markdown-Dateien geprüft. Das ZIP wurde auf
+vollständige Einträge inklusive `.agents` und fehlerfreie Extraktion geprüft.
+Die Herstellerdokumentation zu Codex und OpenCode diente als Referenz für
+die gemeinsame Struktur und den Delegationsablauf.
 
-Strukturprüfung der neun Markdown-Dateien: UTF-8, relative Links,
-Skill-Frontmatter (Name/Description) und Skill-Referenzen in AGENTS.md
-geprüft; keine Fehler. Kein Produktbuild in B0 möglich oder vorgesehen.
+### Abnahme
 
-### B0 – Präzisierung des Abschlussprozesses
+Ausgangscommit `bb6dcf5` mit leerem Index-Diff und sauberem Arbeitsbaum.
+`git switch -c codex/b0` legte den Etappenbranch an. Der B0-Diff überarbeitet
+die neun Markdown-Dateien und hält den Abschlussablauf in AGENTS.md fest.
 
-Der Ablauf wurde an die vorgegebene Phasenfolge angepasst: unabhängiger
-Review vor Vereinfachungsreview, Rücksprung zu den Tests und Wiederholung
-beider Reviews nach Korrekturen, Statusaktualisierung und Commit vor der
-nächsten beauftragten Phase. AGENTS.md ist verbindlich; der Etappenplan
-visualisiert den Ablauf, die beiden Review-Skills präzisieren ihn.
-Die neun Markdown-Dateien wurden erneut auf UTF-8, lokale Links und
-Skill-Frontmatter geprüft. Das ist eine Strukturprüfung, kein unabhängiger
-Review. B0 bleibt bis zu unabhängigem Review und Commit offen. Kein
-Produktbuild, Push oder Merge ausgeführt.
+- `git status --short --branch`, `git ls-files` und `git diff --check HEAD`
+  bestätigten den Dokumentationsumfang und einen Diff ohne Whitespace-Fehler.
+  Ein einmaliger Python-Aufruf prüfte elf reguläre Dateien, neun
+  UTF-8-Markdown-Dateien, 17 lokale Links samt Ankern und fünf Skill-Verweise.
+  `ruby -rpsych` bestätigte für alle fünf Skills gültiges YAML-Frontmatter und
+  die Übereinstimmung von Namen und Verzeichnissen.
+- Die offizielle Dokumentation von Codex und OpenCode bestätigt `AGENTS.md`,
+  `.agents/skills/` und unabhängige Subagentenkontexte. Codex CLI `0.160.0`
+  erkannte die Projektanweisungen mit `codex debug prompt-input` und alle fünf
+  Skill-Pfade über `skills/list` in `codex app-server --stdio`. Die beiden
+  unabhängigen Reviews liefen in separaten Codex-Agentenkontexten.
+- OpenCode `2.0.28` meldete mit `opencode api --param "location[directory]=$PWD" skill.list`
+  alle fünf Repository-Skill-Pfade. `agent.list` mit demselben Parameter und
+  `opencode debug agents` zeigten die Subagenten General und Explore. Der
+  erste Versuch mit `--standalone` ergab leere Listen. Die Abfragen des
+  laufenden lokalen Dienstes waren erfolgreich. Für das Einlesen der
+  Projektanweisungen in einen OpenCode-Modellturn und die Kinddelegation
+  diente die Herstellerdokumentation als Nachweis.
+- Die vier Quellrepositories und die genannten Dateien wurden über die
+  GitHub-Repository- und Tree-API verifiziert. Der Etappenplan behält die
+  Lizenzprüfung für jede konkrete spätere Übernahme bei.
+- Der erste unabhängige Review fand eine mehrdeutige Behandlung von
+  `PixelIsPoint`. Das anschliessende Vereinfachungsreview empfahl einen
+  eindeutigen Fehlerpfad und weniger doppelte Prozessvorgaben. R0 verlangt
+  jetzt die Ablehnung nicht unterstützter Georeferenzierung und prüft
+  `PixelIsPoint` und `ModelTransformationTag` mit Negativ-Fixtures. Die
+  korrigierte Fassung bestand die wiederholten Pflichtprüfungen. Der zweite
+  unabhängige Review und das anschliessende Vereinfachungsreview ergaben am
+  selben Stand keine offenen relevanten Befunde.
 
-### B0 – Gemeinsames Paket für Codex und OpenCode
-
-Die gemeinsame Repository-Struktur wurde anhand der offiziellen Dokumentation
-beider Werkzeuge überprüft (28.11.2026; Links in README.md). AGENTS.md und
-`.agents/skills/` werden von beiden unterstützt. Keine doppelten Skill-Dateien,
-keine Symlinks, keine tool-spezifische Projektkonfiguration. Unabhängige
-Delegation, Sichtbarkeit neuer Dateien und Umgang mit einem leeren Repository
-wurden präzisiert. Lokale Skills und Subagents müssen in der verwendeten
-Installation verfügbar sein.
-
-Die neun Markdown-Dateien und das ZIP wurden auf UTF-8, gültige relative Links,
-Skill-Frontmatter, vollständige Einträge (inkl. `.agents`) und fehlerfreie
-Extraktion geprüft. Codex und OpenCode wurden hier nicht tatsächlich gestartet;
-ein unabhängiger Review und der B0-Commit stehen weiterhin aus. Kein Java-Code,
-Build oder CI ergänzt.
+B0 ist abgenommen. Java-21-Laufzeitprüfung, Produktbuild, GDAL-Referenzabnahme,
+Messungen, CI und Native-Image-Abnahme sind Gegenstand von R0.

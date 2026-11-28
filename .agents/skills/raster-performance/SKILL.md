@@ -15,8 +15,10 @@ Miss ohne konkurrierende Builds, Tests oder Benchmarks. Halte Hardware,
 OS/Architektur, JDK/GraalVM, Heap-Optionen, Dateityp, Sample-Typ, Tile-Grösse,
 Kompression/Predictor, Window-Muster, Wiederholungen, Warm-up und
 Streuung fest. Unterscheide Cold Start und Warmbetrieb; dokumentiere den
-Datei-/HTTP-Cache-Zustand. Vergleiche mit GDAL oder bisheriger Implementierung
-unter gleicher Aufgabe; Setup und Datenkopien im passenden Messumfang belassen.
+Datei-/HTTP-Cache-Zustand. Vergleiche dieselbe Aufgabe mit der gewählten
+Baseline. GDAL oder die bisherige Implementierung eignen sich als Referenz,
+wenn sie dieselbe Aufgabe abdecken. Setup und Datenkopien gehören in den
+Messumfang, soweit sie Teil der gemessenen Aufgabe sind.
 
 Erfasse Wandzeit, Durchsatz, peak RSS (nicht nur Java-Heap), gegebenenfalls
 temporären Plattenbedarf, HTTP-Requestzahl und übertragene Bytes. Prüfe kleine

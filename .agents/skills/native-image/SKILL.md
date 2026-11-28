@@ -15,14 +15,15 @@ Pfade; nötige Reachability-Metadaten gehören zur Bibliothek und nicht zur
 Konfiguration des Konsumenten.
 
 1. Dokumentiere konkrete JDK-/GraalVM-Version, Plattform/Architektur und
-   tatsächlich aufgelöste Runtime-Dependencies. Verwende ab R0 die kanonischen
-   Gradle-Tasks `check`, `nativeCompile`, `nativeTest`.
+   tatsächlich aufgelöste Runtime-Dependencies. Führe die Pflichtbefehle aus
+   [AGENTS.md](../../../AGENTS.md#korrektheit-build-und-tests) aus.
 2. Führe das erzeugte CLI-Binary selbst aus (kein JVM-Fallback). Prüfe positive
    und negative Fälle für den beauftragten Funktionsumfang gegen dieselben
    unabhängigen Fixtures wie unter HotSpot. Vergleiche echte numerische Werte,
    Metadaten, Fehler und erzeugte Dateien; nicht nur Build-Erfolg oder Exit 0.
-3. Sobald unterstützt, teste jeden Codec, beide Endianness, BigTIFF, lokale
-   und HTTP(S)-Quellen, CRS-Ressourcen und COG-Ausgabe. Prüfe HTTPS inkl.
+3. Decke die betroffenen unterstützten Varianten ab. Dazu gehören je nach
+   Etappe Codecs, beide Byte-Reihenfolgen, BigTIFF, lokale und HTTP(S)-Quellen,
+   CRS-Ressourcen und COG-Ausgabe. Prüfe bei HTTP(S)-Änderungen HTTPS inkl.
    Zertifikatsvalidierung im geeigneten Integrationstest. Führe Tests ohne
    installierte GIS- oder Codec-Laufzeitbibliotheken durch.
 4. Prüfe die Java-21-Bibliothekskompatibilität separat mit einer echten JVM,

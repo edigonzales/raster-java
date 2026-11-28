@@ -7,8 +7,9 @@ description: Verify actual TIFF, BigTIFF, GeoTIFF and COG raster semantics, code
 
 Bestimme den betroffenen Vertrag und wähle die kleinste geeignete Fixture.
 Prüfe nur relevante, unterstützte Varianten; für nicht unterstützte Varianten
-muss ein klarer Fehler oder ein explizit dokumentierter Metadaten-only-Pfad
-vorliegen. Erweiterung des Umfangs ist kein impliziter Auftrag.
+muss ein klarer Fehler oder ein explizit dokumentierter Teilumfang vorliegen.
+Bei nicht unterstützter Georeferenzierung kann etwa der Zugriff im Pixelraum
+verfügbar bleiben. Erweiterung des Umfangs ist kein impliziter Auftrag.
 
 - TIFF/BigTIFF: beide Byte-Reihenfolgen, Inline-/Offset-IFD-Werte, unsigned
   Offsets und Counts, Grenzen, Zyklen/ungültige Verweise, Tiles/Strips,
@@ -39,6 +40,7 @@ vorliegen. Erweiterung des Umfangs ist kein impliziter Auftrag.
   Temporäre Dateien und Ressourcen zuverlässig entfernen. Keine Tests, die
   nur die eigene Implementierung gegen sich selbst prüfen.
 
-Verwende deterministische GDAL-erzeugte Dateien und unabhängige Erwartungen.
-GDAL ist Testwerkzeug, keine Runtime-Abhängigkeit. Dokumentiere tatsächlich
+Verwende kleine deterministische Fixtures und unabhängige Erwartungen. Nutze
+GDAL zur Fixture-Erzeugung und zum Referenzvergleich, wo es die Variante
+abdeckt. GDAL bleibt ein Entwicklungs- und Testwerkzeug. Dokumentiere tatsächlich
 verglichene Werte, Toleranzen und Formatgrenzen im Etappenprotokoll.

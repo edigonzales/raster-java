@@ -23,9 +23,11 @@ Konsument ist `pointcloud-java`, danach `terrainvis` und später Apache Hop.
 
 ## Verbindlicher Abschluss jeder Etappe
 
-1. Implementiere ausschliesslich den beauftragten Umfang.
-2. Führe die gezielten Tests und alle für die Etappe erforderlichen
-   Pflichtprüfungen aus (ab R0 einschliesslich Native-Image-Abnahme).
+1. Bearbeite ausschliesslich den beauftragten Umfang. Fachliche und
+   prozessuale Änderungen an der Dokumentation gehören zum Prüfstand.
+2. Führe die gezielten Tests und die Pflichtprüfungen der Etappe aus.
+   Für [B0](docs/roadmap.md#b0--vorbereitung) sind das Dokumentations- und
+   Strukturprüfungen, ab R0 gehört die Native-Image-Abnahme dazu.
 3. Beauftrage einen unabhängigen Review gemäss `review-change` in einem
    separaten Agentenkontext. Warte auf den vollständigen Befund.
 4. Führe anschliessend das Vereinfachungsreview gemäss `simplify-change` aus.
@@ -35,16 +37,13 @@ Konsument ist `pointcloud-java`, danach `terrainvis` und später Apache Hop.
    und beide Reviews am korrigierten Stand. Eine Selbstprüfung ersetzt
    keinen unabhängigen Review; ist dieser nicht möglich, bleibt die Etappe offen.
 6. Erst wenn alle Pflichtprüfungen erfolgreich und alle relevanten Befunde
-   behoben oder nachvollziehbar widerlegt sind, aktualisiere das
-   Etappenprotokoll und die betroffene Dokumentation.
+   behoben oder nachvollziehbar widerlegt sind, ergänze den Abschluss im
+   Etappenprotokoll und aktualisiere allfällige Statusangaben in der Dokumentation.
 7. Committe die abgeschlossene Etappe eigenständig.
 8. Beginne erst danach die nächste bereits beauftragte Etappe, ohne erneut
    eine Benutzerfreigabe einzuholen.
 
-Für B0 gelten dieselben Abschlussregeln mit Dokumentations- und
-Strukturprüfungen statt Produktbuild und Native-Tests. Kein Push, Merge oder
-Release ohne ausdrücklichen Auftrag. Nutze die vorhandenen Skills und
-Standardwerkzeuge; kein zusätzliches Workflow- oder Gate-Framework.
+Nutze die vorhandenen Skills und Standardwerkzeuge für die Abnahme.
 
 ## Architektur
 
@@ -108,11 +107,11 @@ Verbraucher im erlaubten Umfang an; keine Legacy-Pfade auf Vorrat.
 
 Diese AGENTS.md und `.agents/skills/<name>/SKILL.md` sind die gemeinsame
 Quelle der Repository-Anweisungen und Skills für beide Werkzeuge. Starte
-Codex oder OpenCode im Repository-Stamm. Lade die jeweils relevanten Skills
-über die native Skill-Funktion oder lies die verlinkte SKILL.md direkt, wenn
-keine Skill-Funktion verfügbar ist. Die Auslöser gelten auch dann, wenn ein
-Skill nicht automatisch angeboten wird. Bei Namenskonflikten verwende die
-Datei dieses Repositories, nicht eine gleichnamige globale Skill-Version.
+Codex oder OpenCode im Repository-Stamm. Verwende die native Skill-Funktion,
+wenn sie die Definition aus diesem Repository anbietet. Bei fehlender
+Erkennung oder bei Namenskonflikten gilt die verlinkte `SKILL.md` des
+Repositories. Lies sie direkt, soweit die Berechtigungen das zulassen.
+Die Auslöser gelten unabhängig von der automatischen Erkennung.
 
 Für unabhängige Reviews nutze die native Subagent-/Delegationsfunktion des
 jeweiligen Werkzeugs in einem eigenen Kontext. Übermittle Auftrag,

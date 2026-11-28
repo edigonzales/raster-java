@@ -4,29 +4,19 @@ Schlanke Java-Bibliothek für GeoTIFF, BigTIFF und Cloud Optimized GeoTIFF.
 Ziel: numerische Raster ohne schwergewichtiges GIS-Framework, ohne zwingende
 CRS-Datenbank und mit GraalVM-Native-Image-Kompatibilität.
 
-**Status:** B0 – vorbereiteter Entwicklungsrahmen, noch keine Implementierung.
+**Status** — B0 abgeschlossen. Die Implementierung beginnt mit R0.
 
 ## Einstieg mit Codex oder OpenCode
 
-Die Dateien gehören direkt in den Repository-Stamm (einschliesslich des
-versteckten Ordners `.agents`). Beide Werkzeuge unterstützen AGENTS.md und
-`.agents/skills/`; es gibt nur eine gemeinsame Skill-Sammlung. Keine
-zusätzliche Projektkonfiguration erforderlich, sofern die lokale Installation
-Projektanweisungen, Skills und unabhängige Agentendelegation zulässt.
+Starte die Sitzung im Repository-Stamm. Codex und OpenCode verwenden dort
+dieselbe `AGENTS.md` und dieselben Skills unter `.agents/skills/`. Die lokale
+Installation muss Lesezugriff und für den Etappenabschluss unabhängige
+Agentendelegation erlauben.
 
-Starte eine neue Sitzung im Repository-Stamm. Lass zuerst B0 gemäss AGENTS.md
-prüfen, unabhängig reviewen und committen; beginne R0 erst bei ausdrücklichem
-Auftrag. Ein möglicher Einstiegsprompt lautet:
+- Codex. [AGENTS.md](https://developers.openai.com/codex/guides/agents-md), [Skills](https://developers.openai.com/codex/skills), [Subagents](https://developers.openai.com/codex/subagents)
+- OpenCode. [Instructions](https://opencode.ai/docs/instructions/), [Skills](https://opencode.ai/docs/skills/), [Agents](https://opencode.ai/docs/agents/)
 
-> Lies AGENTS.md und den Etappenplan. Schliesse ausschliesslich B0 gemäss dem
-> verbindlichen Ablauf ab. Nutze die Repository-Skills und einen unabhängigen
-> Reviewer. Kein Java-Code, kein Build, kein Push oder Merge.
-
-Dokumentation zur lokalen Erkennung:
-[Codex – Skills](https://developers.openai.com/codex/skills),
-[Codex – AGENTS.md](https://developers.openai.com/codex/guides/agents-md),
-[OpenCode – Skills](https://opencode.ai/docs/skills/),
-[OpenCode – Instructions](https://opencode.ai/docs/instructions/).
+## Projektdokumentation
 
 - [Etappenplan und Produktumfang](docs/roadmap.md)
 - [Repository-Anweisungen und Skills](AGENTS.md)

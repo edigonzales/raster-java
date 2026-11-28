@@ -1,8 +1,7 @@
 # Raster Java – Produktumfang und Etappen
 
-Stand: 28. November 2026. Dieses Dokument definiert die vorgeschlagene
-Arbeitsgrundlage. Nur die ausdrücklich beauftragte Etappe ist auszuführen.
-B0 ist die reine Vorbereitung; die eigentliche Implementierung beginnt mit R0.
+Dieser Plan definiert die Etappen und ihre Reihenfolge. Die Implementierung
+beginnt mit R0 nach ausdrücklichem Auftrag.
 
 ## Ziel und Grenzen
 
@@ -13,13 +12,14 @@ nicht ohne separate Abnahme verändert werden.
 
 - Bibliothek als JAR; kleine CLI als Beispiel, Diagnose und Abnahme für JVM
   und Native Image. Kein eigenes Anwendungsframework.
-- Java 25 als Build-/GraalVM-Referenz, angestrebtes Library-Release-Level 21
-  wegen der aktuellen Hop-Buildvorgabe. R0 prüft diese Entscheidung praktisch.
+- JDK 25 für den Build und GraalVM 25 für Native Image. Java 21 ist das
+  angestrebte Library-Release-Level mit Blick auf Hop. R0 prüft es auf einer
+  Java-21-JVM. [Apache Hop – Java-Voraussetzungen](https://hop.apache.org/manual/latest/getting-started/hop-download-install.html)
 - JDK als Basis, optional nur eine begründete ZSTD-Dependency im ersten
   Produktumfang (Aircompressor Pure Java, kompatible Version in R1 ermitteln).
 - numerische Datentypen ohne stillen Präzisionsverlust, Multiband und
   verlustfreie RGB/RGBA; Tiles/Strips, Window-Reads, Overviews, lokales/HTTP-I/O.
-- Codecs V1: NONE, DEFLATE/ZLib (TIFF-Tags 8 und 32946), LZW, ZSTD.
+- Codecs V1: NONE, DEFLATE (zlib, `Compression` 8 und 32946), LZW, ZSTD.
   Predictor 1, 2, 3 in den jeweils gültigen Kombinationen. JPEG, PackBits,
   LERC, WebP, JPEG 2000, CCITT und weitere Codecs bleiben ausserhalb von V1.
 - GeoKeys als eigenständige Metadaten; kleiner optional erweiterbarer
@@ -35,10 +35,10 @@ nicht ohne separate Abnahme verändert werden.
 
 | Etappe | Lieferumfang |
 |---|---|
-| B0 | AGENTS.md, gemeinsame Codex-/OpenCode-Skills, Etappenplan und Etappenprotokoll. Kein Java-Code, kein Build. |
+| B0 | [Projektvorbereitung und Abnahme](#b0--vorbereitung). |
 | R0 | Kleiner lokaler, numerischer TIFF-/GeoTIFF-Reader, CLI und echtes Native Binary. |
-| R1 | Numerischer Reader: BigTIFF, weitere Typen, Multiband, LZW/ZSTD, Predictor 2/3. |
-| R2 | Vollständigeres GeoTIFF-Metadatenmodell, GeoKeys, CRS-Katalog, NoData, PixelIsPoint, relevante WKT-Semantik. |
+| R1 | Reader: BigTIFF, weitere numerische Typen, Multiband und verlustfreies RGB/RGBA, LZW/ZSTD, Predictor 2/3. |
+| R2 | Vollständigeres GeoTIFF-Metadatenmodell über die Grundmetadaten aus R0 hinaus, GeoKeys, CRS-Katalog, NoData-Semantik, PixelIsPoint und relevante WKT-Semantik. |
 | R3 | Remote-COG, Overviews, begrenzter Cache, HTTP Range und parallele Window-Reads. |
 | R4 | Eigener TIFF-/BigTIFF-/COG-Writer auf Basis des vorhandenen Hop-Codes; gemeinsame Codecs/Tagdefinitionen. |
 | R5 | Benötigte Rasteroperationen: Sampling, Clip, Nearest/Bilinear/Max, Grid-Alignment, NoData-Verträge. |
@@ -46,24 +46,48 @@ nicht ohne separate Abnahme verändert werden.
 | R7 | terrainvis: Integration und Regression grosser/paralleler Raster-Workloads. |
 | R8 | Apache Hop: separates Integrationsaudit, bestehende Reprojektion/JPEG/Paletten bei Bedarf im bisherigen Backend erhalten. |
 
-Der genaue Umfang und die Abnahme späterer Etappen werden vor ihrer
-Beauftragung konkretisiert. Keine vorsorgliche Implementierung.
+Der genaue Umfang und die Abnahme von R1 bis R8 werden vor Beauftragung
+der jeweiligen Etappe konkretisiert.
+
+## B0 – Vorbereitung
+
+B0 umfasst die Projektanweisungen, die fünf gemeinsamen Repository-Skills,
+den Etappenplan, das Etappenprotokoll und den README-Einstieg. Prüfe für die
+Abnahme den vollständigen Dokumentationsstand und Dateibaum.
+
+- Prüfe Umfang, Abhängigkeiten und Abnahmekriterien der Etappen sowie die
+  Konsistenz der Vorgaben in Plan, AGENTS.md und Skills.
+- Prüfe UTF-8, lokale Markdown-Links, die Skill-Verweise, Frontmatter und
+  Übereinstimmung von Skill-Namen und Verzeichnissen. Prüfe den Git-Diff auf
+  Whitespace-Fehler und den Dateibaum auf Einhaltung des B0-Umfangs.
+- Gleiche Erkennung von `AGENTS.md` und `.agents/skills/` sowie unabhängige
+  Delegation mit der offiziellen Dokumentation beider Werkzeuge ab. Halte fest,
+  welche Funktionen lokal belegt sind. [Herstellerdokumentation](../README.md#einstieg-mit-codex-oder-opencode)
+
+B0 enthält keine Implementierung, Build-Konfiguration oder CI. Für Reviews,
+Protokoll und Commit gilt der [Etappenabschluss](../AGENTS.md#verbindlicher-abschluss-jeder-etappe).
 
 ## R0 – verbindlich kleiner Reader-Prototyp
 
 Ein Gradle-Groovy-Projekt mit Wrapper, Library und minimaler CLI ohne
-zusätzliche Runtime-Dependencies. Classic TIFF (Magic 42), Little und Big
-Endian, erster Haupt-IFD; Float32 IEEE, ein Band, Strips und Tiles,
-NONE und beide DEFLATE-Tags, Predictor 1. Lesen kleiner Windows über
-Blockgrenzen ohne Laden des gesamten Bildes.
+zusätzliche Runtime-Dependencies. Der Reader öffnet das Hauptbild aus dem
+ersten IFD eines lokalen Classic TIFF (Magic 42) in beiden Byte-Reihenfolgen.
+Unterstützt werden ein numerisches IEEE-Float32-Band, Strips und Tiles,
+`Compression` 1 (NONE), 8 und 32946 (DEFLATE) und Predictor 1. Window-Reads
+laden nur die überlappenden Rasterblöcke und liefern die angeforderten
+Float32-Werte zeilenweise von links oben im Window. Leere oder ausserhalb
+des Rasters liegende Windows werden mit einem eindeutigen Fehler abgelehnt.
 
-Grundlegende GeoTIFF-Metadaten: Breite/Höhe, Datentyp, Compression,
-Blockgrösse, `ModelPixelScaleTag`, `ModelTiepointTag`, einfache GeoKeys
-inkl. explizitem horizontalem EPSG-Code, GDAL_NODATA. Nordorientierte
-PixelIsArea-Georeferenzierung; affine Rotation/Shear und PixelIsPoint
-in R0 nicht stillschweigend als PixelIsArea interpretieren (R2).
-Nicht georeferenzierte TIFFs können als Pixelraster gelesen werden; keine
-CRS-Defaults erfinden. Keine CRS-Datenbank, kein allgemeines WKT-Parsing.
+Die Grundmetadaten umfassen Dimensionen, Datentyp, Kompression, Blockgrösse,
+einfache GeoKeys inklusive explizit hinterlegtem horizontalem EPSG-Code und
+`GDAL_NODATA`. NoData bleibt Metadatum, der Window-Read liefert die gespeicherten
+Werte. Unterstützt wird die nordorientierte Georeferenzierung für PixelIsArea
+mit `ModelPixelScaleTag` und `ModelTiepointTag`. Die Transformation bezieht
+sich auf die Pixelecken und berücksichtigt die Rasterkoordinaten des Tiepoints.
+TIFF ohne Georeferenzierung ist als Pixelraster lesbar. R0 lehnt Dateien mit
+PixelIsPoint, `ModelTransformationTag` oder einer anderen Georeferenzierung
+ausserhalb des unterstützten Umfangs mit einem eindeutigen Fehler ab.
+Es gibt keine CRS-Defaults, CRS-Datenbank oder allgemeines WKT-Parsing.
 BigTIFF, weitere Sample-Typen, Predictor 2/3, LZW/ZSTD, HTTP, automatische
 Overview-Auswahl, Writer und Reprojektion sind ausdrücklich ausserhalb R0.
 
@@ -71,21 +95,22 @@ Kleine API für Öffnen, Metadaten, Window-Read und Schliessen. CLI etwa
 `info`, `sample`, `stats` (definitive API und Syntax erst in R0). Keine
 Factories, Provider oder unabhängige Codec-/I/O-Frameworks auf Vorrat.
 
-Abnahme: JUnit, unabhängig erzeugte GDAL-Fixtures, echte Werte, NoData,
-Georeferenzierung, beide Byte-Reihenfolgen, beide Deflate-Tags, Strips/Tiles,
-Randblöcke und Window-Reads über mehrere Blöcke. Fehlerfälle für ungültige
-Offsets/Grössen, abgeschnittene/defekte Streams und unsupported Formate.
-Ein kleiner Window-Read auf einer grossen Datei darf nicht das ganze Raster
-laden. Reproduzierbare Standardtests ohne grosse Downloads; eine unabhängige
-GDAL-Abnahme und erste orientierende JVM-/Native-Messungen dokumentieren.
+Prüfe mit JUnit und kleinen, unabhängig erzeugten Fixtures echte Werte,
+NoData, die unterstützte Georeferenzierung sowie beide Byte-Reihenfolgen,
+beide DEFLATE-Werte, Strips, Tiles und Randblöcke. Teste Window-Reads über
+Blockgrenzen, den blockweisen Zugriff bei einem kleinen Window einer grossen
+Datei, ungültige Windows, fehlerhafte Offsets und Grössen, abgeschnittene oder
+defekte Streams, nicht unterstützte Formate und Ressourcenschluss. Prüfe die
+Ablehnung an Fixtures mit PixelIsPoint und `ModelTransformationTag`.
+Dokumentiere den unabhängigen GDAL-Referenzvergleich und erste
+JVM-/Native-Messungen.
 
-`./gradlew clean check`, `installDist`, `nativeCompile`, `nativeTest` und
-Ausführung des realen CLI-Binary mit den entsprechenden Fixtures. Test auf
-Java 21 für das gewählte Library-Release-Level. GraalVM 25 mit tatsächlicher
-Versionsangabe; Linux x86_64 als kanonische Native-CI-Plattform, macOS ARM64,
-Linux ARM64, Windows x86_64 als weitere Zielplattformen. Plattformen nicht
-als unterstützt bezeichnen, bevor Native-Tests tatsächlich dort gelaufen
-sind. R0 richtet sinnvolle Standard-CI ein; keine Infrastruktur auf Vorrat.
+Führe die [Gradle- und Native-Pflichtprüfungen](../AGENTS.md#korrektheit-build-und-tests)
+aus und prüfe das Library-JAR separat in einer echten Java-21-JVM. Halte die
+verwendete GraalVM-25-Version fest und führe die Native-Abnahme auf der
+kanonischen CI-Plattform Linux x86_64 aus. R0 richtet dafür Standard-CI ein.
+macOS ARM64, Linux ARM64 und Windows x86_64 sind weitere Zielplattformen.
+Eine Plattformfreigabe setzt dort ausgeführte Native-Tests voraus.
 
 ## Quellen für Code-Wiederverwendung
 
@@ -107,29 +132,3 @@ Externe Codecs/Parser bei Bedarf zuerst recherchieren und Lizenz des
 konkreten Quellcodes prüfen. Für übernommene/portierte Drittimplementierungen
 Quelle, Revision, Lizenz und erforderliche Notices dokumentieren. Die MIT-
 Lizenz des eigenen Repositories deckt nicht automatisch Drittcode ab.
-
-## Verbindlicher Abschluss jeder Etappe
-
-Der verbindliche Ablauf steht in [AGENTS.md](../AGENTS.md). Er gilt auch
-für B0; dessen Prüfungen betreffen nur Dokumentation und Dateistruktur.
-Ab R0 bleiben Standardtests, gezielte Regressionen, unabhängige
-Referenzvergleiche im beauftragten Umfang und der Native-Produktsmoke Pflicht.
-
-```mermaid
-flowchart TD
-    A[Implementieren] --> B[Gezielte Tests und Pflichtprüfungen]
-    B --> C[Unabhängiges Review]
-    C --> D[Vereinfachungsreview]
-    D --> E{Beanstandungen oder offene Pflichtprüfungen?}
-    E -->|Ja| F[Korrigieren und vereinfachen]
-    F --> B
-    E -->|Nein| G[Implementierungsstatus aktualisieren]
-    G --> H[Eigenständiger Commit]
-    H --> I[Nächste beauftragte Etappe]
-```
-
-Bei einer unauflösbaren Pflichtvoraussetzung bleibt die Etappe offen und
-wird der Blocker dokumentiert. Insbesondere ersetzt ein Selbstreview keinen
-unabhängigen Review. Keine nächste Etappe bei offenen relevanten Befunden
-oder fehlenden Pflichtprüfungen. Kein eigenes Gate-Framework und keine Tests
-von Tests.
