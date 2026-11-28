@@ -152,7 +152,7 @@ public final class RasterReader implements AutoCloseable {
                     if (compression == 1) {
                         readUncompressed(offset, buffer, transfer);
                     } else {
-                        decoder.read(new BlockInput(offset, bytes), expected, index,
+                        decoder.read(new TiffInput(file, offset, bytes), expected, index,
                                 predictor, buffer, previous, transfer);
                     }
                 }
@@ -312,33 +312,6 @@ public final class RasterReader implements AutoCloseable {
         };
     }
 
-    private final class BlockInput extends InputStream {
-        private long position;
-        private long remaining;
-
-        BlockInput(long offset, long bytes) {
-            this.position = offset;
-            this.remaining = bytes;
-        }
-
-        @Override
-        public int read() throws IOException {
-            byte[] single = new byte[1];
-            return read(single, 0, 1) < 0 ? -1 : Byte.toUnsignedInt(single[0]);
-        }
-
-        @Override
-        public int read(byte[] target, int start, int length) throws IOException {
-            if (length == 0) return 0;
-            if (remaining == 0) return -1;
-            int count = (int) Math.min(remaining, Math.min(length, BUFFER_BYTES));
-            TiffDirectory.readFully(file, position, ByteBuffer.wrap(target, start, count));
-            position += count;
-            remaining -= count;
-            return count;
-        }
-    }
-
     private static final class DeflateInput extends InflaterInputStream {
         DeflateInput(InputStream input, Inflater inflater, byte[] scratch) {
             super(input, inflater, 1);
@@ -366,7 +339,7 @@ public final class RasterReader implements AutoCloseable {
             inflater = compression == 8 || compression == 32946 ? new Inflater() : null;
         }
 
-        void read(BlockInput input, long expected, long index, int predictor,
+        void read(TiffInput input, long expected, long index, int predictor,
                 ByteBuffer buffer, int[] previous, Transfer transfer) throws IOException {
             try (InputStream decoder = switch (compression) {
                 case 5 -> new TiffLzwInputStream(input, compressed);
@@ -393,7 +366,7 @@ public final class RasterReader implements AutoCloseable {
                     }
                     completed += length;
                 }
-                if (decoder.read() != -1 || input.remaining != 0
+                if (decoder.read() != -1 || input.remaining() != 0
                         || (decoder instanceof DeflateInput deflate && !deflate.finishedExactly())) {
                     throw new IOException("Incorrect decoded size or trailing compressed data");
                 }

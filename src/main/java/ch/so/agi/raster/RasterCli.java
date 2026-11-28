@@ -1,7 +1,11 @@
 package ch.so.agi.raster;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.OptionalInt;
+import java.util.TreeMap;
 
 public final class RasterCli {
     private static final String USAGE = """
@@ -9,6 +13,8 @@ public final class RasterCli {
               raster info <file>
               raster sample <file> --col <column> --row <row> [--band <index>]
               raster stats <file> --window <column>,<row>,<width>,<height> [--band <index>]
+              raster crs <EPSG-code> [--catalog <file>]
+              raster compare-crs <file> --wkt <file> [--catalog <file>]
             Band indices are zero-based and default to 0.""";
 
     private RasterCli() {}
@@ -29,6 +35,13 @@ public final class RasterCli {
     private static String run(String[] args) throws IOException {
         if (args.length < 2) {
             throw new IllegalArgumentException(USAGE);
+        }
+        if (args[0].equals("crs")) {
+            String code = args[1].replaceFirst("(?i)^EPSG:", "");
+            var definition = catalogue(args, 2).resolve(Integer.parseInt(code));
+            return definition.map(crs -> "epsg=" + crs.epsg() + "\nname=" + line(crs.name())
+                    + "\nkind=" + crs.kind() + "\nunit=" + crs.unit() + "\naxes=" + String.join(",", crs.axes()))
+                    .orElse("epsg=unknown");
         }
         Path path = Path.of(args[1]);
         return switch (args[0]) {
@@ -61,8 +74,22 @@ public final class RasterCli {
                     yield stats(reader.readBand(band, col, row, width, height));
                 }
             }
+            case "compare-crs" -> {
+                require(args.length >= 4 && args[2].equals("--wkt"));
+                try (var reader = RasterReader.open(path)) {
+                    var comparison = catalogue(args, 4).compare(reader.metadata().geoKeys(),
+                            Files.readString(Path.of(args[3])));
+                    yield "horizontal=" + comparison.horizontal() + "\nvertical=" + comparison.vertical();
+                }
+            }
             default -> throw new IllegalArgumentException(USAGE);
         };
+    }
+
+    private static CrsCatalog catalogue(String[] args, int start) throws IOException {
+        if (args.length == start) return CrsCatalog.load();
+        require(args.length == start + 2 && args[start].equals("--catalog"));
+        return CrsCatalog.load(Path.of(args[start + 1]));
     }
 
     private static void require(boolean valid) {
@@ -91,19 +118,47 @@ public final class RasterCli {
         info.append("alpha=").append(metadata.alpha()).append('\n');
         info.append("layout=").append(metadata.tiled() ? "tiles" : "strips").append('\n');
         info.append("block=").append(metadata.blockWidth()).append(',').append(metadata.blockHeight()).append('\n');
-        info.append("epsg=").append(metadata.horizontalEpsg().isPresent()
-                ? Integer.toString(metadata.horizontalEpsg().getAsInt()) : "absent").append('\n');
+        info.append("epsg=").append(code(metadata.horizontalEpsg())).append('\n');
+        info.append("baseEpsg=").append(code(metadata.geoKeys().baseEpsg())).append('\n');
+        info.append("verticalEpsg=").append(code(metadata.geoKeys().verticalEpsg())).append('\n');
         info.append("noData=").append(metadata.noData().isPresent()
                 ? Double.toString(metadata.noData().getAsDouble()) : "absent").append('\n');
         info.append("georeferenced=").append(metadata.geoReference().isPresent());
         metadata.geoReference().ifPresent(geo -> {
-            info.append("\nrasterType=PixelIsArea");
+            info.append("\nrasterType=").append(metadata.rasterType());
             info.append("\norigin=").append(geo.west()).append(',').append(geo.north());
             info.append("\nstep=").append(geo.stepX()).append(',').append(geo.stepY());
             info.append("\nextent=").append(geo.west()).append(',').append(geo.south())
                     .append(',').append(geo.east()).append(',').append(geo.north());
+            info.append("\nfirstCenter=").append(geo.centerX(0)).append(',').append(geo.centerY(0));
+            info.append("\nlastCenter=").append(geo.centerX(metadata.width() - 1)).append(',')
+                    .append(geo.centerY(metadata.height() - 1));
         });
+        GeoKeys keys = metadata.geoKeys();
+        new TreeMap<>(keys.entries()).forEach((key, entry) -> {
+            info.append("\ngeoKey.").append(key).append('=');
+            info.append(switch (entry.type()) {
+                case SHORT -> Arrays.toString(keys.shorts(key));
+                case DOUBLE -> Arrays.toString(keys.doubles(key));
+                case ASCII -> line(keys.text(key).orElseThrow());
+            });
+        });
+        for (int band = 0; band < metadata.bandCount(); band++) {
+            var values = metadata.bands().get(band);
+            String prefix = "\nband." + band;
+            values.description().ifPresent(value -> info.append(prefix).append(".description=").append(line(value)));
+            values.scale().ifPresent(value -> info.append(prefix).append(".scale=").append(value));
+            values.offset().ifPresent(value -> info.append(prefix).append(".offset=").append(value));
+        }
         return info.toString();
+    }
+
+    private static String code(OptionalInt code) {
+        return code.isPresent() ? Integer.toString(code.getAsInt()) : "absent";
+    }
+
+    private static String line(String value) {
+        return value.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n");
     }
 
     private static String formatSample(SampleType type, double value) {

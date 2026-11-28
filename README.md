@@ -1,6 +1,6 @@
 # Raster Java
 
-**Status** — R1 auf macOS ARM64 abgenommen.
+**Status** — R2 auf macOS ARM64 abgenommen.
 
 Schlanke Java-Bibliothek für numerische Georaster. Der Reader liest lokale
 Classic TIFFs und BigTIFFs mit Strips oder Tiles, beiden Byte-Reihenfolgen
@@ -14,14 +14,14 @@ ZSTD sind auch Predictor 2 für Ganzzahlen und Predictor 3 für Float32
 und Float64 verfügbar. Kleine Ausschnitte greifen nur auf überlappende
 Blöcke zu.
 
-Für GeoTIFF unterstützt der Reader nordorientierte PixelIsArea-Raster mit PixelScale
-und Tiepoint. Die Metadaten enthalten die äusseren Rastergrenzen, die
-Rasterauflösung mit negativem Y-Schritt, skalare SHORT-GeoKeys und, falls
-vorhanden, einen expliziten horizontalen EPSG-Code. TIFFs ohne
-Georeferenzierung bleiben als Pixelraster lesbar. PixelIsPoint, affine
-Matrizen, Remote-I/O, Overviews, Reprojektion
-und Writer gehören zu späteren Etappen. Der Reader unterstützt die
-Standardorientierung und die Standard-Bitreihenfolge.
+Für GeoTIFF unterstützt der Reader nordorientierte Raster mit PixelScale
+und Tiepoint oder Modellmatrix. Er verwendet für PixelIsArea und
+PixelIsPoint die äusseren Pixelecken als gemeinsame Grid-Konvention. Die
+Metadaten enthalten Rastergrenzen, signierte Schritte, Pixelzentren,
+GeoKeys mit SHORT-, DOUBLE- und ASCII-Werten sowie explizite horizontale,
+vertikale und Basis-CRS-Codes. TIFFs ohne Georeferenzierung bleiben als
+Pixelraster lesbar. Rotation, Scherung, widersprüchliche Grids und
+interne Masken werden abgelehnt.
 
 ## Bibliothek
 
@@ -53,7 +53,10 @@ unsigned Typen enthält es die originalen Bits und `value(index)` liefert
 den vorzeichenlosen Zahlenwert exakt als `double`. `readFloat` liest das
 erste Float32-Band direkt als `float[]`. Die Reader-API liefert gespeicherte
 Samples einschliesslich NoData-Sentinels und NaN. `metadata().noData()`
-unterscheidet einen fehlenden Wert von explizitem NaN. Der Reader hält einen
+unterscheidet einen fehlenden Wert von explizitem NaN und liefert den
+Sentinel in der Genauigkeit des gespeicherten Sample-Typs. Die optionalen
+Bandbeschreibungen, Scale und Offset stehen in `metadata().bands()`.
+Window-Reads liefern die gespeicherten Werte. Der Reader hält einen
 Dateikanal offen und ist für jeweils einen Thread
 vorgesehen. Die unveränderlichen Metadaten bleiben nach `close()` verfügbar.
 Blocktabellen werden beim Öffnen strukturell geprüft. Vor der
@@ -81,6 +84,8 @@ sind dies die Xcode Command Line Tools.
 build/install/raster/bin/raster info input.tif
 build/install/raster/bin/raster sample input.tif --col 100 --row 200 --band 0
 build/native/nativeCompile/raster stats input.tif --window 100,200,32,16
+build/install/raster/bin/raster crs EPSG:2056
+build/native/nativeCompile/raster compare-crs input.tif --wkt coordinates.wkt
 ```
 
 `sample` und `stats` akzeptieren optional `--band` mit einem nullbasierten
@@ -91,6 +96,27 @@ NoData-Sentinels und Unendlichkeiten werden wie andere gespeicherte Werte
 behandelt. Wenn alle Samples NaN sind, sind auch Minimum, Maximum und Mittel
 NaN. Bei Fehlern gibt die CLI eine Meldung auf stderr aus und endet mit
 Exit-Code 1.
+
+## Koordinatenreferenzsysteme
+
+Der optionale `CrsCatalog` enthält EPSG:2056, 21781, 4326, 3857, 25832,
+5728 und 5729. Das Lesen von TIFFs benötigt den Katalog nicht. Er stellt
+CRS-Typ, Achsrichtungen und Einheiten bereit. WKT1 und WKT2 werden für die
+hinterlegten Formen anhand von Datum, Projektion, Parametern, Achsen und
+Einheiten erkannt. `compare-crs` gibt horizontalen und vertikalen Vergleich
+separat als `MATCH`, `DIFFERENT` oder `UNKNOWN` aus. Die Bibliothek stellt
+die ursprüngliche WKT-Zeichenfolge auch bei unbekannter Definition bereit.
+Ein positives Resultat setzt passende GeoTIFF-Modell- und Katalogtypen
+voraus. Widersprüchliche Basis-CRS, Einheiten und ungeprüfte explizite
+Definitionsparameter führen zu `UNKNOWN`.
+
+`crs` und `compare-crs` nehmen optional `--catalog <file>` entgegen.
+Die zusätzliche UTF-8-TSV-Datei verwendet je Zeile EPSG-Code, CRS-Typ
+(`PROJECTED`, `GEOGRAPHIC` oder `VERTICAL`), Einheit, kommaseparierte
+Achsrichtungen, Name und mindestens eine vollständige WKT-Definition.
+Zeilen mit `#` sind Kommentare. Jeder zusätzliche Code muss eindeutig
+sein. Der eingebettete Katalog enthält Daten aus dem EPSG Geodetic
+Parameter Dataset (Eigentümer IOGP), Version 12.029. [EPSG-Nutzungsbedingungen](https://epsg.org/terms-of-use.html)
 
 ## Referenzabnahme
 

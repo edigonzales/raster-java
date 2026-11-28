@@ -12,12 +12,12 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.HexFormat;
-import java.util.Map;
 import java.util.Random;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -153,7 +153,9 @@ class RasterReaderTest {
                 .write(dir.resolve("unknown-epsg.tif"));
         try (var reader = RasterReader.open(file)) {
             var m = reader.metadata();
-            assertEquals(Map.of(1024, 1, 1025, 1, 2048, 4150, 3072, 32000, 4096, 5729), m.geoKeys());
+            assertEquals(5, m.geoKeys().entries().size());
+            assertEquals(4150, m.geoKeys().baseEpsg().orElseThrow());
+            assertEquals(5729, m.geoKeys().verticalEpsg().orElseThrow());
             assertEquals(32000, m.horizontalEpsg().orElseThrow());
             assertEquals(new RasterMetadata.GeoReference(600, 900, 606, 894, 2, -3),
                     m.geoReference().orElseThrow());
@@ -178,7 +180,7 @@ class RasterReaderTest {
         }
         tiff.shorts(34735, 1, 1, 1, 2, 1024, 0, 1, 0, 2048, 0, 1, 4978).write(file);
         try (var reader = RasterReader.open(file)) {
-            assertEquals(4978, reader.metadata().geoKeys().get(2048));
+            assertEquals(4978, reader.metadata().geoKeys().shortValue(2048).orElseThrow());
             assertTrue(reader.metadata().horizontalEpsg().isEmpty());
         }
     }
@@ -258,7 +260,6 @@ class RasterReaderTest {
 
     @Test
     void rejectsUnsupportedAndInconsistentGeoreferencing() throws IOException {
-        reject(pixel().shorts(34735, 1, 1, 0, 1, 1025, 0, 1, 2), "point");
         reject(pixel().doubles(34264, 1), "matrix");
         reject(pixel().doubles(33920, 1), "legacy-matrix");
         reject(pixel().doubles(50844, 1), "rpc");
@@ -271,7 +272,92 @@ class RasterReaderTest {
         reject(pixel().shorts(34735, 1, 1, 0, 2, 1025, 0, 1, 1), "truncated-geokeys");
         reject(pixel().shorts(34735, 1, 1, 0, 1, 1026, 34737, 5, 0).ascii(34737, "x"), "invalid-ascii-reference");
         reject(pixel().shorts(34735, 1, 1, 0, 1, 1025, 34736, 1, 0).doubles(34736, 1), "geokey-type");
+        reject(pixel().shorts(34735, 1, 1, 0, 1, 1026, 0, 1, 4), "citation-type");
+        reject(pixel().shorts(34735, 1, 1, 0, 1, 3076, 34736, 1, 0).doubles(34736, 9001), "unit-type");
         reject(pixel().ascii(42113, "missing"), "invalid-nodata");
+    }
+
+    @Test
+    void readsPointGridAndRetainsReferencedGeoKeyValues() throws IOException {
+        Path file = pixel().shorts(34735, 1, 1, 1, 5,
+                        1024, 0, 1, 1, 1025, 0, 1, 2, 3072, 0, 1, 32767,
+                        65000, 34735, 2, 24, 65001, 34736, 2, 1, 100, 65535)
+                .doubles(34736, 10, 12.25, -3.5)
+                .doubles(33550, 2, 3, 0).doubles(33922, 1, 2, 0, 102, 194, 0)
+                .write(dir.resolve("point-keys.tif"));
+        try (var reader = RasterReader.open(file)) {
+            var metadata = reader.metadata();
+            assertEquals(RasterMetadata.RasterType.PixelIsPoint, metadata.rasterType());
+            var grid = metadata.geoReference().orElseThrow();
+            assertEquals(99, grid.west());
+            assertEquals(201.5, grid.north());
+            assertEquals(100, grid.centerX(0));
+            assertEquals(200, grid.centerY(0));
+            assertTrue(metadata.horizontalEpsg().isEmpty());
+            assertEquals(32767, metadata.geoKeys().shortValue(3072).orElseThrow());
+            assertEquals(1, metadata.geoKeys().minorRevision());
+            assertArrayEquals(new int[]{100, 65535}, metadata.geoKeys().shorts(65000));
+            assertArrayEquals(new double[]{12.25, -3.5}, metadata.geoKeys().doubles(65001));
+        }
+        Path latin = pixel().shorts(34735, 1, 1, 0, 1, 65002, 34737, 7, 2)
+                .ascii(34737, "x|a|b cd|").write(dir.resolve("ascii-key.tif"));
+        try (var reader = RasterReader.open(latin)) {
+            assertEquals("a|b cd", reader.metadata().geoKeys().text(65002).orElseThrow());
+        }
+    }
+
+    @Test
+    void readsNorthUpMatrixAndRejectsConflictingOrRotatedGrids() throws IOException {
+        double[] matrix = {2, 0, 0, 100, 0, -3, 0, 200, 0, 0, 1, 0, 0, 0, 0, 1};
+        Path file = pixel().doubles(34264, matrix).write(dir.resolve("north-up.tif"));
+        try (var reader = RasterReader.open(file)) {
+            assertEquals(new RasterMetadata.GeoReference(100, 200, 102, 197, 2, -3),
+                    reader.metadata().geoReference().orElseThrow());
+        }
+        reject(pixel().doubles(34264, matrix).doubles(33550, 2, 3, 0), "conflicting-matrix");
+        matrix[1] = .25;
+        reject(pixel().doubles(34264, matrix), "rotated-matrix");
+    }
+
+    @Test
+    void evaluatesNoDataInTheStoredTypeAndValidatesBandXml() throws IOException {
+        Path point = pixel().ascii(42113, "0.1")
+                .ascii(42112, """
+                        <GDALMetadata>
+                          <Item name="DESCRIPTION" sample="0" role="Description">Height &amp; quality</Item>
+                          <Item name="SCALE" sample="0" role="Scale" domain="derived">0.5</Item>
+                          <Item name="OFFSET" sample="0" role="offset">-5</Item>
+                          <Item name="NODATA_VALUES" sample="0">Some band metadata</Item>
+                          <Item name="NODATA_VALUES" domain="notes">Some dataset metadata</Item>
+                        </GDALMetadata>""")
+                .write(dir.resolve("band-metadata.tif"));
+        try (var reader = RasterReader.open(point)) {
+            var md = reader.metadata();
+            assertEquals((double) 0.1f, md.noData().orElseThrow());
+            assertTrue(md.isNoData(0.1f));
+            assertFalse(md.isValidSample(0.1f));
+            assertFalse(md.isValidSample(Double.NaN));
+            assertTrue(md.isValidSample(-2.5));
+            assertEquals("Height & quality", md.bands().getFirst().description().orElseThrow());
+            assertEquals(.5, md.bands().getFirst().scale().orElseThrow());
+            assertEquals(-5, md.bands().getFirst().offset().orElseThrow());
+            assertEquals(-2.5f, reader.readFloat(0, 0, 1, 1)[0]);
+        }
+        Path integer = pixel().remove(339).ascii(42113, "4294967295").write(dir.resolve("uint32-nodata.tif"));
+        try (var reader = RasterReader.open(integer)) {
+            assertEquals(4294967295d, reader.metadata().noData().orElseThrow());
+        }
+        reject(pixel().remove(339).ascii(42113, "4294967295.00000001"), "fractional-uint32-nodata");
+        reject(pixel().remove(339).ascii(42113, "-1"), "negative-uint32-nodata");
+        reject(pixel().ascii(42112, "<GDALMetadata><Item></GDALMetadata>"), "malformed-metadata");
+        reject(pixel().tag(42112, 2, 0, new byte[0]), "empty-metadata-tag");
+        byte[] xml = "<GDALMetadata/>".getBytes(StandardCharsets.UTF_8);
+        reject(pixel().tag(42112, 2, xml.length, xml), "unterminated-metadata-tag");
+        reject(pixel().ascii(42112, "<!DOCTYPE GDALMetadata><GDALMetadata/>"), "metadata-dtd");
+        reject(pixel().ascii(42112, "<GDALMetadata><Item name=\"NODATA_VALUES\">0 1</Item></GDALMetadata>"),
+                "mask-tuple");
+        reject(pixel().ascii(42112, "<GDALMetadata><Item name=\"NODATA_VALUES\" sample=\"-1\">0 1</Item></GDALMetadata>"),
+                "mask-tuple-explicit-dataset");
     }
 
     @Test

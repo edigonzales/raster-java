@@ -1,7 +1,9 @@
+import ch.so.agi.raster.CrsCatalog;
 import ch.so.agi.raster.RasterReader;
 import ch.so.agi.raster.RasterSamples;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 /** Standalone consumer of the distributable JAR, run with Java 21. */
@@ -9,6 +11,14 @@ class ReadRaster {
     public static void main(String[] args) throws Exception {
         if (Runtime.version().feature() != 21) {
             throw new IllegalStateException("Java 21 required, got " + Runtime.version());
+        }
+        if (args.length == 3 && args[0].equals("--crs")) {
+            try (var reader = RasterReader.open(Path.of(args[1]))) {
+                var comparison = CrsCatalog.load().compare(reader.metadata().geoKeys(),
+                        Files.readString(Path.of(args[2])));
+                System.out.println(comparison.horizontal() + "," + comparison.vertical());
+            }
+            return;
         }
         try (var reader = RasterReader.open(Path.of(args[0]));
                 var output = new DataOutputStream(System.out)) {

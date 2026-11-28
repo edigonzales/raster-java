@@ -129,10 +129,12 @@ def verify(cli_paths, java21, classpath, fixture, compression):
         if transform is not None:
             west, dx, shear_x, north, shear_y, dy = transform
             assert shear_x == shear_y == 0
-            assert info["rasterType"] == dataset.GetMetadataItem("AREA_OR_POINT").replace("Area", "PixelIsArea")
+            assert info["rasterType"] == "PixelIs" + dataset.GetMetadataItem("AREA_OR_POINT")
             assert floats(info["origin"]) == (west, north)
             assert floats(info["step"]) == (dx, dy)
             assert floats(info["extent"]) == (west, north + HEIGHT * dy, west + WIDTH * dx, north)
+            assert floats(info["firstCenter"]) == (west + dx / 2, north + dy / 2)
+            assert floats(info["lastCenter"]) == (west + (WIDTH - .5) * dx, north + (HEIGHT - .5) * dy)
         for col, row in [(0, 0), (15, 15), (16, 18), (34, 36)]:
             sample = float(run(cli, "sample", fixture, "--col", col, "--row", row))
             expected, _ = decode_samples(band, (col, row, 1, 1))
@@ -323,6 +325,122 @@ def verify_short_tile_offset(root, cli_paths, java21, classpath):
     print(f"{path.name}: exact GDAL window and CLI samples with SHORT TileOffsets")
 
 
+def crs(epsg):
+    reference = osr.SpatialReference()
+    reference.ImportFromEPSG(epsg)
+    return reference
+
+
+def create_metadata_fixture(path):
+    dataset = gdal.GetDriverByName("GTiff").Create(
+        str(path), 16, 16, 2, gdal.GDT_Float32, options=["PHOTOMETRIC=MINISBLACK", "GEOTIFF_VERSION=1.1"])
+    compound = osr.SpatialReference()
+    compound.SetCompoundCS("LV95 and LN02", crs(2056), crs(5728))
+    dataset.SetSpatialRef(compound)
+    dataset.SetGeoTransform((ORIGIN[0], STEP[0], 0, ORIGIN[1], 0, STEP[1]))
+    for index, name, scale, offset, raw in ((1, "Höhe & Qualität", 0.5, -5., 42.), (2, "Variance", 2.5, 1., 17.)):
+        band = dataset.GetRasterBand(index)
+        band.SetDescription(name)
+        band.SetScale(scale)
+        band.SetOffset(offset)
+        band.SetNoDataValue(0.1)
+        band.Fill(raw)
+        band.WriteRaster(0, 0, 1, 1, struct.pack("=f", 0.1))
+    band = dataset = None
+
+
+def verify_metadata_and_crs(root, cli_paths, java21, classpath):
+    path = root / "band-crs.tif"
+    create_metadata_fixture(path)
+    dataset = gdal.Open(str(path))
+    values = [dataset.GetRasterBand(index).ReadRaster(0, 0, 2, 1) for index in (1, 2)]
+    bits = [struct.unpack("=2I", raw) for raw in values]
+    expected = struct.pack(">4I", bits[0][0], bits[1][0], bits[0][1], bits[1][1])
+    assert subprocess.check_output([java21, "-cp", classpath, JAVA_SOURCE, path, "0", "0", "2", "1"]) == expected
+
+    reference = dataset.GetSpatialRef()
+    cases = {}
+    for format in ("WKT1_GDAL", "WKT2_2019"):
+        wkt = root / (format + ".wkt")
+        wkt.write_text(reference.ExportToWkt(["FORMAT=" + format]), encoding="utf-8")
+        cases[wkt] = ("MATCH", "MATCH")
+    bad_shift = root / "wrong-easting.wkt"
+    bad_shift.write_text(next(iter(cases)).read_text().replace("2600000", "2600001", 1),
+                         encoding="utf-8")
+    cases[bad_shift] = ("UNKNOWN", "MATCH")
+    wrong_units = root / "wrong-linear-unit.wkt"
+    original = crs(2056).ExportToWkt(["FORMAT=WKT1_GDAL"])
+    wrong_units.write_text(original.replace('UNIT["metre",1,', 'UNIT["metre",0.3048,'), encoding="utf-8")
+    cases[wrong_units] = ("UNKNOWN", "UNKNOWN")
+    compound = osr.SpatialReference()
+    compound.SetCompoundCS("LV95 and LHN95", crs(2056), crs(5729))
+    wrong_vertical = root / "other-height.wkt"
+    wrong_vertical.write_text(compound.ExportToWkt(["FORMAT=WKT2_2019"]), encoding="utf-8")
+    cases[wrong_vertical] = ("MATCH", "DIFFERENT")
+    pdal_shift = root / "pdal-with-datum-shift.wkt"
+    datum = 'AUTHORITY["EPSG","6150"]'
+    shifted = original.replace(datum, "TOWGS84[674.374,15.056,405.346,0,0,0,0]," + datum)
+    assert shifted != original
+    pdal_shift.write_text(shifted, encoding="utf-8")
+    cases[pdal_shift] = ("MATCH", "UNKNOWN")
+    for index, (stored, canonical, direction) in enumerate((
+            ("46.9524055555556", 46.952405555555565, 1),
+            ("7.43958333333333", 7.439583333333333, -1))):
+        assert stored in original
+        for ulps in (8, 9):
+            angle = canonical + direction * ulps * math.ulp(canonical)
+            boundary = root / f"lv95-angle-{index}-{ulps}.wkt"
+            boundary.write_text(original.replace(stored, str(angle)), encoding="utf-8")
+            cases[boundary] = ("MATCH" if ulps == 8 else "UNKNOWN", "UNKNOWN")
+    for file, expected in cases.items():
+        result = subprocess.check_output(
+            [java21, "-cp", classpath, JAVA_SOURCE, "--crs", path, file], text=True).strip()
+        assert tuple(result.split(",")) == expected, (file.name, result)
+
+    external = root / "external-crs.tsv"
+    wkt = crs(32632).ExportToWkt(["FORMAT=WKT2_2019"])
+    external.write_text("32632\tPROJECTED\tmetre\teast,north\tWGS 84 / UTM zone 32N\t" + wkt + "\n", encoding="utf-8")
+    geocentric = root / "geocentric-catalog.tsv"
+    wkt = crs(4978).ExportToWkt(["FORMAT=WKT2_2019"])
+    assert "CS[Cartesian,3]" in wkt
+    geocentric.write_text("4978\tGEOGRAPHIC\tmetre\teast,north\tWGS 84\t" + wkt + "\n", encoding="utf-8")
+
+    masked = root / "masked.tif"
+    prior = gdal.GetConfigOption("GDAL_TIFF_INTERNAL_MASK")
+    gdal.SetConfigOption("GDAL_TIFF_INTERNAL_MASK", "YES")
+    try:
+        with_mask = gdal.GetDriverByName("GTiff").Create(str(masked), 16, 16, 1, gdal.GDT_Byte)
+        with_mask.GetRasterBand(1).Fill(1)
+        with_mask.CreateMaskBand(gdal.GMF_PER_DATASET)
+        with_mask.GetRasterBand(1).GetMaskBand().Fill(255)
+        with_mask = None
+    finally:
+        gdal.SetConfigOption("GDAL_TIFF_INTERNAL_MASK", prior)
+
+    for cli in cli_paths:
+        info = properties(run(cli, "info", path))
+        assert info["epsg"] == "2056" and info["verticalEpsg"] == "5728", info
+        for index in range(2):
+            band = dataset.GetRasterBand(index + 1)
+            assert info[f"band.{index}.description"] == band.GetDescription(), info
+            assert float(info[f"band.{index}.scale"]) == band.GetScale(), info
+            assert float(info[f"band.{index}.offset"]) == band.GetOffset(), info
+            nodata = struct.unpack("=f", struct.pack("=f", band.GetNoDataValue()))[0]
+            assert float(info["noData"]) == nodata, info
+        assert run(cli, "sample", path, "--col", 1, "--row", 0, "--band", 1).strip() == "17.0"
+        definition = properties(run(cli, "crs", "EPSG:2056"))
+        assert (definition["kind"], definition["unit"], definition["axes"]) == ("PROJECTED", "metre", "east,north")
+        assert properties(run(cli, "crs", 32632))["epsg"] == "unknown"
+        definition = properties(run(cli, "crs", 32632, "--catalog", external))
+        assert definition["epsg"] == "32632" and definition["axes"] == "east,north"
+        reject(cli, "Invalid CRS catalogue", "crs", 4978, "--catalog", geocentric)
+        for file, expected in cases.items():
+            comparison = properties(run(cli, "compare-crs", path, "--wkt", file))
+            assert (comparison["horizontal"], comparison["vertical"]) == expected, (file.name, comparison)
+        reject(cli, "Internal TIFF masks", "info", masked)
+    print(f"{path.name}: GDAL band metadata, typed NoData, raw values, CRS comparisons and internal-mask rejection")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", action="append", type=Path)
@@ -330,11 +448,15 @@ def main():
     parser.add_argument("--jar", type=Path)
     parser.add_argument("--runtime-lib-dir", type=Path)
     parser.add_argument("--performance-fixture", type=Path)
+    parser.add_argument("--performance-metadata", type=Path)
     parser.add_argument("--performance-codec", choices=("NONE", "DEFLATE", "LZW", "ZSTD"), default="DEFLATE")
     parser.add_argument("--performance-bigtiff", action="store_true")
     args = parser.parse_args()
     gdal.UseExceptions()
     osr.UseExceptions()
+    if args.performance_metadata:
+        create_metadata_fixture(args.performance_metadata)
+        return
     if args.performance_fixture:
         create_performance_fixture(args.performance_fixture, args.performance_codec, args.performance_bigtiff)
         return
@@ -352,6 +474,7 @@ def main():
         legacy = root / "little-old-deflate-strips.tif"
         point = root / "pixel-is-point.tif"
         rotation = root / "rotation.tif"
+        matrix = root / "north-up-matrix.tif"
         malformed = root / "malformed.tif"
         sparse = root / "empty-strip.tif"
         create(strips, ["ENDIANNESS=LITTLE", "BLOCKYSIZE=8", "COMPRESS=NONE"], nodata=-9999.0)
@@ -367,25 +490,28 @@ def main():
                            ORIGIN[0] + 3 * STEP[0], ORIGIN[1] + 5 * STEP[1], 0)
         create(point, [], point=True)
         create(rotation, [], rotated=True)
+        create(matrix, [], rotated=True)
+        replace_tiff_value(matrix, 34264, 12, "16d", STEP[0], 0, 0, ORIGIN[0],
+                           0, STEP[1], 0, ORIGIN[1], 0, 0, 1, 0, 0, 0, 0, 1)
         malformed.write_bytes(b"II\x2a\x00")
         dataset = gdal.GetDriverByName("GTiff").Create(
             str(sparse), 8192, 8192, 1, gdal.GDT_Float32,
             options=["BIGTIFF=NO", "BLOCKYSIZE=8192", "SPARSE_OK=YES"])
         dataset = None
-        for fixture, compression in ((strips, 1), (tiles, 8), (legacy, 32946)):
+        for fixture, compression in ((strips, 1), (tiles, 8), (legacy, 32946), (point, 1), (matrix, 1)):
             verify(cli_paths, args.java21, classpath, fixture, compression)
         for cli in cli_paths:
-            reject(cli, "PixelIsPoint", "info", point)
             reject(cli, "34264", "info", rotation)
             reject(cli, "Truncated TIFF", "info", malformed)
             reject(cli, "Window", "sample", strips, "--col", WIDTH, "--row", "0")
             reject(cli, "Usage:", "stats", strips, "--window", "0,1,2")
             reject(cli, "Invalid TIFF range", "stats", sparse, "--window", "0,0,8192,8192",
                    env={**os.environ, "JAVA_OPTS": "-Xmx16m"})
-        print(f"{len(cli_paths)} CLI(s): six negative exit-code and error checks each")
+        print(f"{len(cli_paths)} CLI(s): five negative exit-code and error checks each")
         verify_variants(root, cli_paths, args.java21, classpath)
         verify_sparse_bigtiff(root, cli_paths, args.java21, classpath)
         verify_short_tile_offset(root, cli_paths, args.java21, classpath)
+        verify_metadata_and_crs(root, cli_paths, args.java21, classpath)
 
 
 if __name__ == "__main__":

@@ -436,3 +436,119 @@ R1 ist auf macOS ARM64 abgenommen. Eine enge Codec-Grenze ist auch ein
 explizites ZSTD-Dictionary-ID-Feld mit Wert 0, das Aircompressor 2.0.3
 ablehnt. Im TIFF-Pfad der geprüften libtiff-Version tritt dieses Feld
 regulär nicht auf. Die Linux-CI für diesen Stand steht aus.
+
+## R2 – GeoTIFF-Metadaten, Grid und CRS (28.11.2026)
+
+Ausgangscommit `698fd7b3b5f97e0e426e1a7410a9ea3ad844ea8d` auf
+`codex/r1-r5`, Index und Arbeitsbaum sauber. Die GeoKeys behalten
+Inline-SHORT, referenzierte SHORT- und DOUBLE-Parameter und ASCII-Werte
+einschliesslich unbekannter Keys. Rastertyp, Grid und rohe Datentypen
+bleiben unabhängig von der optionalen CRS-Auflösung. Interne TIFF-Masken
+und GDAL-Tupel-NoData werden erkannt und abgelehnt.
+
+Die Grid-Konvention verwendet die äusseren Pixelecken. PixelIsPoint
+verschiebt die bekannte Pixelmitte um einen halben Schritt, auch bei
+versetzten Tiepoints und north-up-Modellmatrizen. Das GDAL-NoData-Tag
+wird im gespeicherten Sample-Typ interpretiert. Die Bandmetadaten werden
+mit dem JDK-StAX-Parser aus dem TIFF-Bereich gelesen. Bandbeschreibungen
+berücksichtigen die doppelte XML-Escapierung der GDAL-GTiff-Ausgabe.
+[OGC GeoTIFF 1.1](https://docs.ogc.org/is/19-008r4/19-008r4.html),
+[GDAL GTiff](https://github.com/OSGeo/gdal/blob/v3.13.3/frmts/gtiff/gtiffdataset_read.cpp)
+
+Der UTF-8-Katalog enthält Daten aus dem EPSG Geodetic Parameter Dataset,
+Eigentümer IOGP, Version 12.029 vom 02.10.2025. Die Version stammt aus den
+Metadaten der PROJ-9.8.1-Referenzdatenbank von QGIS. Die WKT-Schreibweisen
+wurden mit GDAL 3.13.3 und für den zusätzlichen LV95-WKT1-Fall mit
+GeoTools 35.1 aus der vorhandenen `pointcloud-java`-Distribution erzeugt.
+`HagDem.java`, `GeoTiffOutput.java` und `HagDemTest.java` belegen den
+PDAL-WKT1-Fall und getrennte horizontale und vertikale Prüfungen, auch
+für LN02 und LHN95. Für die LV95-Projektionswinkel übernimmt das
+Vergleichsmodell die belegte Toleranz von acht ULP. Anwender können den
+Katalog per UTF-8-Datei ergänzen. [EPSG-Nutzungsbedingungen](https://epsg.org/terms-of-use.html)
+
+### Korrekturen nach der ersten Review-Runde
+
+Der unabhängige Review fand abweichende LV95-Winkelgrenzen, einen fehlenden
+belegten PDAL-Datumsshift, zu grosszügige CRS-Gleichheit bei widersprüchlichen
+GeoKeys, fehlende Standard-Key-Typprüfungen und Fehler beim Geltungsbereich
+von GDAL-Tupel-NoData und Bandrollen. Der Vereinfachungsreview bestätigte
+die Befunde und behielt die bestehenden Prüfpfade.
+
+Die LV95-Winkelprüfung verwendet jetzt eine kanonische Referenz für alle
+erkannten Schreibweisen. Der belegte WKT1-Datumsshift ist als Option
+zugelassen, seine Parameter bleiben geprüft. Der Vergleich berücksichtigt
+GeoKey-Slot, CRS-Typ, Basis-CRS und belegte redundante Einheiten bzw.
+Datumsshifts. Ungeprüfte Definitionsergänzungen ergeben `UNKNOWN`.
+Bekannte GeoKey-Typen und Counts werden beim Lesen geprüft. GDAL-Bandrollen
+gelten unabhängig von Gross-/Kleinschreibung. Nur das Dataset-Feld
+`NODATA_VALUES` der Standarddomäne wird als Tupelmaske gewertet.
+
+Die zweite Review-Runde deckte eine zu breite Einstufung von WKT2-
+Koordinatensystemen und einen fehlenden Negativtest der GDAL-Taglänge auf.
+WKT2 verlangt jetzt ein kartesisches 2D-System für projizierte CRS,
+ein ellipsoidisches 2D-System für geografische CRS und ein vertikales
+1D-System für Höhen-CRS. Der Referenzlauf weist einen falsch einsortierten
+EPSG:4978-Katalogeintrag ab. Zwei TIFF-Fixtures prüfen Count null und
+fehlende NUL-Terminierung von Tag 42112.
+[OGC WKT2](https://docs.ogc.org/is/18-010r7/18-010r7.html)
+
+### Produktprüfungen auf macOS ARM64
+
+- `./gradlew clean check`, `./gradlew installDist`, `./gradlew nativeCompile`
+  und `./gradlew nativeTest` bestanden mit GraalVM CE 25.2.4+7.1 auf
+  demselben Apple M1 wie R1. JVM und Native Image bestanden jeweils
+  39 JUnit-Fälle. Der Java-21-Verbraucher lief mit Temurin 21.0.7+6 gegen
+  das erzeugte JAR und den installierten Runtime-Classpath.
+- GDAL 3.13.3 bestätigte rohe Werte und Metadaten der bisherigen
+  Referenzdateien, PixelIsPoint und north-up-Matrix einschliesslich
+  Ecken, Zentren, Rastergrenzen und X-/Y-Schritten. Die rotierte Matrix
+  blieb ein Negativfall. Das zweibandige zusammengesetzte LV95/LN02-Raster
+  prüfte Bandnamen mit UTF-8 und XML-Escapes, beide Scale-/Offset-Paare,
+  den Float32-Sentinel für 0.1 sowie unveränderte Samples.
+- Der Java-21-Verbraucher und beide CLIs prüften GDAL-WKT1 und -WKT2,
+  ein abweichendes Höhen-CRS, falschen Easting-Offset und falsche
+  Einheiten bei gleichbleibender EPSG-ID. Die CLIs lösten LV95 aus
+  dem eingebetteten Katalog und EPSG:32632 aus einer expliziten Datei
+  auf. Beide CLIs wiesen die GDAL-erzeugte interne Maske ab.
+- `jdeps` ergab `java.base,java.xml,jdk.unsupported`, `otool -L` die
+  Systembibliotheken von macOS. Aircompressor 2.0.3 blieb die einzige
+  externe Runtime-Dependency. Der Katalog war im tatsächlichen ARM64-Binary
+  verfügbar. Die Ausführung des Linux-Workflows steht aus.
+
+### Performance
+
+Wie bei R1 sieben frische Prozesse je Befehl und Variante mit warmem
+Dateicache und wechselnder Reihenfolge nach je einem ungemessenen Lauf.
+Temurin 25.0.3+9 bzw. GraalVM CE 25.2.4, gleicher M1 und Standard-Heap.
+Die DEFLATE-R0-Fixture und die drei Aufrufe sind identisch zu R1.
+Die neue GDAL-Fixture für `info` enthält 16×16 Pixel, zwei Float32-Bänder
+und 2854 Bytes mit zusammengesetztem CRS und GDAL-XML. Die Laufzeiten
+sind Median [min–max], RSS ist das Maximum in MiB.
+
+| Aufruf | JVM ms [min–max] | Native ms [min–max] | Peak RSS JVM / Native |
+|---|---:|---:|---:|
+| R0 DEFLATE `info` | 43.02 [42.50–43.76] | 6.66 [6.41–6.88] | 38.08 / 5.42 |
+| R2 DEFLATE `info` | 47.36 [46.54–48.15] | 6.85 [6.45–7.17] | 38.77 / 6.39 |
+| R0 DEFLATE `stats` 32×32 | 50.47 [50.02–51.23] | 10.33 [10.23–10.83] | 38.83 / 5.78 |
+| R2 DEFLATE `stats` 32×32 | 54.49 [53.88–54.95] | 10.62 [10.36–10.80] | 39.73 / 6.64 |
+| R0 DEFLATE `stats` 2048×1536 | 123.81 [121.74–127.08] | 71.89 [71.77–73.41] | 52.28 / 17.89 |
+| R2 DEFLATE `stats` 2048×1536 | 127.67 [126.54–130.34] | 72.44 [72.23–77.22] | 54.84 / 19.36 |
+| R1 `info` LV95/LN02 | 47.67 [45.11–50.47] | 7.03 [6.98–7.52] | 38.70 / 6.39 |
+| R2 `info` LV95/LN02 | 62.62 [60.81–64.16] | 7.40 [6.72–7.65] | 43.09 / 7.98 |
+| R2 `crs 2056` | 62.04 [61.08–64.89] | 7.01 [6.35–7.34] | 45.67 / 6.73 |
+
+Für das grosse DEFLATE-Window (12 MiB) ergaben sich 96.92 / 166.93
+MiB/s für R0 und 94.00 / 165.67 MiB/s für R2 unter JVM / Native. Das
+neue Metadaten-`info` erreichte 15.97 / 135.14 Aufrufe pro Sekunde. Es
+verarbeitet in R2 zusätzlich GDAL-XML, GeoKey-Werte und Pixelzentren.
+Dateien ohne GDAL-XML öffnen keinen XML-Parser. `crs 2056` mit eigener
+Katalogauflösung erreichte 16.12 / 142.65 Aufrufe pro Sekunde.
+
+### Abschluss
+
+Der abschliessende unabhängige Review und das anschliessende
+Vereinfachungsreview ergaben am selben Stand keine offenen relevanten
+Befunde. `git diff --check` war erfolgreich. Das Library-JAR ist
+85 558 Bytes gross, das ARM64-Native-Binary 15 906 392 Bytes. R2 ist
+auf macOS ARM64 abgenommen. Unbekannte CRS und ausserhalb der Katalogformen
+liegende WKT bleiben als Eingabe erhalten und ergeben `UNKNOWN`.
