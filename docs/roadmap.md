@@ -106,11 +106,12 @@ Dokumentiere den unabhängigen GDAL-Referenzvergleich und erste
 JVM-/Native-Messungen.
 
 Führe die [Gradle- und Native-Pflichtprüfungen](../AGENTS.md#korrektheit-build-und-tests)
-aus und prüfe das Library-JAR separat in einer echten Java-21-JVM. Halte die
-verwendete GraalVM-25-Version fest und führe die Native-Abnahme auf der
-kanonischen CI-Plattform Linux x86_64 aus. R0 richtet dafür Standard-CI ein.
-macOS ARM64, Linux ARM64 und Windows x86_64 sind weitere Zielplattformen.
-Eine Plattformfreigabe setzt dort ausgeführte Native-Tests voraus.
+aus und prüfe das Library-JAR separat mit einem externen Verbraucher auf
+einer Java-21-JVM. Halte die verwendete GraalVM-25-Version fest und führe die
+verbindliche R0-Native-Abnahme auf macOS ARM64 aus. R0 richtet Standard-CI
+für Linux x86_64 ein. Linux x86_64, Linux ARM64 und Windows x86_64 sind
+weitere Zielplattformen. Eine Plattformfreigabe setzt dort ausgeführte
+Native-Tests voraus.
 
 ## Quellen für Code-Wiederverwendung
 
