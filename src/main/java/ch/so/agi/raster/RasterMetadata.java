@@ -12,7 +12,9 @@ import java.util.OptionalInt;
  * NoData is metadata only and can be present with a NaN value.
  */
 public record RasterMetadata(
-        int width, int height, ByteOrder byteOrder, int compression,
+        int width, int height, ByteOrder byteOrder, boolean bigTiff,
+        int bandCount, SampleType sampleType, int compression, int predictor,
+        int planarConfiguration, int photometricInterpretation, Alpha alpha,
         boolean tiled, int blockWidth, int blockHeight,
         Map<Integer, Integer> geoKeys, OptionalInt horizontalEpsg,
         Optional<GeoReference> geoReference, OptionalDouble noData) {
@@ -21,16 +23,9 @@ public record RasterMetadata(
         geoKeys = Map.copyOf(geoKeys);
     }
 
-    public int bandCount() {
-        return 1;
-    }
-
-    public String sampleType() {
-        return "Float32";
-    }
-
-    public int predictor() {
-        return 1;
+    /** For RGB, a declared alpha sample is the fourth band (index 3). */
+    public enum Alpha {
+        NONE, ASSOCIATED, UNASSOCIATED
     }
 
     /**

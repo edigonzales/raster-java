@@ -1,5 +1,7 @@
 import ch.so.agi.raster.RasterReader;
+import ch.so.agi.raster.RasterSamples;
 import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.file.Path;
 
 /** Standalone consumer of the distributable JAR, run with Java 21. */
@@ -10,11 +12,44 @@ class ReadRaster {
         }
         try (var reader = RasterReader.open(Path.of(args[0]));
                 var output = new DataOutputStream(System.out)) {
-            float[] samples = reader.readFloat(Integer.parseInt(args[1]), Integer.parseInt(args[2]),
-                    Integer.parseInt(args[3]), Integer.parseInt(args[4]));
-            for (float sample : samples) {
-                output.writeInt(Float.floatToRawIntBits(sample));
+            int col = Integer.parseInt(args[1]);
+            int row = Integer.parseInt(args[2]);
+            int width = Integer.parseInt(args[3]);
+            int height = Integer.parseInt(args[4]);
+            int bands = reader.metadata().bandCount();
+            RasterSamples all = reader.readBands(col, row, width, height);
+            for (int band = 0; band < bands; band++) {
+                RasterSamples single = reader.readBand(band, col, row, width, height);
+                for (int pixel = 0; pixel < single.size(); pixel++) {
+                    if (bits(all, pixel * bands + band) != bits(single, pixel)) {
+                        throw new AssertionError("Band reads differ at band " + band + ", pixel " + pixel);
+                    }
+                }
+            }
+            writeSamples(output, all);
+        }
+    }
+
+    private static void writeSamples(DataOutputStream output, RasterSamples samples) throws IOException {
+        for (int i = 0; i < samples.size(); i++) {
+            long bits = bits(samples, i);
+            switch (samples.type().bytes()) {
+                case 1 -> output.writeByte((int) bits);
+                case 2 -> output.writeShort((int) bits);
+                case 4 -> output.writeInt((int) bits);
+                case 8 -> output.writeLong(bits);
+                default -> throw new AssertionError();
             }
         }
+    }
+
+    private static long bits(RasterSamples samples, int index) {
+        return switch (samples.type()) {
+            case UInt8, Int8 -> samples.bytes()[index];
+            case UInt16, Int16 -> samples.shorts()[index];
+            case UInt32, Int32 -> samples.ints()[index];
+            case Float32 -> Float.floatToRawIntBits(samples.floats()[index]);
+            case Float64 -> Double.doubleToRawLongBits(samples.doubles()[index]);
+        };
     }
 }

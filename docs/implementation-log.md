@@ -258,3 +258,181 @@ der Allokation und ersparen eine Blockliste im Speicher.
 
 R0 ist auf macOS ARM64 abgenommen. Die native Plattformfreigabe für
 Linux x86_64, Linux ARM64 und Windows x86_64 steht aus.
+
+## R1 – Numerischer TIFF- und BigTIFF-Reader (28.11.2026)
+
+`git fetch origin main` bestätigte den gemergten R0
+`3bd1a1d4c21d763aa8369a51942043c7ec49db9f`. Der Branch `codex/r1-r5`
+startete dort mit sauberem Index und Arbeitsbaum. R1 erweitert den vorhandenen
+Reader um BigTIFF, typisierte Band- und Multiband-Windows, LZW, ZSTD und
+Predictor 2/3.
+
+### Auswahl des ZSTD-Codecs und genehmigte Ausnahme
+
+- Ein separat gebauter ZSTD-Prototyp dekodierte einen gültigen Frame mit
+  Temurin 21.0.7+6 und als ARM64-Binary aus GraalVM CE 25.2.4+7.1 (JDK
+  25.0.4+7). `otool -L` zeigte nur macOS-Systembibliotheken.
+  `./gradlew dependencies --configuration runtimeClasspath` löste
+  Aircompressor 2.0.3 ohne transitive Runtime-Dependencies auf.
+  `jdeps --ignore-missing-deps --print-module-deps` meldete für das
+  Dependency-JAR `java.base,jdk.unsupported`.
+- `javap -c` zeigte bei 0.27 und 2.0 bis 2.0.3 Reflection in
+  `zstd.UnsafeUtil`. Ein Java-21-Lauf mit `-Xlog:class+init=info`
+  bestätigte die Initialisierung dieser Klasse beim ZSTD-Dekodieren.
+  In 2.0.3 erfolgen `getDeclaredField`, `setAccessible` und `Field.get`
+  beim Zugriff auf `sun.misc.Unsafe`. Das war unter der ursprünglichen
+  Fassung von AGENTS.md ein Pflichtblocker. Releases vor 0.27
+  enthalten laut Hersteller einen Fehler bei der Dekompression.
+  [Airlift-Quellcode 2.0.3](https://github.com/airlift/aircompressor/blob/2.0.3/src/main/java/io/airlift/compress/zstd/UnsafeUtil.java),
+  [Airlift-Hinweis zu älteren Releases](https://github.com/airlift/aircompressor/security/advisories/GHSA-973x-65j7-xcf4)
+- `javap -verbose` ergab für den Pure-Java-Decoder der veröffentlichten
+  Reihe `aircompressor-v3` Classfile-Version 66 für 3.0–3.5 und 69 für
+  3.6–3.16. Java 21 unterstützt maximal 65 und lehnte 3.0 und 3.16 beim
+  direkten Laden mit `UnsupportedClassVersionError` ab. Der Pure-Java-Fork
+  von Carrot Search, `aircompressor-v3-jdk25:3.8.4`, hat ebenfalls
+  Classfile-Version 69. `UnsafeUtil` des offiziellen Pure-Java-Decoders
+  verwendet in 3.0–3.16 weiterhin Reflection.
+  [Airlift-Releases](https://github.com/airlift/aircompressor/releases),
+  [Carrot-Search-Artefakt](https://central.sonatype.com/artifact/com.carrotsearch.thirdparty.airlift/aircompressor-v3-jdk25/3.8.4)
+
+Die ausdrückliche Freigabe erlaubt die interne Reflection beim Initialisieren
+des Pure-Java-ZSTD-Codecs aus `io.airlift:aircompressor:2.0.3`. Die Ausnahme
+steht in [AGENTS.md](../AGENTS.md#architektur) und ist auf diese Version und
+diesen Codec beschränkt. Raster Java bindet Aircompressor (Apache-2.0) als
+JAR ein und ruft den Codec direkt auf. Java 21 bleibt Mindestversion.
+Die Installation enthält Lizenz und Notices aus Aircompressor 2.0.3.
+[Lizenz](https://github.com/airlift/aircompressor/blob/2.0.3/license.txt),
+[Notices](https://github.com/airlift/aircompressor/blob/2.0.3/notice.md)
+
+### ZSTD-Streamende
+
+Der Zwischenlauf `./gradlew check installDist` und der anschliessende
+GDAL-3.13.3-Vergleich waren mit der installierten JVM-CLI und dem
+externen Java-21-Verbraucher erfolgreich. Geprüft wurden die drei
+R0-Referenzdateien, elf neue Varianten und ein sparse BigTIFF mit
+Strip-Offset 4 294 967 312. Mit den danach ergänzten Negativtests
+bestand `./gradlew clean check` 31 von 32 JVM-Tests. Der fehlgeschlagene
+ZSTD-Negativtest zeigte, dass der Stream-Decoder ein überschüssiges Byte
+hinter einem vollständigen Frame akzeptiert. Ein separater Java-21-Aufruf
+bestätigte dieses Verhalten. Die erste Korrektur nutzte die Array-API.
+Im Review zeigte sich, dass die Array-API eine zu kleine deklarierte
+Framegrösse akzeptiert und vor der Formatprüfung einen Puffer über den
+ganzen komprimierten Bereich anfordert. Die korrigierte Fassung liest
+einen ZSTD-Frame positionsbasiert mit der Stream-API und prüft dabei
+Header, Blockgrenzen, bekannte Framegrösse und das Ende des TIFF-Blocks.
+Die Dekodierung und die Ausgabegrenze bleiben bei Aircompressor bzw.
+beim Raster-Reader. Der Reader akzeptiert das vom Codec unterstützte
+ZSTD-Fenster bis 8 MiB. [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html),
+[libtiff-ZSTD-Implementierung](https://gitlab.com/libtiff/libtiff/-/blob/master/libtiff/tif_zstd.c)
+
+### Befunde der ersten Review-Runde
+
+Der unabhängige Review bestätigte die ZSTD-Framefehler, die fehlende
+Dokumentation des ZSTD-Fensterlimits und die Ablehnung von SHORT-TileOffsets.
+Er fand einen Float64-Summenüberlauf bei vorhandener negativer
+Unendlichkeit und eine fehlende Native-Prüfung für Multiband-Fenster.
+Ein weiterer Befund betraf die zeilengrosse Predictor-3-Allokation bei
+kleinen Windows. Der vollständige unabhängige Bericht folgte statisch
+in einem separaten Kontext, nachdem der automatische Filter den ersten
+Bericht unterbrochen hatte.
+
+Der anschliessende Vereinfachungsreview bestätigte den gemeinsamen
+Blocklauf. Er empfahl einen begrenzten Eingabepuffer, einen direkten
+Band-Stride beim Kopieren und das Entfernen der doppelten Float32-Prüfung
+im Referenzverbraucher. Die Empfehlung für eine einzige Statistikschleife
+haben wir isoliert gemessen. Zwei Native-Binaries mit identischem Reader
+und identischen Resultaten liefen elfmal in wechselnder Reihenfolge mit
+warmem Dateicache. Für das 2048×1536-Window brauchte die gemeinsame
+Schleife 82.96 ms [81.45–83.81], der direkte Float32-Pfad
+71.75 ms [70.66–72.80]. Wegen des gemessenen Unterschieds bleibt der
+Float32-Durchlauf erhalten. Beide Durchläufe formatieren ihre Ausgabe
+gemeinsam.
+
+Der korrigierte Reader prüft ZSTD-Framing mit kleinen Puffern und baut
+bei Predictor 3 die benötigten Samples direkt aus den Byte-Ebenen im
+Ergebnisarray zusammen. SHORT-TileOffsets nutzen denselben Pfad wie
+andere Blocktabellen. Der native JUnit-Test liest Multiband-Windows mit
+beiden Planar-Layouts. Die CLI wertet Unendlichkeiten vor dem Fallback
+für übergelaufene endliche Summen aus.
+
+### Produktprüfungen auf macOS ARM64
+
+- Apple M1, 16 GiB RAM, macOS 15.8.1 (24H32). Gradle 9.9.3, GraalVM CE
+  25.2.4+7.1 (Java 25.0.4+7) und Temurin 21.0.7+6 für den externen
+  Verbraucher. `./gradlew clean check`, `./gradlew installDist`,
+  `./gradlew nativeCompile` und `./gradlew nativeTest` waren erfolgreich.
+  JVM und Native Image bestanden jeweils 34 JUnit-Fälle. Darunter sind
+  abgeschnittene, überlange und defekte Codec-Blöcke sowie Float32-NaN-Bits
+  und signed zero nach Predictor 3. Unter Java 21 folgte auf 1024
+  ungültige Dateizugriffe mit `ulimit -n 64` ein erfolgreicher Read.
+- Der [Referenzlauf](../README.md#referenzabnahme) mit GDAL 3.13.3 lief
+  gegen das Java-21-JAR mit der installierten Dependency, die JVM-CLI und
+  das tatsächlich erzeugte Native-Binary. Alle drei R0-Fixtures blieben
+  erfolgreich. Elf neue GDAL-Fixtures prüfen alle acht Sample-Typen,
+  beide Byte-Reihenfolgen und Planar-Layouts, RGB sowie beide Alpha-Arten,
+  Predictor 2 und 3 und alle vier Codecs. Die Fenster waren bitgenau, auch
+  bei UInt32-Maximum und Float64. Beide CLIs wiesen einen Block mit defektem
+  ZSTD-Header zurück. Java 21 und beide CLIs lasen die sparse BigTIFF-Fixture
+  am Strip-Offset 4 294 967 312 und ein BigTIFF mit SHORT-TileOffset.
+  Ein zusätzlicher Lauf verglich zwei GDAL-erzeugte Strips zu 16 MiB
+  dekodierter Länge. Bei ZSTD-Level 9 lieferten die Java-21-CLI und das
+  Native-Binary unter `-Xmx32m` denselben Wert wie GDAL. Level 22 wurde mit
+  einer Meldung zum unterstützten 8-MiB-Fenster abgelehnt.
+- `./gradlew dependencies --configuration runtimeClasspath` ergab
+  ausschliesslich Aircompressor 2.0.3. `jdeps` mit dem installierten
+  Runtime-Classpath ergab `java.base,jdk.unsupported`. `file` bestätigte
+  arm64 Mach-O und `otool -L` zeigte macOS-Systembibliotheken.
+  Aircompressor löst unter JDK 25 und im Native-Binary die erwartete
+  JDK-Warnung zur künftigen Entfernung von Unsafe-Zugriffsmethoden aus.
+- Der lokale Linux-x86_64-Containerlauf wurde auf Anweisung beendet.
+  Der bestehende GitHub-Actions-Job erhält den echten Runtime-Classpath
+  für die Referenzprüfung und überprüft Module und Native-Linking.
+  Die Ausführung des Linux-Workflows steht für diesen Stand aus.
+
+### Performance
+
+Vergleich mit frisch aus `3bd1a1d` gebauten R0-Produkten auf demselben
+Apple M1. Die R0-Fixture enthält 3072×2048 Float32-Pixel in 256×256-Tiles
+mit DEFLATE und Predictor 1 (12 681 227 Bytes). Für LZW (16 379 188 Bytes)
+und ZSTD (11 855 501 Bytes) erzeugte das Referenzskript dieselben Werte und
+Tiles als BigTIFF mit `--performance-bigtiff --performance-codec`.
+Temurin 25.0.3+9 mit Standard-Heap und GraalVM CE 25.2.4 mit Serial GC.
+Je Befehl und Binary ein ungemessener Aufruf und sieben frische Prozesse
+mit warmem Dateicache. Reihenfolge im R0/R1-Vergleich abwechselnd vorwärts
+und rückwärts, ohne parallelen Build oder Test. Wandzeit mit
+`perf_counter_ns`, Peak RSS mit `/usr/bin/time -l`. Die Tabelle nennt die
+Median-Wandzeit mit Spannweite und den maximalen RSS.
+
+| Fixture und Befehl | JVM ms [min–max] | Native ms [min–max] | Peak RSS JVM / Native |
+|---|---:|---:|---:|
+| R0 `info` | 47.70 [44.56–71.02] | 7.05 [6.54–28.06] | 38.39 / 5.53 MiB |
+| R1 `info` | 50.63 [46.40–605.64] | 8.62 [6.87–9.48] | 38.45 / 6.19 MiB |
+| R0 `stats` 32×32 | 81.27 [62.79–95.66] | 13.01 [10.88–15.34] | 39.14 / 5.83 MiB |
+| R1 `stats` 32×32 | 71.38 [59.02–114.63] | 13.84 [10.85–33.47] | 39.53 / 6.56 MiB |
+| R0 `stats` 2048×1536 | 183.14 [154.42–264.57] | 91.72 [75.32–111.44] | 52.58 / 18.00 MiB |
+| R1 `stats` 2048×1536 | 172.74 [136.82–222.72] | 92.16 [80.96–105.67] | 54.81 / 19.12 MiB |
+| LZW BigTIFF `stats` 2048×1536 | 234.92 [207.20–313.64] | 189.85 [170.78–237.13] | 56.77 / 19.97 MiB |
+| ZSTD BigTIFF `stats` 2048×1536 | 276.98 [259.74–409.60] | 123.36 [101.35–178.74] | 127.28 / 68.86 MiB |
+
+Der Durchsatz für 12 MiB logische Nutzlast betrug unter JVM / Native
+65.52 / 130.83 MiB/s für R0 DEFLATE, 69.47 / 130.21 für R1 DEFLATE,
+51.08 / 63.21 für LZW und 43.32 / 97.27 für ZSTD. Der Reader verwendet
+Inflater und Eingabepuffer für DEFLATE pro Window wieder. Die grosse
+native DEFLATE-Abfrage erreicht mit dem direkten Float32-Statistikpfad
+im gepaarten Vergleich wieder R0-Niveau. Die Startzeiten schwankten,
+besonders bei `info` unter HotSpot. ZSTD benötigte mehr RSS. Der neue
+Stream prüft die Eingabe mit einem kleinen Headerpuffer. Aircompressor
+verwendet ein Dekompressionsfenster und verwaltet seine internen Puffer.
+
+### Abschluss
+
+Der unabhängige Nachreview und das anschliessende Vereinfachungsreview
+bestätigten denselben korrigierten Arbeitsstand ohne offene Pflichtbefunde.
+`git diff --check` und der YAML-Check der CI waren erfolgreich.
+Das Library-JAR ist 45 980 Bytes gross, das ARM64-Native-Binary
+11 410 040 Bytes und das Aircompressor-JAR 255 256 Bytes.
+
+R1 ist auf macOS ARM64 abgenommen. Eine enge Codec-Grenze ist auch ein
+explizites ZSTD-Dictionary-ID-Feld mit Wert 0, das Aircompressor 2.0.3
+ablehnt. Im TIFF-Pfad der geprüften libtiff-Version tritt dieses Feld
+regulär nicht auf. Die Linux-CI für diesen Stand steht aus.

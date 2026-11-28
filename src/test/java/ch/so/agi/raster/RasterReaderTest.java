@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Random;
 import org.junit.jupiter.api.Test;
@@ -38,7 +39,7 @@ class RasterReaderTest {
             assertEquals(3, m.width());
             assertEquals(3, m.height());
             assertEquals(1, m.bandCount());
-            assertEquals("Float32", m.sampleType());
+            assertEquals(SampleType.Float32, m.sampleType());
             assertEquals(ByteOrder.LITTLE_ENDIAN, m.byteOrder());
             assertEquals(1, m.compression());
             assertEquals(1, m.predictor());
@@ -199,17 +200,25 @@ class RasterReaderTest {
         int invalid = switch (tag) {
             case 256, 278, 284 -> 0;
             case 254 -> 1;
-            case 258 -> 64;
-            case 259 -> 5;
+            case 258 -> 16;
+            case 259 -> 7;
             case 262 -> 3;
+            case 339 -> 6;
             default -> 2;
         };
         reject(pixel().shorts(tag, invalid), "tag-" + tag);
     }
 
     @Test
-    void rejectsMissingSampleFormatAndBadScalarTypesOrCounts() throws IOException {
-        reject(pixel().remove(339), "sample-format-default");
+    void defaultsToUnsignedAndRejectsBadScalarTypesOrCounts() throws IOException {
+        Path file = pixel().remove(339).write(dir.resolve("sample-format-default.tif"));
+        try (var reader = RasterReader.open(file)) {
+            assertEquals(SampleType.UInt32, reader.metadata().sampleType());
+            assertEquals(0xc020_0000L, reader.readBand(0, 0, 0, 1, 1).value(0));
+            assertEquals(1, reader.metadata().planarConfiguration());
+            assertThrows(IllegalArgumentException.class, () -> reader.readBand(1, 0, 0, 1, 1));
+            assertThrows(IllegalArgumentException.class, () -> reader.readFloat(0, 0, 1, 1));
+        }
         reject(pixel().longs(339, 3), "sample-format-type");
         reject(pixel().shorts(339, 3, 3), "sample-format-count");
         reject(pixel().longs(256, (int) 0x8000_0000L), "unsigned-width");
@@ -226,11 +235,13 @@ class RasterReaderTest {
         assertThrows(IOException.class, () -> RasterReader.open(Files.write(file, header)));
         header[0] = 'I';
         header[2] = 43;
+        header[4] = 4;
         assertTrue(assertThrows(IOException.class, () -> RasterReader.open(Files.write(file, header)))
                 .getMessage().contains("BigTIFF"));
         header[2] = 0;
         assertThrows(IOException.class, () -> RasterReader.open(Files.write(file, header)));
         header[2] = 42;
+        header[4] = 8;
         header[7] = (byte) 0x80;
         assertThrows(IOException.class, () -> RasterReader.open(Files.write(file, header)));
 
@@ -302,6 +313,102 @@ class RasterReaderTest {
                 assertTrue(assertThrows(IOException.class, () -> reader.readFloat(0, 0, 1, 1))
                         .getMessage().contains("DEFLATE"));
             }
+        }
+    }
+
+    @Test
+    void readsTiffLzwAndRequiresClearValidCodesAndAnEndMarker() throws IOException {
+        var fixture = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 3, 1)
+                .shorts(258, 8).remove(339).shorts(259, 5);
+        var hex = HexFormat.of();
+        // 9-bit codes Clear, 'A', next dictionary entry ('AA'), EOI.
+        Path file = fixture.strips(1, hex.parseHex("8010605010")).write(dir.resolve("lzw.tif"));
+        try (var reader = RasterReader.open(file)) {
+            assertArrayEquals(new byte[]{65, 65, 65}, reader.readBand(0, 0, 0, 3, 1).bytes());
+        }
+        for (String invalid : new String[]{"20c040", "8040a020", "80106050", "804b2020",
+                "801060501000"}) {
+            fixture.strips(1, hex.parseHex(invalid)).write(file);
+            try (var reader = RasterReader.open(file)) {
+                assertTrue(assertThrows(IOException.class, () -> reader.readBand(0, 0, 0, 1, 1))
+                        .getMessage().contains("LZW"));
+            }
+        }
+    }
+
+    @Test
+    void boundsZstdOutputAndRejectsTruncatedFramesAndTrailingBytes() throws IOException {
+        var hex = HexFormat.of();
+        // One Zstandard frame with a final raw block of six bytes.
+        String frame = "28b52ffd2006310000010203030201";
+        var fixture = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 6, 1)
+                .shorts(258, 8).remove(339).shorts(259, 50000);
+        Path file = fixture.strips(1, hex.parseHex(frame)).write(dir.resolve("zstd.tif"));
+        try (var reader = RasterReader.open(file)) {
+            assertArrayEquals(new byte[]{1, 2, 3, 3, 2, 1}, reader.readBand(0, 0, 0, 6, 1).bytes());
+        }
+        for (String invalid : new String[]{frame.substring(0, frame.length() - 2), frame + "00", frame + frame,
+                "28b52ffd2005310000010203030201", "28b52ffd2806310000010203030201"}) {
+            fixture.strips(1, hex.parseHex(invalid)).write(file);
+            try (var reader = RasterReader.open(file)) {
+                assertTrue(assertThrows(IOException.class, () -> reader.readBand(0, 0, 0, 1, 1))
+                        .getMessage().contains("ZSTD"));
+            }
+        }
+    }
+
+    @Test
+    void floatingPointPredictorRetainsNanPayloadsAndSignedZero() throws IOException {
+        // Significance planes, differenced across all 16 bytes, for four raw Float32 values.
+        byte[] block = HexFormat.of().parseHex("789cab67fcdf70c8bed125eeaeb202d36ed73b003dc80722");
+        for (ByteOrder order : new ByteOrder[]{ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN}) {
+            Path file = new ClassicTiffFixture(order, 4, 1).shorts(259, 8).shorts(317, 3)
+                    .strips(1, block).write(dir.resolve(order + "-predictor3.tif"));
+            try (var reader = RasterReader.open(file)) {
+                float[] values = reader.readFloat(0, 0, 4, 1);
+                int[] bits = new int[values.length];
+                for (int i = 0; i < bits.length; i++) {
+                    bits[i] = Float.floatToRawIntBits(values[i]);
+                }
+                assertArrayEquals(new int[]{0x7fc1_2345, 0x8000_0000, 0x7f81_2345, 0xffc5_4321}, bits);
+            }
+        }
+    }
+
+    @Test
+    void readsMultiBandWindowsAcrossSeparateAndInterleavedStrips() throws IOException {
+        for (int planar : new int[]{1, 2}) {
+            var fixture = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 3, 2)
+                    .shorts(277, 2).shorts(258, 8, 8).remove(339).shorts(284, planar);
+            if (planar == 1) {
+                fixture.strips(1, new byte[]{1, 101, 2, 102, 3, 103}, new byte[]{4, 104, 5, 105, 6, 106});
+            } else {
+                fixture.strips(1, new byte[]{1, 2, 3}, new byte[]{4, 5, 6},
+                        new byte[]{101, 102, 103}, new byte[]{104, 105, 106});
+            }
+            Path file = fixture.write(dir.resolve("multiband-" + planar + ".tif"));
+            try (var reader = RasterReader.open(file)) {
+                assertArrayEquals(new byte[]{2, 102, 3, 103, 5, 105, 6, 106},
+                        reader.readBands(1, 0, 2, 2).bytes());
+                assertArrayEquals(new byte[]{102, 103, 105, 106}, reader.readBand(1, 1, 0, 2, 2).bytes());
+            }
+        }
+    }
+
+    @Test
+    void reconstructsFloatingPointBytePlanesAcrossTransferBoundaries() throws IOException {
+        int width = 20_010;
+        // Two shuffled rows filled with 1.0f and -2.0f respectively.
+        byte[] shuffled = new byte[2 * width * Float.BYTES];
+        shuffled[0] = 0x3f;
+        shuffled[width] = 0x41;
+        shuffled[2 * width] = (byte) 0x80;
+        shuffled[4 * width] = (byte) 0xc0;
+        shuffled[5 * width] = 0x40;
+        Path file = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, width, 2).shorts(259, 8).shorts(317, 3)
+                .strips(2, deflate(shuffled)).write(dir.resolve("wide-predictor3.tif"));
+        try (var reader = RasterReader.open(file)) {
+            assertArrayEquals(new float[]{1, 1, 1, -2, -2, -2}, reader.readFloat(width - 3, 0, 3, 2));
         }
     }
 

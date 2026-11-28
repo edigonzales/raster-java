@@ -7,8 +7,9 @@ public final class RasterCli {
     private static final String USAGE = """
             Usage:
               raster info <file>
-              raster sample <file> --col <column> --row <row>
-              raster stats <file> --window <column>,<row>,<width>,<height>""";
+              raster sample <file> --col <column> --row <row> [--band <index>]
+              raster stats <file> --window <column>,<row>,<width>,<height> [--band <index>]
+            Band indices are zero-based and default to 0.""";
 
     private RasterCli() {}
 
@@ -38,15 +39,18 @@ public final class RasterCli {
                 }
             }
             case "sample" -> {
-                require(args.length == 6 && args[2].equals("--col") && args[4].equals("--row"));
+                int band = band(args, 6);
+                require(args[2].equals("--col") && args[4].equals("--row"));
                 int col = Integer.parseInt(args[3]);
                 int row = Integer.parseInt(args[5]);
                 try (var reader = RasterReader.open(path)) {
-                    yield Float.toString(reader.readFloat(col, row, 1, 1)[0]);
+                    var samples = reader.readBand(band, col, row, 1, 1);
+                    yield formatSample(samples.type(), samples.value(0));
                 }
             }
             case "stats" -> {
-                require(args.length == 4 && args[2].equals("--window"));
+                int band = band(args, 4);
+                require(args[2].equals("--window"));
                 String[] parts = args[3].split(",", -1);
                 require(parts.length == 4);
                 int col = Integer.parseInt(parts[0]);
@@ -54,7 +58,7 @@ public final class RasterCli {
                 int width = Integer.parseInt(parts[2]);
                 int height = Integer.parseInt(parts[3]);
                 try (var reader = RasterReader.open(path)) {
-                    yield stats(reader.readFloat(col, row, width, height));
+                    yield stats(reader.readBand(band, col, row, width, height));
                 }
             }
             default -> throw new IllegalArgumentException(USAGE);
@@ -67,14 +71,24 @@ public final class RasterCli {
         }
     }
 
+    private static int band(String[] args, int start) {
+        if (args.length == start) return 0;
+        require(args.length == start + 2 && args[start].equals("--band"));
+        return Integer.parseInt(args[start + 1]);
+    }
+
     private static String info(RasterMetadata metadata) {
         var info = new StringBuilder();
         info.append("size=").append(metadata.width()).append(',').append(metadata.height()).append('\n');
         info.append("bands=").append(metadata.bandCount()).append('\n');
         info.append("sampleType=").append(metadata.sampleType()).append('\n');
         info.append("byteOrder=").append(metadata.byteOrder()).append('\n');
+        info.append("container=").append(metadata.bigTiff() ? "BigTIFF" : "Classic TIFF").append('\n');
         info.append("compression=").append(metadata.compression()).append('\n');
         info.append("predictor=").append(metadata.predictor()).append('\n');
+        info.append("planarConfiguration=").append(metadata.planarConfiguration()).append('\n');
+        info.append("photometricInterpretation=").append(metadata.photometricInterpretation()).append('\n');
+        info.append("alpha=").append(metadata.alpha()).append('\n');
         info.append("layout=").append(metadata.tiled() ? "tiles" : "strips").append('\n');
         info.append("block=").append(metadata.blockWidth()).append(',').append(metadata.blockHeight()).append('\n');
         info.append("epsg=").append(metadata.horizontalEpsg().isPresent()
@@ -92,6 +106,46 @@ public final class RasterCli {
         return info.toString();
     }
 
+    private static String formatSample(SampleType type, double value) {
+        if (type == SampleType.Float32) return Float.toString((float) value);
+        if (type == SampleType.Float64 || Double.isNaN(value)) return Double.toString(value);
+        return Long.toString((long) value);
+    }
+
+    private static String stats(RasterSamples values) {
+        if (values.type() == SampleType.Float32) {
+            return stats(values.floats());
+        }
+        int count = 0;
+        double sum = 0;
+        double min = Double.POSITIVE_INFINITY;
+        double max = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < values.size(); i++) {
+            double value = values.value(i);
+            if (!Double.isNaN(value)) {
+                count++;
+                sum += value;
+                min = Math.min(min, value);
+                max = Math.max(max, value);
+            }
+        }
+        double mean = count == 0 ? Double.NaN : sum / count;
+        if (min == Double.NEGATIVE_INFINITY) {
+            mean = max == Double.POSITIVE_INFINITY ? Double.NaN : Double.NEGATIVE_INFINITY;
+        } else if (max == Double.POSITIVE_INFINITY) {
+            mean = Double.POSITIVE_INFINITY;
+        } else if (!Double.isFinite(sum)) {
+            double scale = Math.max(Math.abs(min), Math.abs(max));
+            double scaledSum = 0;
+            for (int i = 0; i < values.size(); i++) {
+                double value = values.value(i);
+                if (!Double.isNaN(value)) scaledSum += value / scale;
+            }
+            mean = (scaledSum / count) * scale;
+        }
+        return statsResult(values.type(), values.size(), count, min, max, mean);
+    }
+
     private static String stats(float[] values) {
         int count = 0;
         double sum = 0;
@@ -105,9 +159,13 @@ public final class RasterCli {
                 max = Math.max(max, value);
             }
         }
-        return "samples=" + values.length + "\nnan=" + (values.length - count)
-                + "\nmin=" + (count == 0 ? Float.NaN : min)
-                + "\nmax=" + (count == 0 ? Float.NaN : max)
-                + "\nmean=" + (count == 0 ? Double.NaN : sum / count);
+        return statsResult(SampleType.Float32, values.length, count, min, max, sum / count);
+    }
+
+    private static String statsResult(SampleType type, int size, int count, double min, double max, double mean) {
+        return "samples=" + size + "\nnan=" + (size - count)
+                + "\nmin=" + formatSample(type, count == 0 ? Double.NaN : min)
+                + "\nmax=" + formatSample(type, count == 0 ? Double.NaN : max)
+                + "\nmean=" + mean;
     }
 }

@@ -19,6 +19,7 @@ final class TiffDirectory {
     private static final int SHORT = 3;
     private static final int LONG = 4;
     private static final int DOUBLE = 12;
+    private static final int LONG8 = 16;
 
     private static final int PIXEL_SCALE = 33550;
     private static final int TIEPOINT = 33922;
@@ -35,22 +36,29 @@ final class TiffDirectory {
 
     record Field(int type, long count, long position) {
         long unsigned(FileChannel file, ByteBuffer scratch, long index) throws IOException {
-            int bytes = type == SHORT ? 2 : 4;
+            int bytes = type == SHORT ? 2 : type == LONG ? 4 : 8;
             scratch.clear().limit(bytes);
             readFully(file, position + index * bytes, scratch);
-            return type == SHORT ? Short.toUnsignedInt(scratch.getShort()) : Integer.toUnsignedLong(scratch.getInt());
+            return switch (type) {
+                case SHORT -> Short.toUnsignedInt(scratch.getShort());
+                case LONG -> Integer.toUnsignedLong(scratch.getInt());
+                case LONG8 -> unsignedLong(scratch.getLong());
+                default -> throw new AssertionError(type);
+            };
         }
     }
 
     private final FileChannel file;
     private final long fileSize;
     private final ByteOrder order;
+    private final boolean bigTiff;
     private final Map<Integer, Field> fields = new HashMap<>();
 
-    private TiffDirectory(FileChannel file, long fileSize, ByteOrder order) {
+    private TiffDirectory(FileChannel file, long fileSize, ByteOrder order, boolean bigTiff) {
         this.file = file;
         this.fileSize = fileSize;
         this.order = order;
+        this.bigTiff = bigTiff;
     }
 
     static Image read(FileChannel file) throws IOException {
@@ -64,31 +72,46 @@ final class TiffDirectory {
         };
         header.order(order);
         int magic = Short.toUnsignedInt(header.getShort());
-        if (magic == 43) {
-            throw new IOException("Unsupported BigTIFF");
-        }
-        if (magic != 42) {
+        boolean bigTiff = magic == 43;
+        if (!bigTiff && magic != 42) {
             throw new IOException("Invalid TIFF magic: " + magic);
         }
 
-        long offset = Integer.toUnsignedLong(header.getInt());
-        var directory = new TiffDirectory(file, file.size(), order);
+        long offset;
+        if (bigTiff) {
+            if (header.getShort() != 8 || header.getShort() != 0) {
+                throw new IOException("Invalid BigTIFF offset size or reserved word");
+            }
+            header.clear();
+            readFully(file, 8, header);
+            offset = unsignedLong(header.getLong());
+        } else {
+            offset = Integer.toUnsignedLong(header.getInt());
+        }
+        var directory = new TiffDirectory(file, file.size(), order, bigTiff);
         directory.readEntries(offset);
         return directory.image();
     }
 
     private void readEntries(long offset) throws IOException {
-        checkRange(fileSize, offset, 2, "first IFD");
-        int entries = Short.toUnsignedInt(readAt(offset, 2).getShort());
-        int size = entries * 12 + 4;
-        checkRange(fileSize, offset + 2, size, "first IFD entries");
-        ByteBuffer data = readAt(offset + 2, size);
+        int countBytes = bigTiff ? 8 : 2;
+        int slotBytes = bigTiff ? 8 : 4;
+        checkRange(fileSize, bigTiff, offset, countBytes, "first IFD");
+        ByteBuffer countBuffer = readAt(offset, countBytes);
+        long entries = bigTiff ? unsignedLong(countBuffer.getLong()) : Short.toUnsignedInt(countBuffer.getShort());
+        if (entries > 65536) {
+            throw new IOException("Too many TIFF IFD entries for 16-bit tag IDs");
+        }
+        int size = (int) entries * (4 + 2 * slotBytes) + slotBytes;
+        long entriesStart = offset + countBytes;
+        checkRange(fileSize, bigTiff, entriesStart, size, "first IFD entries");
+        ByteBuffer data = readAt(entriesStart, size);
         for (int i = 0; i < entries; i++) {
             int tag = Short.toUnsignedInt(data.getShort());
             int type = Short.toUnsignedInt(data.getShort());
-            long count = Integer.toUnsignedLong(data.getInt());
-            long slot = offset + 2 + data.position();
-            long external = Integer.toUnsignedLong(data.getInt());
+            long count = bigTiff ? unsignedLong(data.getLong()) : Integer.toUnsignedLong(data.getInt());
+            long slot = entriesStart + data.position();
+            long external = bigTiff ? data.getLong() : Integer.toUnsignedLong(data.getInt());
             switch (tag) {
                 case 254, 255, 256, 257, 258, 259, 262, 266, 273, 274, 277, 278, 279,
                         284, 317, 322, 323, 324, 325, 338, 339,
@@ -97,12 +120,15 @@ final class TiffDirectory {
                         case ASCII -> 1;
                         case SHORT -> 2;
                         case LONG -> 4;
-                        case DOUBLE -> 8;
+                        case DOUBLE, LONG8 -> 8;
                         default -> throw new IOException("Invalid TIFF field type for tag " + tag);
                     };
+                    if (count > Long.MAX_VALUE / elementBytes || (type == LONG8 && !bigTiff)) {
+                        throw new IOException("Invalid TIFF field size or type for tag " + tag);
+                    }
                     long bytes = count * elementBytes;
-                    long position = bytes <= 4 ? slot : external;
-                    checkRange(fileSize, position, bytes, "tag " + tag);
+                    long position = bytes <= slotBytes ? slot : unsignedLong(external);
+                    checkRange(fileSize, bigTiff, position, bytes, "tag " + tag);
                     if (fields.putIfAbsent(tag, new Field(type, count, position)) != null) {
                         throw new IOException("Duplicate TIFF tag " + tag);
                     }
@@ -122,29 +148,24 @@ final class TiffDirectory {
         if ((scalar(254, 0, true) & 5) != 0 || scalar(255, 1, false) == 2) {
             throw new IOException("First TIFF IFD is a reduced image or mask");
         }
-        if (scalar(277, 1, false) != 1 || fields.containsKey(338)) {
-            throw new IOException("Only one TIFF band without extra samples is supported");
-        }
-        if (scalar(258, 1, false) != 32 || scalar(339, 1, false) != 3) {
-            throw new IOException("Only IEEE Float32 TIFF samples are supported");
-        }
-        long photo = scalar(262, -1, false);
-        if (photo != 0 && photo != 1) {
-            throw new IOException("Only grayscale TIFF photometric interpretation is supported");
-        }
+        int bands = dimension(scalar(277, 1, false), "band count");
+        SampleType sampleType = SampleType.fromTiff(uniformSampleTag(258, bands), uniformSampleTag(339, bands));
+        int photo = (int) scalar(262, -1, false);
+        RasterMetadata.Alpha alpha = alpha(photo, bands, sampleType);
         if (scalar(274, 1, false) != 1 || scalar(266, 1, false) != 1) {
             throw new IOException("Unsupported TIFF orientation or fill order");
         }
-        long planar = scalar(284, 1, false);
+        int planar = (int) scalar(284, 1, false);
         if (planar != 1 && planar != 2) {
             throw new IOException("Invalid TIFF planar configuration");
         }
         int compression = (int) scalar(259, 1, false);
-        if (compression != 1 && compression != 8 && compression != 32946) {
+        if (compression != 1 && compression != 5 && compression != 8 && compression != 32946 && compression != 50000) {
             throw new IOException("Unsupported TIFF compression: " + compression);
         }
-        if (scalar(317, 1, false) != 1) {
-            throw new IOException("Unsupported TIFF predictor");
+        int predictor = (int) scalar(317, 1, false);
+        if (predictor != 1 && (compression == 1 || (predictor != (sampleType.floatingPoint() ? 3 : 2)))) {
+            throw new IOException("Unsupported TIFF predictor for sample type or compression: " + predictor);
         }
 
         boolean tiled = fields.containsKey(322) || fields.containsKey(323)
@@ -165,12 +186,19 @@ final class TiffDirectory {
             blockHeight = dimension(Math.min(rows, height), "rows per strip");
         }
 
-        if ((long) blockWidth * blockHeight > Long.MAX_VALUE / Float.BYTES) {
+        long rowBytes = (long) blockWidth * (planar == 1 ? bands : 1) * sampleType.bytes();
+        if (rowBytes > Long.MAX_VALUE / blockHeight) {
             throw new IOException("TIFF block size overflows");
         }
         long blockCount = (1L + (width - 1) / blockWidth) * (1L + (height - 1) / blockHeight);
-        Field offsets = blockTable(tiled ? 324 : 273, blockCount, !tiled);
-        Field counts = blockTable(tiled ? 325 : 279, blockCount, true);
+        if (planar == 2) {
+            if (blockCount > Long.MAX_VALUE / bands) {
+                throw new IOException("TIFF block table entry count overflows");
+            }
+            blockCount *= bands;
+        }
+        Field offsets = blockTable(tiled ? 324 : 273, blockCount);
+        Field counts = blockTable(tiled ? 325 : 279, blockCount);
 
         Map<Integer, Integer> keys = geoKeys();
         int rasterType = keys.getOrDefault(RASTER_TYPE, 1);
@@ -178,9 +206,52 @@ final class TiffDirectory {
             throw new IOException(rasterType == 2 ? "Unsupported GeoTIFF PixelIsPoint"
                     : "Unsupported GeoTIFF raster type: " + rasterType);
         }
-        var metadata = new RasterMetadata(width, height, order, compression, tiled, blockWidth, blockHeight,
+        var metadata = new RasterMetadata(width, height, order, bigTiff, bands, sampleType, compression, predictor,
+                planar, photo, alpha, tiled, blockWidth, blockHeight,
                 keys, horizontalEpsg(keys), geoReference(width, height), noData());
         return new Image(metadata, offsets, counts);
+    }
+
+    private int uniformSampleTag(int tag, int bands) throws IOException {
+        Field field = fields.get(tag);
+        if (field == null) {
+            return 1;
+        }
+        ByteBuffer values = shortValues(field, bands, tag);
+        int first = Short.toUnsignedInt(values.getShort());
+        while (values.hasRemaining()) {
+            if (Short.toUnsignedInt(values.getShort()) != first) {
+                throw new IOException("Mixed TIFF sample types in tag " + tag);
+            }
+        }
+        return first;
+    }
+
+    private RasterMetadata.Alpha alpha(int photo, int bands, SampleType type) throws IOException {
+        if ((photo != 0 && photo != 1 && photo != 2)
+                || (photo == 2 && (type != SampleType.UInt8 || bands < 3 || bands > 4))) {
+            throw new IOException("Unsupported TIFF photometric interpretation or RGB layout: " + photo);
+        }
+        Field field = fields.get(338);
+        if (field != null) {
+            ByteBuffer values = shortValues(field, bands - (photo == 2 ? 3 : 1), 338);
+            while (values.hasRemaining()) {
+                int value = Short.toUnsignedInt(values.getShort());
+                if (value == 0) continue;
+                if (photo == 2 && (value == 1 || value == 2)) {
+                    return value == 1 ? RasterMetadata.Alpha.ASSOCIATED : RasterMetadata.Alpha.UNASSOCIATED;
+                }
+                throw new IOException("Unsupported TIFF extra sample interpretation: " + value);
+            }
+        }
+        return RasterMetadata.Alpha.NONE;
+    }
+
+    private ByteBuffer shortValues(Field field, int count, int tag) throws IOException {
+        if (field.type != SHORT || field.count != count || count <= 0) {
+            throw new IOException("Invalid TIFF sample tag " + tag);
+        }
+        return readAt(field.position, count * Short.BYTES);
     }
 
     private long scalar(int tag, long fallback, boolean allowLong) throws IOException {
@@ -188,18 +259,22 @@ final class TiffDirectory {
         if (field == null) {
             return fallback;
         }
-        if (field.count != 1 || (field.type != SHORT && !(allowLong && field.type == LONG))) {
+        if (field.count != 1 || (field.type != SHORT && !(allowLong && longType(field.type)))) {
             throw new IOException("Invalid scalar TIFF tag " + tag);
         }
-        return field.unsigned(file, ByteBuffer.allocate(4).order(order), 0);
+        return field.unsigned(file, ByteBuffer.allocate(8).order(order), 0);
     }
 
-    private Field blockTable(int tag, long count, boolean allowShort) throws IOException {
+    private Field blockTable(int tag, long count) throws IOException {
         Field field = fields.get(tag);
-        if (field == null || field.count != count || (field.type != LONG && !(allowShort && field.type == SHORT))) {
+        if (field == null || field.count != count || (!longType(field.type) && field.type != SHORT)) {
             throw new IOException("Invalid TIFF block table tag " + tag + ", expected " + count + " entries");
         }
         return field;
+    }
+
+    private static boolean longType(int type) {
+        return type == LONG || type == LONG8;
     }
 
     private static int dimension(long value, String name) throws IOException {
@@ -393,11 +468,19 @@ final class TiffDirectory {
         return buffer;
     }
 
-    static void checkRange(long fileSize, long position, long length, String description) throws IOException {
-        if (position < 8 || length <= 0 || position > fileSize || length > fileSize - position) {
+    static void checkRange(long fileSize, boolean bigTiff, long position, long length, String description)
+            throws IOException {
+        if (position < (bigTiff ? 16 : 8) || length <= 0 || position > fileSize || length > fileSize - position) {
             throw new IOException("Invalid TIFF range for " + description + " (offset " + position
                     + ", bytes " + length + ", file bytes " + fileSize + ")");
         }
+    }
+
+    private static long unsignedLong(long value) throws IOException {
+        if (value < 0) {
+            throw new IOException("Unsigned BigTIFF value exceeds the Java file position range");
+        }
+        return value;
     }
 
     static void readFully(FileChannel file, long position, ByteBuffer target) throws IOException {

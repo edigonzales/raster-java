@@ -65,6 +65,11 @@ Nutze die vorhandenen Skills und Standardwerkzeuge für die Abnahme.
   Service-/Codec-Erkennung für den regulären Produktpfad. Falls Ressourcen oder
   Reachability-Metadaten nötig sind, besitzt die Bibliothek ihre Konfiguration;
   Verbraucher müssen sie nicht nachpflegen. Teste das tatsächlich erzeugte Binary.
+  Die ausdrücklich genehmigte Ausnahme gilt für den internen reflektiven
+  Zugriff auf `sun.misc.Unsafe` bei der Initialisierung des direkt
+  aufgerufenen Pure-Java-ZSTD-Codecs aus `io.airlift:aircompressor:2.0.3`.
+  Java 21 bleibt die Mindestversion. Die Ausnahme ist an diese Version und
+  diesen Codec gebunden. Die normale Native-Abnahme gilt auch für ZSTD.
 - Primitive Arrays, explizite Sample-Typen, Pixel-Windows, positionsbasierte
   I/O-Zugriffe und begrenzter Speicher. Keine stillschweigende Konvertierung
   von Float64/UInt32 nach Float32; keine Bild-/Coverage-Abstraktion auf Vorrat.

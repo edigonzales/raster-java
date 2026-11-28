@@ -3,6 +3,9 @@
 Dieser Plan definiert die Etappen und ihre Reihenfolge. Die Implementierung
 beginnt mit R0 nach ausdrücklichem Auftrag.
 
+**Stand** — R1 ist auf macOS ARM64 abgenommen. Die Nachweise stehen im
+[Etappenprotokoll](implementation-log.md).
+
 ## Ziel und Grenzen
 
 Eine eigenständige, kleine, speicherbeschränkte Java-Rasterbibliothek für

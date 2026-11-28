@@ -1,26 +1,36 @@
 # Raster Java
 
-**Status** — R0 auf macOS ARM64 abgenommen.
+**Status** — R1 auf macOS ARM64 abgenommen.
 
-Schlanke Java-Bibliothek für numerische Georaster. R0 liest lokale Classic
-TIFFs und GeoTIFFs mit einem IEEE-Float32-Band, Strips oder Tiles und beiden
-Byte-Reihenfolgen. Unterstützt werden unkomprimierte Blöcke und DEFLATE
-(Kennungen 8 und 32946) mit Predictor 1. Die Bibliothek nutzt ausschliesslich
-das JDK. Kleine Ausschnitte greifen nur auf überlappende Blöcke zu.
+Schlanke Java-Bibliothek für numerische Georaster. Der Reader liest lokale
+Classic TIFFs und BigTIFFs mit Strips oder Tiles, beiden Byte-Reihenfolgen
+und pixelweisen oder separaten Bandblöcken. Unterstützt werden UInt8, Int8,
+UInt16, Int16, UInt32, Int32, Float32 und Float64. Numerische Bänder haben
+einen einheitlichen Typ. UInt8-RGB und RGBA behalten ihre gespeicherten
+Farb- und Alphawerte einschliesslich der Alpha-Deklaration.
 
-Für GeoTIFF unterstützt R0 nordorientierte PixelIsArea-Raster mit PixelScale
+Alle Blöcke unterstützen Predictor 1. Bei DEFLATE (8 oder 32946), LZW und
+ZSTD sind auch Predictor 2 für Ganzzahlen und Predictor 3 für Float32
+und Float64 verfügbar. Kleine Ausschnitte greifen nur auf überlappende
+Blöcke zu.
+
+Für GeoTIFF unterstützt der Reader nordorientierte PixelIsArea-Raster mit PixelScale
 und Tiepoint. Die Metadaten enthalten die äusseren Rastergrenzen, die
 Rasterauflösung mit negativem Y-Schritt, skalare SHORT-GeoKeys und, falls
 vorhanden, einen expliziten horizontalen EPSG-Code. TIFFs ohne
-Georeferenzierung bleiben als Pixelraster lesbar. BigTIFF, andere Sample-Typen
-und Codecs, PixelIsPoint, affine Matrizen, Remote-I/O, Overviews, Reprojektion
+Georeferenzierung bleiben als Pixelraster lesbar. PixelIsPoint, affine
+Matrizen, Remote-I/O, Overviews, Reprojektion
 und Writer gehören zu späteren Etappen. Der Reader unterstützt die
 Standardorientierung und die Standard-Bitreihenfolge.
 
 ## Bibliothek
 
 Bibliothek und JVM-CLI benötigen Java 21 oder neuer. Das JAR entsteht unter
-`build/libs/raster-java.jar`.
+`build/libs/raster-java.jar`. Die einzige externe Runtime-Dependency ist
+`io.airlift:aircompressor:2.0.3` (Apache-2.0), die `installDist`
+mitsamt Lizenz und Notices ausliefert. Aircompressor initialisiert seinen direkt aufgerufenen
+Pure-Java-ZSTD-Codec intern über `sun.misc.Unsafe`. Die versionsgebundene
+Ausnahme für diesen reflektiven Zugriff steht in [AGENTS.md](AGENTS.md#architektur).
 
 ```java
 import ch.so.agi.raster.RasterReader;
@@ -28,23 +38,33 @@ import java.nio.file.Path;
 
 try (var raster = RasterReader.open(Path.of("input.tif"))) {
     var metadata = raster.metadata();
-    float[] values = raster.readFloat(100, 200, 32, 16);
+    var samples = raster.readBand(0, 100, 200, 32, 16);
+    double first = samples.value(0);
 }
 ```
 
 Ein Window beginnt bei der nullbasierten Spalte und Zeile oben links. Die
 Werte liegen zeilenweise vor, mit nach unten zunehmender Zeile. Breite und
 Höhe sind positiv und das Window muss vollständig im Raster liegen.
-Das Ergebnisarray braucht vier Bytes pro Sample und muss in den Heap passen.
-`readFloat` liefert gespeicherte Samples einschliesslich NoData-Sentinels und
-NaN. `metadata().noData()` unterscheidet einen fehlenden Wert von explizitem
-NaN. Der Reader hält einen Dateikanal offen und ist für jeweils einen Thread
+Bandindizes beginnen bei 0. `readBands` liest alle Bänder in einem Aufruf
+und legt sie pro Pixel in der ursprünglichen Bandreihenfolge ab. Die
+Rückgabe enthält ein primitives Array in der gespeicherten Breite. Bei den
+unsigned Typen enthält es die originalen Bits und `value(index)` liefert
+den vorzeichenlosen Zahlenwert exakt als `double`. `readFloat` liest das
+erste Float32-Band direkt als `float[]`. Die Reader-API liefert gespeicherte
+Samples einschliesslich NoData-Sentinels und NaN. `metadata().noData()`
+unterscheidet einen fehlenden Wert von explizitem NaN. Der Reader hält einen
+Dateikanal offen und ist für jeweils einen Thread
 vorgesehen. Die unveränderlichen Metadaten bleiben nach `close()` verfügbar.
 Blocktabellen werden beim Öffnen strukturell geprüft. Vor der
 Window-Allokation prüft der Reader die Positionen und ByteCounts der
-betroffenen Blöcke. Jeder betroffene DEFLATE-Block wird bis zu seinem
-Streamende geprüft. Bei einem TIFF mit einem einzigen komprimierten Block
-umfasst das den ganzen Rasterinhalt.
+betroffenen Blöcke. Komprimierte Blöcke werden bis zum Ende geprüft. Bei
+einem TIFF mit einem einzigen komprimierten Block umfasst das den ganzen
+Rasterinhalt. Das Window muss in ein Java-Array und in den Heap passen.
+ZSTD unterstützt je Strip oder Tile einen Frame mit bis zu 8 MiB
+ZSTD-Fenstergrösse. ZSTD-Wörterbücher werden abgelehnt. Ein Strip oder Tile
+kann grösser als das ZSTD-Fenster sein. BigTIFF-Dateipositionen reichen bis
+zum adressierbaren Bereich eines Java-`long`.
 
 ## CLI und Build
 
@@ -59,12 +79,14 @@ sind dies die Xcode Command Line Tools.
 ./gradlew nativeTest
 
 build/install/raster/bin/raster info input.tif
-build/install/raster/bin/raster sample input.tif --col 100 --row 200
+build/install/raster/bin/raster sample input.tif --col 100 --row 200 --band 0
 build/native/nativeCompile/raster stats input.tif --window 100,200,32,16
 ```
 
-`stats` gibt die Anzahl der Samples und NaNs sowie Minimum, Maximum und
-arithmetisches Mittel aus. NaNs gehen nur in ihre Anzahl ein. Numerische
+`sample` und `stats` akzeptieren optional `--band` mit einem nullbasierten
+Index. Ohne Angabe verwenden sie das erste Band. `stats` gibt die Anzahl
+der Samples und NaNs sowie Minimum, Maximum und arithmetisches Mittel aus.
+NaNs gehen nur in ihre Anzahl ein. Numerische
 NoData-Sentinels und Unendlichkeiten werden wie andere gespeicherte Werte
 behandelt. Wenn alle Samples NaN sind, sind auch Minimum, Maximum und Mittel
 NaN. Bei Fehlern gibt die CLI eine Meldung auf stderr aus und endet mit
@@ -80,10 +102,11 @@ bitgenau mit GDAL und prüft beide gebauten CLIs gegen die Referenz.
 ```sh
 python3 src/test/reference/verify.py \
   --java21 "$JAVA21" --jar build/libs/raster-java.jar \
+  --runtime-lib-dir build/install/raster/lib \
   --cli build/install/raster/bin/raster --cli build/native/nativeCompile/raster
 ```
 
-macOS ARM64 ist die Pflichtplattform für die R0-Native-Abnahme. Die
+macOS ARM64 ist die Pflichtplattform für die Native-Abnahme. Die
 GitHub-Actions-CI führt die Prüfungen zusätzlich auf Linux x86_64 aus.
 
 ## Performance-Baseline wiederholen

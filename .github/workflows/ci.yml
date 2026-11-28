@@ -35,8 +35,15 @@ jobs:
           ./gradlew installDist
           ./gradlew nativeCompile
           ./gradlew nativeTest
+      - name: Inspect runtime dependencies and native linking
+        run: |
+          ./gradlew dependencies --configuration runtimeClasspath
+          jdeps --ignore-missing-deps --recursive --class-path 'build/install/raster/lib/*' \
+            --print-module-deps build/libs/raster-java.jar
+          ldd build/native/nativeCompile/raster
       - name: Compare JAR, JVM CLI and Native CLI with GDAL
         run: |
           /usr/bin/python3 src/test/reference/verify.py \
             --java21 "$JAVA21" --jar build/libs/raster-java.jar \
+            --runtime-lib-dir build/install/raster/lib \
             --cli build/install/raster/bin/raster --cli build/native/nativeCompile/raster
