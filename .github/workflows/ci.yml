@@ -1,0 +1,42 @@
+name: Raster Java CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set aside Java 21
+        run: echo "JAVA21=$JAVA_HOME/bin/java" >> "$GITHUB_ENV"
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          distribution: graalvm
+          version: '25.0'
+          github-token: ${{ github.token }}
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Install GDAL reference tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gdal-bin python3-gdal zlib1g-dev
+      - name: Build and test
+        run: |
+          java -version
+          native-image --version
+          "$JAVA21" -version
+          ./gradlew clean check
+          ./gradlew installDist
+          ./gradlew nativeCompile
+          ./gradlew nativeTest
+      - name: Compare JAR, JVM CLI and Native CLI with GDAL
+        run: |
+          /usr/bin/python3 src/test/reference/verify.py \
+            --java21 "$JAVA21" --jar build/libs/raster-java.jar \
+            --cli build/install/raster/bin/raster --cli build/native/nativeCompile/raster
