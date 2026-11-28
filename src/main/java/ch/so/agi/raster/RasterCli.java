@@ -1,6 +1,7 @@
 package ch.so.agi.raster;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -10,12 +11,12 @@ import java.util.TreeMap;
 public final class RasterCli {
     private static final String USAGE = """
             Usage:
-              raster info <file>
-              raster sample <file> --col <column> --row <row> [--band <index>]
-              raster stats <file> --window <column>,<row>,<width>,<height> [--band <index>]
+              raster info <file-or-url> [--overview <index>]
+              raster sample <file-or-url> --col <column> --row <row> [--band <index>] [--overview <index>]
+              raster stats <file-or-url> --window <column>,<row>,<width>,<height> [--band <index>] [--overview <index>]
               raster crs <EPSG-code> [--catalog <file>]
               raster compare-crs <file> --wkt <file> [--catalog <file>]
-            Band indices are zero-based and default to 0.""";
+            Band and overview indices are zero-based. Omit --overview for full resolution.""";
 
     private RasterCli() {}
 
@@ -43,26 +44,36 @@ public final class RasterCli {
                     + "\nkind=" + crs.kind() + "\nunit=" + crs.unit() + "\naxes=" + String.join(",", crs.axes()))
                     .orElse("epsg=unknown");
         }
-        Path path = Path.of(args[1]);
         return switch (args[0]) {
             case "info" -> {
-                require(args.length == 2);
-                try (var reader = RasterReader.open(path)) {
-                    yield info(reader.metadata());
+                var selection = selection(args, 2, false);
+                try (var reader = open(args[1])) {
+                    if (selection.overview >= 0) {
+                        yield info(reader.overviewMetadata(selection.overview));
+                    }
+                    var result = new StringBuilder(info(reader.metadata()));
+                    var overviews = reader.overviews();
+                    result.append("\noverviewCount=").append(overviews.size());
+                    for (int i = 0; i < overviews.size(); i++) {
+                        var overview = overviews.get(i);
+                        result.append("\noverview.").append(i).append('=')
+                                .append(overview.width()).append(',').append(overview.height());
+                    }
+                    yield result.toString();
                 }
             }
             case "sample" -> {
-                int band = band(args, 6);
+                var selection = selection(args, 6, true);
                 require(args[2].equals("--col") && args[4].equals("--row"));
                 int col = Integer.parseInt(args[3]);
                 int row = Integer.parseInt(args[5]);
-                try (var reader = RasterReader.open(path)) {
-                    var samples = reader.readBand(band, col, row, 1, 1);
+                try (var reader = open(args[1])) {
+                    var samples = selection.read(reader, col, row, 1, 1);
                     yield formatSample(samples.type(), samples.value(0));
                 }
             }
             case "stats" -> {
-                int band = band(args, 4);
+                var selection = selection(args, 4, true);
                 require(args[2].equals("--window"));
                 String[] parts = args[3].split(",", -1);
                 require(parts.length == 4);
@@ -70,13 +81,13 @@ public final class RasterCli {
                 int row = Integer.parseInt(parts[1]);
                 int width = Integer.parseInt(parts[2]);
                 int height = Integer.parseInt(parts[3]);
-                try (var reader = RasterReader.open(path)) {
-                    yield stats(reader.readBand(band, col, row, width, height));
+                try (var reader = open(args[1])) {
+                    yield stats(selection.read(reader, col, row, width, height));
                 }
             }
             case "compare-crs" -> {
                 require(args.length >= 4 && args[2].equals("--wkt"));
-                try (var reader = RasterReader.open(path)) {
+                try (var reader = open(args[1])) {
                     var comparison = catalogue(args, 4).compare(reader.metadata().geoKeys(),
                             Files.readString(Path.of(args[3])));
                     yield "horizontal=" + comparison.horizontal() + "\nvertical=" + comparison.vertical();
@@ -84,6 +95,13 @@ public final class RasterCli {
             }
             default -> throw new IllegalArgumentException(USAGE);
         };
+    }
+
+    private static RasterReader open(String location) throws IOException {
+        if (location.regionMatches(true, 0, "http://", 0, 7) || location.regionMatches(true, 0, "https://", 0, 8)) {
+            return RasterReader.open(URI.create(location));
+        }
+        return RasterReader.open(Path.of(location));
     }
 
     private static CrsCatalog catalogue(String[] args, int start) throws IOException {
@@ -98,10 +116,28 @@ public final class RasterCli {
         }
     }
 
-    private static int band(String[] args, int start) {
-        if (args.length == start) return 0;
-        require(args.length == start + 2 && args[start].equals("--band"));
-        return Integer.parseInt(args[start + 1]);
+    private record Selection(int overview, int band) {
+        RasterSamples read(RasterReader reader, int col, int row, int width, int height) throws IOException {
+            return overview < 0 ? reader.readBand(band, col, row, width, height)
+                    : reader.readOverviewBand(overview, band, col, row, width, height);
+        }
+    }
+
+    private static Selection selection(String[] args, int start, boolean allowBand) {
+        require(args.length >= start && (args.length - start) % 2 == 0);
+        int overview = -1;
+        int band = -1;
+        for (int i = start; i < args.length; i += 2) {
+            int index = Integer.parseInt(args[i + 1]);
+            require(index >= 0);
+            if (args[i].equals("--overview") && overview < 0) {
+                overview = index;
+            } else {
+                require(allowBand && args[i].equals("--band") && band < 0);
+                band = index;
+            }
+        }
+        return new Selection(overview, Math.max(0, band));
     }
 
     private static String info(RasterMetadata metadata) {

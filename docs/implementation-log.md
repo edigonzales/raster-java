@@ -552,3 +552,112 @@ Befunde. `git diff --check` war erfolgreich. Das Library-JAR ist
 85 558 Bytes gross, das ARM64-Native-Binary 15 906 392 Bytes. R2 ist
 auf macOS ARM64 abgenommen. Unbekannte CRS und ausserhalb der Katalogformen
 liegende WKT bleiben als Eingabe erhalten und ergeben `UNKNOWN`.
+
+## R3 – Remote-COG, Overviews und parallele Reads (28.11.2026)
+
+Ausgangscommit `2b5c049` auf `codex/r1-r5` mit sauberem Index und
+Arbeitsbaum. FileChannel und JDK-HttpClient speisen dieselbe TIFF-Engine.
+Ein Reader erlaubt parallele Fensterzugriffe mit aufrufereigenen Workern.
+Direkte Reads verwenden das Hauptbild. Interne kompatible Overviews aus
+Next-IFDs und SubIFDs sind explizit auswählbar. Die vererbten Grids erhalten
+die äusseren Grenzen und die Pixelkonvention des Hauptbilds.
+
+Primäre Vorlage für Status-, Range- und Validatorprüfung war
+[StrictHttpRangeReader](https://github.com/edigonzales/hop-raster-type-plugin/blob/da8221632e41ed33881f8e35e3b87e5a7783379e/hop-raster-geotools/src/main/java/ch/so/agi/hop/raster/geotools/StrictHttpRangeReader.java)
+aus Hop Raster. Quelle und dieses Repository stehen unter MIT mit derselben
+Copyright-Angabe (2026 Stefan Ziegler). Die Implementierung verwendet direkt
+JDK-HTTP-APIs. Range-Antworten sind auf 64 KiB begrenzt und pro Reader
+werden höchstens 512 KiB Seiten gespeichert. Starke ETags gehen in
+`If-Range` ein. Last-Modified und schwache ETags können Änderungen nur
+eingeschränkt erkennen. Die Host-Auswahl bleibt Teil der Vertrauensgrenze
+einer Serveranwendung. [HTTP-Semantik, RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5)
+
+### Abnahme
+
+- Auf macOS 15.8.1 ARM64, Apple M1 mit 16 GiB RAM und GraalVM CE 25.2.4
+  (JDK 25.0.4+7), liefen `./gradlew clean check`, `./gradlew installDist`,
+  `./gradlew nativeCompile` und `./gradlew nativeTest` erfolgreich. Je 61
+  JVM- und Native-Tests. Die Loopback-Tests prüfen Range-Antworten, Quellenwechsel,
+  Retry, Timeout, Abbruch, Schliessen, Cache-Eviction und parallele Fenster
+  mit bekannten Werten. TIFF-Tests decken SubIFDs, Zyklen und Grid-Grenzen ab.
+- `src/test/reference/verify.py` mit dem gebauten JAR unter Temurin
+  21.0.7+6, der installierten JVM-CLI und dem ARM64-Binary bestand gegen
+  GDAL 3.13.3. Classic TIFF (Little Endian, LZW, Area) und BigTIFF (Big
+  Endian, ZSTD, Point) mit 257×199 Pixeln stimmen lokal und über HTTP
+  für Hauptbild und die beiden Overviews mit GDAL überein. Der lokale
+  HTTPS-Lauf mit OpenSSL und einem temporären JDK-Truststore prüfte
+  Rasterdaten, Hostnamen und die Ablehnung einer unbekannten Zertifikatskette.
+- Der separate `verify.py --public-cog`-Lauf verglich im öffentlichen
+  Solothurner swissALTI3D 2025 (BigTIFF, Float32, DEFLATE/Predictor 3,
+  106 000×98 000, acht Overviews, 9 822 557 278 Bytes) ein LV95-Fenster
+  von 200×200 Pixeln. JAR und GDAL stimmten für alle 40 000 Werte bitgenau
+  überein. JVM- und Native-CLI lieferten dieselben Metadaten und Statistiken
+  mit Mittelwert 430.19885746917726. Die Quelle stammt aus
+  [RemoteCogTest](https://github.com/edigonzales/hop-raster-type-plugin/blob/da8221632e41ed33881f8e35e3b87e5a7783379e/hop-raster-geotools/src/test/java/ch/so/agi/hop/raster/geotools/RemoteCogTest.java).
+- `./gradlew dependencies --configuration runtimeClasspath`, `jdeps`,
+  `file`, `otool -L` und Vergleich der mitgelieferten Lizenzdateien liefen
+  erfolgreich. Aircompressor 2.0.3 ist die einzige externe Runtime-Dependency.
+  JDK-Module sind `java.base,java.net.http,java.xml,jdk.unsupported`.
+  Das Native-Binary bindet macOS-Systembibliotheken. Die Linux-x86_64-CI
+  enthält die kontrollierte HTTP(S)-Abnahme. Ein Linux-CI-Lauf steht aus.
+
+### Performance
+
+Dieselben R0-Arbeitslasten und dieselbe DEFLATE-Fixture wie in R2. Sieben frische
+Prozesse pro Variante nach einem ungemessenen Lauf, warmer Dateicache,
+Temurin 25.0.3+9 bzw. GraalVM CE 25.2.4, Standard-Heap. Wandzeiten als
+Median [min–max] in ms und maximaler RSS in MiB.
+
+| Lokal | JVM ms [min–max] | Native ms [min–max] | Peak RSS JVM / Native |
+|---|---:|---:|---:|
+| R0 `info` | 42.82 [41.93–43.39] | 6.49 [6.43–6.90] | 38.11 / 5.36 |
+| R3 `info` | 48.83 [48.28–54.78] | 7.08 [6.56–8.16] | 39.08 / 7.34 |
+| R0 32×32 | 49.71 [49.23–51.75] | 10.24 [10.20–10.38] | 38.84 / 5.70 |
+| R3 32×32 | 54.02 [53.81–54.48] | 10.85 [10.32–11.09] | 39.75 / 7.20 |
+| R0 2048×1536 | 120.73 [119.72–121.19] | 71.35 [71.13–74.24] | 52.14 / 17.81 |
+| R3 2048×1536 | 126.36 [125.54–151.19] | 72.70 [72.34–75.12] | 54.69 / 19.92 |
+
+Das grosse lokale Fenster (12 MiB) erreichte unter JVM / Native 99.40 /
+168.19 MiB/s in R0 und 94.97 / 165.06 MiB/s in R3. Die Mediane von R3
+liegen für die lokalen Windows nahe an R2. Das lokale `info` listet
+zusätzlich Overviews.
+
+Der Loopback-Lauf verwendete einen GDAL-COG mit 3072×2048 Float32-Pixeln,
+128er Tiles, DEFLATE/Predictor 1, zwei Overviews und 17 092 212 Bytes.
+Der Server-Dateicache war warm, der HTTP-Cache je CLI-Prozess leer.
+Es liefen dieselben drei Kommandos wie lokal mit sieben Wiederholungen.
+Für den Java-21-Library-Lauf wärmte ein 32×32-Read bei (250,250) den
+Reader-Cache. Gemessen wurden danach abwechselnd 40 identische und 40
+um einen Pixel diagonal verschobene Windows oder 16 verstreute
+64×64-Windows mit vier Workern. RSS enthält den vollständigen Prozess,
+Wandzeit und HTTP-Zähler der Library-Zeilen erfassen den Warmbetrieb.
+
+| HTTP | Median ms [min–max] | Peak RSS MiB | Requests und Antwortbytes |
+|---|---:|---:|---:|
+| JVM `info` | 191.91 [190.39–193.43] | 78.50 | 1 / 4 096 |
+| Native `info` | 9.34 [9.13–9.63] | 13.16 | 1 / 4 096 |
+| JVM 32×32 | 201.20 [200.19–206.56] | 79.45 | 5 / 147 456 |
+| Native 32×32 | 11.76 [11.62–11.93] | 13.78 | 5 / 147 456 |
+| JVM 2048×1536 | 393.09 [389.24–396.18] | 120.31 | 193 / 6 598 656 |
+| Native 2048×1536 | 108.65 [105.26–109.43] | 50.52 | 193 / 6 598 656 |
+| Java 21 Wiederholungen/Nachbarn | 81.80 [81.60–82.12] | 82.64 | 0 / 0 |
+| Java 21 parallel | 22.10 [21.09–22.63] | 83.22 | 30 / 1 077 248–1 081 344 |
+
+Die grossen HTTP-Windows erreichten 30.53 / 110.45 MiB/s (JVM / Native).
+Bei warmem Reader erreichten wiederholte Zugriffe 3.82 MiB/s und vier
+parallele Worker 11.31 MiB/s. Das kleine Fenster bezog 36 Cache-Seiten in
+fünf Anfragen, insgesamt 0.86 % der Datei. Derselbe Reader konnte alle
+nachfolgenden benachbarten Fenster aus seinem begrenzten Cache bedienen.
+
+### Abschluss
+
+Der erste unabhängige Review fand HTTP 416 mit geänderter Länge,
+Gross-/Kleinschreibung der Range-Einheit, Multipart-Antworten, SubIFD-Vererbung
+über inkompatible Eltern und nicht endliche abgeleitete Schritte. Der
+Vereinfachungsreview fand doppelte IFD-Lesezugriffe und den duplizierten
+Timeout-Default im Referenzverbraucher. Nach den Korrekturen liefen die
+Pflichtprüfungen und Messungen erneut. Unabhängiger Nachreview und
+anschliessendes Vereinfachungsreview bestanden am selben Arbeitsstand.
+`git diff --check HEAD` war erfolgreich. Das Library-JAR ist 106 286 Bytes
+gross, das ARM64-Native-Binary 30 561 448 Bytes. Der grössere Native-Umfang
+enthält die JDK-HTTP/TLS-Implementierung.

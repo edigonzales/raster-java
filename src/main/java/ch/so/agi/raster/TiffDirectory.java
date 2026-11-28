@@ -1,12 +1,13 @@
 package ch.so.agi.raster;
 
-import java.io.EOFException;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -34,11 +35,19 @@ final class TiffDirectory {
 
     record Image(RasterMetadata metadata, Field offsets, Field byteCounts) {}
 
+    record Images(Image main, List<Image> overviews) {}
+
+    private static final class UnsupportedImage extends IOException {
+        UnsupportedImage(String message) {
+            super(message);
+        }
+    }
+
     record Field(int type, long count, long position) {
-        long unsigned(FileChannel file, ByteBuffer scratch, long index) throws IOException {
+        long unsigned(TiffSource file, ByteBuffer scratch, long index) throws IOException {
             int bytes = type == SHORT ? 2 : type == LONG || type == IFD ? 4 : 8;
             scratch.clear().limit(bytes);
-            readFully(file, position + index * bytes, scratch);
+            file.readFully(position + index * bytes, scratch);
             return switch (type) {
                 case SHORT -> Short.toUnsignedInt(scratch.getShort());
                 case LONG, IFD -> Integer.toUnsignedLong(scratch.getInt());
@@ -48,22 +57,22 @@ final class TiffDirectory {
         }
     }
 
-    private final FileChannel file;
+    private final TiffSource file;
     private final long fileSize;
     private final ByteOrder order;
     private final boolean bigTiff;
     private final Map<Integer, Field> fields = new HashMap<>();
 
-    private TiffDirectory(FileChannel file, long fileSize, ByteOrder order, boolean bigTiff) {
+    private TiffDirectory(TiffSource file, long fileSize, ByteOrder order, boolean bigTiff) {
         this.file = file;
         this.fileSize = fileSize;
         this.order = order;
         this.bigTiff = bigTiff;
     }
 
-    static Image read(FileChannel file) throws IOException {
+    static Images read(TiffSource file) throws IOException {
         var header = ByteBuffer.allocate(8);
-        readFully(file, 0, header);
+        file.readFully(0, header);
         int marker = Short.toUnsignedInt(header.getShort());
         ByteOrder order = switch (marker) {
             case 0x4949 -> ByteOrder.LITTLE_ENDIAN;
@@ -83,24 +92,29 @@ final class TiffDirectory {
                 throw new IOException("Invalid BigTIFF offset size or reserved word");
             }
             header.clear();
-            readFully(file, 8, header);
+            file.readFully(8, header);
             offset = unsignedLong(header.getLong());
         } else {
             offset = Integer.toUnsignedLong(header.getInt());
         }
         var directory = new TiffDirectory(file, file.size(), order, bigTiff);
-        long next = directory.readEntries(offset, false);
-        Image image = directory.image();
-        if (next != 0 || directory.fields.containsKey(SUB_IFDS)) {
-            var visited = new HashSet<Long>();
-            visited.add(offset);
-            directory.rejectSubIfdMasks(visited, 0);
-            directory.rejectMasks(next, visited, 0);
+        long next = directory.parseEntries(offset, directory.readEntries(offset), false);
+        Image main = directory.image(null);
+        if (next == 0 && !directory.fields.containsKey(SUB_IFDS)) {
+            return new Images(main, List.of());
         }
-        return image;
+        var active = new HashSet<Long>();
+        var finished = new HashMap<Long, Boolean>();
+        var overviews = new ArrayList<Image>();
+        active.add(offset);
+        directory.collectSubIfds(main.metadata, true, active, finished, 0, overviews);
+        directory.collect(next, main.metadata, true, active, finished, 0, overviews);
+        overviews.sort(Comparator.<Image>comparingLong(image ->
+                (long) image.metadata.width() * image.metadata.height()).reversed());
+        return new Images(main, List.copyOf(overviews));
     }
 
-    private long readEntries(long offset, boolean masksOnly) throws IOException {
+    private ByteBuffer readEntries(long offset) throws IOException {
         int countBytes = bigTiff ? 8 : 2;
         int slotBytes = bigTiff ? 8 : 4;
         checkRange(fileSize, bigTiff, offset, countBytes, "IFD");
@@ -112,14 +126,19 @@ final class TiffDirectory {
         int size = (int) entries * (4 + 2 * slotBytes) + slotBytes;
         long entriesStart = offset + countBytes;
         checkRange(fileSize, bigTiff, entriesStart, size, "IFD entries");
-        ByteBuffer data = readAt(entriesStart, size);
-        for (int i = 0; i < entries; i++) {
+        return readAt(entriesStart, size);
+    }
+
+    private long parseEntries(long offset, ByteBuffer data, boolean classificationOnly) throws IOException {
+        int slotBytes = bigTiff ? 8 : 4;
+        long entriesStart = offset + (bigTiff ? 8 : 2);
+        while (data.remaining() > slotBytes) {
             int tag = Short.toUnsignedInt(data.getShort());
             int type = Short.toUnsignedInt(data.getShort());
             long count = bigTiff ? unsignedLong(data.getLong()) : Integer.toUnsignedLong(data.getInt());
             long slot = entriesStart + data.position();
             long external = bigTiff ? data.getLong() : Integer.toUnsignedLong(data.getInt());
-            if (masksOnly && tag != 254 && tag != 262 && tag != SUB_IFDS) continue;
+            if (classificationOnly && tag != 254 && tag != 255 && tag != 262 && tag != SUB_IFDS) continue;
             switch (tag) {
                 case 254, 255, 256, 257, 258, 259, 262, 266, 273, 274, 277, 278, 279,
                         284, 317, 322, 323, 324, 325, SUB_IFDS, 338, 339,
@@ -152,16 +171,40 @@ final class TiffDirectory {
         return bigTiff ? unsignedLong(data.getLong()) : Integer.toUnsignedLong(data.getInt());
     }
 
-    private void rejectMasks(long offset, Set<Long> visited, int depth) throws IOException {
+    private void collect(long offset, RasterMetadata main, boolean associated, Set<Long> active,
+            Map<Long, Boolean> finished, int depth, List<Image> overviews) throws IOException {
+        var chain = new ArrayList<Long>();
         while (offset != 0) {
-            // Some producers reference reduced IFDs both by a next pointer and as a SubIFD.
-            if (!visited.add(offset)) return;
+            Boolean inspected = finished.get(offset);
+            if (inspected != null && (inspected || !associated)) break;
+            if (!active.add(offset)) throw new IOException("Cyclic TIFF IFD reference");
+            chain.add(offset);
             var candidate = new TiffDirectory(file, fileSize, order, bigTiff);
-            offset = candidate.readEntries(offset, true);
-            if (isMask(candidate.scalar(254, 0, true), candidate.scalar(262, 0, false))) {
+            var entries = candidate.readEntries(offset);
+            long next = candidate.parseEntries(offset, entries, true);
+            long subfileType = candidate.scalar(254, 0, true);
+            if (isMask(subfileType, candidate.scalar(262, 0, false))) {
                 throw new IOException("Internal TIFF masks are unsupported");
             }
-            candidate.rejectSubIfdMasks(visited, depth);
+            if (!candidate.isReduced(subfileType)) break; // A different full-resolution page starts here.
+
+            Image compatible = null;
+            if (associated) {
+                candidate.fields.clear();
+                candidate.parseEntries(offset, entries.rewind(), false);
+                try {
+                    compatible = inherit(main, candidate.image(main.rasterType()));
+                    if (compatible != null) overviews.add(compatible);
+                } catch (UnsupportedImage unsupported) {
+                    // A reduced image with a codec or sample layout outside the reader's supported set.
+                }
+            }
+            candidate.collectSubIfds(main, compatible != null, active, finished, depth, overviews);
+            offset = next;
+        }
+        for (long entry : chain) {
+            finished.put(entry, associated);
+            active.remove(entry);
         }
     }
 
@@ -169,7 +212,12 @@ final class TiffDirectory {
         return (subfileType & 4) != 0 || photometric == 4;
     }
 
-    private void rejectSubIfdMasks(Set<Long> visited, int depth) throws IOException {
+    private boolean isReduced(long subfileType) throws IOException {
+        return (subfileType & 1) != 0 || scalar(255, 1, false) == 2;
+    }
+
+    private void collectSubIfds(RasterMetadata main, boolean associated, Set<Long> active,
+            Map<Long, Boolean> finished, int depth, List<Image> overviews) throws IOException {
         Field field = fields.get(SUB_IFDS);
         if (field == null) return;
         if (depth == 32 || (field.type != LONG && field.type != LONG8 && field.type != IFD && field.type != IFD8)) {
@@ -177,23 +225,85 @@ final class TiffDirectory {
         }
         var scratch = ByteBuffer.allocate(Long.BYTES).order(order);
         for (long i = 0; i < field.count; i++) {
-            rejectMasks(field.unsigned(file, scratch, i), visited, depth + 1);
+            collect(field.unsigned(file, scratch, i), main, associated, active, finished, depth + 1, overviews);
         }
     }
 
-    private Image image() throws IOException {
+    private static Image inherit(RasterMetadata main, Image overview) {
+        RasterMetadata own = overview.metadata;
+        if (own.width() > main.width() || own.height() > main.height()
+                || (own.width() == main.width() && own.height() == main.height())
+                || own.sampleType() != main.sampleType() || own.bandCount() != main.bandCount()
+                || own.photometricInterpretation() != main.photometricInterpretation() || own.alpha() != main.alpha()
+                || own.rasterType() != main.rasterType()
+                || (own.noData().isPresent() && !own.noData().equals(main.noData()))
+                || !compatibleKeys(main.geoKeys(), own.geoKeys())) return null;
+        for (int band = 0; band < own.bandCount(); band++) {
+            var explicit = own.bands().get(band);
+            if ((explicit.description().isPresent() || explicit.scale().isPresent() || explicit.offset().isPresent())
+                    && !explicit.equals(main.bands().get(band))) return null;
+        }
+        var grid = main.geoReference().map(geo -> new RasterMetadata.GeoReference(
+                geo.west(), geo.north(), geo.east(), geo.south(),
+                geo.stepX() * ((double) main.width() / own.width()),
+                geo.stepY() * ((double) main.height() / own.height())));
+        if (grid.isPresent() && (!Double.isFinite(grid.get().stepX()) || !Double.isFinite(grid.get().stepY()))) {
+            return null;
+        }
+        if (own.geoReference().isPresent()
+                && (grid.isEmpty() || !sameExtent(own.geoReference().get(), grid.get()))) return null;
+        var metadata = new RasterMetadata(own.width(), own.height(), own.byteOrder(), own.bigTiff(),
+                own.bandCount(), own.sampleType(), own.compression(), own.predictor(), own.planarConfiguration(),
+                own.photometricInterpretation(), own.alpha(), own.tiled(), own.blockWidth(), own.blockHeight(),
+                main.geoKeys(), main.rasterType(), grid, main.noData(), main.bands());
+        return new Image(metadata, overview.offsets, overview.byteCounts);
+    }
+
+    private static boolean compatibleKeys(GeoKeys main, GeoKeys own) {
+        for (var entry : own.entries().entrySet()) {
+            int code = entry.getKey();
+            if (code == GeoKeys.RASTER) continue; // The resolved raster convention was compared separately.
+            var expected = main.entries().get(code);
+            if (expected == null || expected.type() != entry.getValue().type()) return false;
+            boolean equal = switch (expected.type()) {
+                case ASCII -> main.text(code).equals(own.text(code));
+                case DOUBLE -> Arrays.equals(main.doubles(code), own.doubles(code));
+                case SHORT -> Arrays.equals(main.shorts(code), own.shorts(code));
+            };
+            if (!equal) return false;
+        }
+        return true;
+    }
+
+    private static boolean sameExtent(RasterMetadata.GeoReference first, RasterMetadata.GeoReference second) {
+        return sameEdge(first.west(), second.west()) && sameEdge(first.east(), second.east())
+                && sameEdge(first.north(), second.north()) && sameEdge(first.south(), second.south());
+    }
+
+    private static boolean sameEdge(double first, double second) {
+        return Math.abs(first - second) <= 4 * Math.max(Math.ulp(first), Math.ulp(second));
+    }
+
+    private Image image(RasterMetadata.RasterType inheritedType) throws IOException {
         int width = dimension(scalar(256, -1, true), "width");
         int height = dimension(scalar(257, -1, true), "height");
         long subfileType = scalar(254, 0, true);
         int photo = (int) scalar(262, -1, false);
-        if ((subfileType & 1) != 0 || isMask(subfileType, photo) || scalar(255, 1, false) == 2) {
+        if (isMask(subfileType, photo) || (inheritedType == null && isReduced(subfileType))) {
             throw new IOException("First TIFF IFD is a reduced image or mask");
         }
         int bands = dimension(scalar(277, 1, false), "band count");
-        SampleType sampleType = SampleType.fromTiff(uniformSampleTag(258, bands), uniformSampleTag(339, bands));
+        int bits = uniformSampleTag(258, bands);
+        int format = uniformSampleTag(339, bands);
+        SampleType sampleType;
+        try {
+            sampleType = SampleType.fromTiff(bits, format);
+        } catch (IOException unsupported) {
+            throw new UnsupportedImage(unsupported.getMessage());
+        }
         RasterMetadata.Alpha alpha = alpha(photo, bands, sampleType);
         if (scalar(274, 1, false) != 1 || scalar(266, 1, false) != 1) {
-            throw new IOException("Unsupported TIFF orientation or fill order");
+            throw new UnsupportedImage("Unsupported TIFF orientation or fill order");
         }
         int planar = (int) scalar(284, 1, false);
         if (planar != 1 && planar != 2) {
@@ -201,11 +311,11 @@ final class TiffDirectory {
         }
         int compression = (int) scalar(259, 1, false);
         if (compression != 1 && compression != 5 && compression != 8 && compression != 32946 && compression != 50000) {
-            throw new IOException("Unsupported TIFF compression: " + compression);
+            throw new UnsupportedImage("Unsupported TIFF compression: " + compression);
         }
         int predictor = (int) scalar(317, 1, false);
         if (predictor != 1 && (compression == 1 || (predictor != (sampleType.floatingPoint() ? 3 : 2)))) {
-            throw new IOException("Unsupported TIFF predictor for sample type or compression: " + predictor);
+            throw new UnsupportedImage("Unsupported TIFF predictor for sample type or compression: " + predictor);
         }
 
         boolean tiled = fields.containsKey(322) || fields.containsKey(323)
@@ -241,7 +351,8 @@ final class TiffDirectory {
         Field counts = blockTable(tiled ? 325 : 279, blockCount);
 
         GeoKeys keys = geoKeys();
-        var rasterType = switch (keys.shortValue(GeoKeys.RASTER).orElse(1)) {
+        var rasterType = switch (keys.shortValue(GeoKeys.RASTER).orElse(
+                inheritedType == RasterMetadata.RasterType.PixelIsPoint ? 2 : 1)) {
             case 1 -> RasterMetadata.RasterType.PixelIsArea;
             case 2 -> RasterMetadata.RasterType.PixelIsPoint;
             default -> throw new IOException("Unsupported GeoTIFF raster type: " + keys.shortValue(GeoKeys.RASTER).getAsInt());
@@ -261,7 +372,7 @@ final class TiffDirectory {
         int first = Short.toUnsignedInt(values.getShort());
         while (values.hasRemaining()) {
             if (Short.toUnsignedInt(values.getShort()) != first) {
-                throw new IOException("Mixed TIFF sample types in tag " + tag);
+                throw new UnsupportedImage("Mixed TIFF sample types in tag " + tag);
             }
         }
         return first;
@@ -270,7 +381,7 @@ final class TiffDirectory {
     private RasterMetadata.Alpha alpha(int photo, int bands, SampleType type) throws IOException {
         if ((photo != 0 && photo != 1 && photo != 2)
                 || (photo == 2 && (type != SampleType.UInt8 || bands < 3 || bands > 4))) {
-            throw new IOException("Unsupported TIFF photometric interpretation or RGB layout: " + photo);
+            throw new UnsupportedImage("Unsupported TIFF photometric interpretation or RGB layout: " + photo);
         }
         Field field = fields.get(338);
         if (field != null) {
@@ -281,7 +392,7 @@ final class TiffDirectory {
                 if (photo == 2 && (value == 1 || value == 2)) {
                     return value == 1 ? RasterMetadata.Alpha.ASSOCIATED : RasterMetadata.Alpha.UNASSOCIATED;
                 }
-                throw new IOException("Unsupported TIFF extra sample interpretation: " + value);
+                throw new UnsupportedImage("Unsupported TIFF extra sample interpretation: " + value);
             }
         }
         return RasterMetadata.Alpha.NONE;
@@ -399,7 +510,7 @@ final class TiffDirectory {
         double anchorY = 0;
         for (long i = 0; i < tie.count; i += 6) {
             point.clear();
-            readFully(file, tie.position + i * 8, point);
+            file.readFully(tie.position + i * 8, point);
             double col = point.getDouble();
             double row = point.getDouble();
             double rasterZ = point.getDouble();
@@ -519,7 +630,7 @@ final class TiffDirectory {
 
     private ByteBuffer readAt(long position, int bytes) throws IOException {
         var buffer = ByteBuffer.allocate(bytes).order(order);
-        readFully(file, position, buffer);
+        file.readFully(position, buffer);
         return buffer;
     }
 
@@ -538,17 +649,4 @@ final class TiffDirectory {
         return value;
     }
 
-    static void readFully(FileChannel file, long position, ByteBuffer target) throws IOException {
-        while (target.hasRemaining()) {
-            int read = file.read(target, position);
-            if (read < 0) {
-                throw new EOFException("Truncated TIFF at file offset " + position);
-            }
-            if (read == 0) {
-                throw new IOException("TIFF read made no progress at file offset " + position);
-            }
-            position += read;
-        }
-        target.flip();
-    }
 }

@@ -29,6 +29,88 @@ class RasterReaderTest {
     Path dir;
 
     @Test
+    void readsOnlyCompatibleReducedSubIfdsAndDetectsAnAncestorCycle() throws IOException {
+        var main = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 3, 3);
+        main.strips(3, main.floats(1, 2, 3, 4, 5, 6, 7, 8, 9));
+        var child = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 2, 2);
+        child.strips(2, child.floats(1, 3, 7, 9));
+        try (var reader = RasterReader.open(main.writeWithSubIfd(dir.resolve("page.tif"), child))) {
+            assertTrue(reader.overviews().isEmpty());
+        }
+        child.longs(254, 1).shorts(259, 7);
+        try (var reader = RasterReader.open(main.writeWithSubIfd(dir.resolve("unsupported.tif"), child))) {
+            assertTrue(reader.overviews().isEmpty());
+        }
+        child.remove(259);
+        try (var reader = RasterReader.open(main.writeWithSubIfd(dir.resolve("overview.tif"), child))) {
+            assertEquals(1, reader.overviews().size());
+            assertArrayEquals(new float[]{1, 3, 7, 9}, reader.readOverview(0, 0, 0, 2, 2).floats());
+            assertArrayEquals(new float[]{5}, reader.readFloat(1, 1, 1, 1));
+        }
+        child.longs(330, 8);
+        Path cycle = main.writeWithSubIfd(dir.resolve("cyclic.tif"), child);
+        assertTrue(assertThrows(IOException.class, () -> RasterReader.open(cycle))
+                .getMessage().contains("Cyclic TIFF IFD reference"));
+    }
+
+    @Test
+    void offersNestedOverviewsOnlyThroughACompatibleGridOrDirectMainLink() throws IOException {
+        var main = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 4, 4);
+        main.strips(4, main.floats(new float[16])).doubles(33550, 1, 1, 0)
+                .doubles(33922, 0, 0, 0, 100, 200, 0);
+        var child = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 2, 2);
+        child.strips(2, child.floats(1, 2, 3, 4)).longs(254, 1)
+                .doubles(33550, 2, 2, 0).doubles(33922, 0, 0, 0, 120, 200, 0);
+        var grandchild = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 1, 1);
+        grandchild.strips(1, grandchild.floats(8)).longs(254, 1);
+        Path path = main.writeWithSubIfd(dir.resolve("nested.tif"), child, grandchild);
+        try (var reader = RasterReader.open(path)) {
+            assertTrue(reader.overviews().isEmpty());
+        }
+
+        byte[] data = Files.readAllBytes(path);
+        var bytes = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+        int childOffset = subIfdOffset(bytes, 8);
+        int directOffset = subIfdOffset(bytes, childOffset);
+        bytes.putInt(8 + 2 + Short.toUnsignedInt(bytes.getShort(8)) * 12, directOffset);
+        Files.write(path, data);
+        try (var reader = RasterReader.open(path)) {
+            assertEquals(1, reader.overviews().size());
+            assertEquals(100, reader.overviewMetadata(0).geoReference().orElseThrow().west());
+            assertEquals(8, reader.readOverview(0, 0, 0, 1, 1).floats()[0]);
+        }
+
+        child.doubles(33922, 0, 0, 0, 100, 200, 0);
+        try (var reader = RasterReader.open(main.writeWithSubIfd(path, child, grandchild))) {
+            assertEquals(2, reader.overviews().size());
+            assertEquals(2, reader.overviewMetadata(0).geoReference().orElseThrow().stepX());
+            assertEquals(4, reader.overviewMetadata(1).geoReference().orElseThrow().stepX());
+        }
+    }
+
+    private static int subIfdOffset(ByteBuffer bytes, int offset) {
+        int count = Short.toUnsignedInt(bytes.getShort(offset));
+        for (int i = 0; i < count; i++) {
+            int entry = offset + 2 + i * 12;
+            if (Short.toUnsignedInt(bytes.getShort(entry)) == 330) return bytes.getInt(entry + 8);
+        }
+        throw new AssertionError("Fixture has no SubIFD");
+    }
+
+    @Test
+    void omitsAnOverviewWhenItsDerivedStepCannotBeRepresented() throws IOException {
+        var main = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 2, 1);
+        main.strips(1, main.floats(30, 40)).doubles(33550, 1e308, 1, 0)
+                .doubles(33922, 0, 0, 0, -1e308, 0, 0);
+        var child = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 1, 1);
+        child.strips(1, child.floats(30)).longs(254, 1);
+        try (var reader = RasterReader.open(main.writeWithSubIfd(dir.resolve("large-grid.tif"), child))) {
+            assertEquals(1e308, reader.metadata().geoReference().orElseThrow().east());
+            assertTrue(reader.overviews().isEmpty());
+        }
+    }
+
+    @Test
     void readsUncompressedStripsWithAShortFinalStripAndRawNoData() throws IOException {
         var tiff = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 3, 3);
         float nan = Float.intBitsToFloat(0x7fc00123);

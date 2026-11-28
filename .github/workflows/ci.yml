@@ -25,7 +25,7 @@ jobs:
       - name: Install GDAL reference tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gdal-bin python3-gdal zlib1g-dev
+          sudo apt-get install -y gdal-bin openssl python3-gdal zlib1g-dev
       - name: Build and test
         run: |
           java -version

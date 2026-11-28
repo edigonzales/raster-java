@@ -5,11 +5,15 @@ import argparse
 import math
 import os
 import random
+import ssl
 import struct
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 from osgeo import gdal, osr
 
@@ -20,6 +24,8 @@ EPSG = 2056
 FULL = (0, 0, WIDTH, HEIGHT)
 CROSSING = (14, 15, 6, 19)
 JAVA_SOURCE = Path(__file__).with_name("ReadRaster.java")
+SOLOTHURN_COG = ("https://files.geo.so.ch/ch.swisstopo.swissalti3d_2025.dtm/"
+                 "aktuell/ch.swisstopo.swissalti3d_2025.dtm.tif")
 
 
 def create(path, options, nodata=None, georeferenced=True, point=False, rotated=False):
@@ -441,12 +447,192 @@ def verify_metadata_and_crs(root, cli_paths, java21, classpath):
     print(f"{path.name}: GDAL band metadata, typed NoData, raw values, CRS comparisons and internal-mask rejection")
 
 
+def create_cog(path, width, height, codec, bigtiff=False, point=False):
+    source = gdal.GetDriverByName("MEM").Create("", width, height, 1, gdal.GDT_Float32)
+    source.SetSpatialRef(crs(2056))
+    source.SetGeoTransform((ORIGIN[0], STEP[0], 0, ORIGIN[1], 0, STEP[1]))
+    source.SetMetadataItem("AREA_OR_POINT", "Point" if point else "Area")
+    band = source.GetRasterBand(1)
+    band.SetNoDataValue(-9999)
+    for row in range(height):
+        values = [((col * col + row * 13 + col * row) % 4093 - 2046) / 8 for col in range(width)]
+        band.WriteRaster(0, row, width, 1, struct.pack(f"={width}f", *values))
+    source.BuildOverviews("NEAREST", [2, 4])
+    options = ["TILED=YES", "BLOCKXSIZE=128", "BLOCKYSIZE=128", "COPY_SRC_OVERVIEWS=YES",
+               f"COMPRESS={codec}", f"BIGTIFF={'YES' if bigtiff else 'NO'}",
+               f"ENDIANNESS={'BIG' if bigtiff else 'LITTLE'}"]
+    gdal.GetDriverByName("GTiff").CreateCopy(str(path), source, options=options).Close()
+    with path.open("rb") as file:
+        assert file.read(4) == (b"MM\0+" if bigtiff else b"II*\0")
+
+
+@contextmanager
+def serve_ranges(root, tls=None):
+    ranges = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            path = root / self.path.removeprefix("/")
+            with path.open("rb") as file:
+                size = path.stat().st_size
+                first, last = map(int, self.headers["Range"].removeprefix("bytes=").split("-"))
+                last = min(last, size - 1)
+                ranges.append((first, last - first + 1))
+                file.seek(first)
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+                self.send_header("Content-Length", str(last - first + 1))
+                self.send_header("ETag", '"reference"')
+                self.end_headers()
+                self.wfile.write(file.read(last - first + 1))
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        if tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*tls)
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port, ranges
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def verify_cog(root, cli_paths, java21, classpath):
+    cases = (("cog-classic.tif", "LZW", False, False), ("cog-big.tif", "ZSTD", True, True))
+    with serve_ranges(root) as (port, ranges):
+        for name, codec, bigtiff, point in cases:
+            path = root / name
+            create_cog(path, 257, 199, codec, bigtiff, point)
+            url = f"http://127.0.0.1:{port}/{name}"
+            dataset = gdal.Open(str(path))
+            assert dataset.GetMetadataItem("LAYOUT", "IMAGE_STRUCTURE") == "COG"
+            for index in (-1, 0, 1):
+                reference = dataset if index < 0 else gdal.OpenEx(
+                    str(path), open_options=[f"OVERVIEW_LEVEL={index}"])
+                width, height = reference.RasterXSize, reference.RasterYSize
+                west, dx, _, north, _, dy = reference.GetGeoTransform()
+                choice = [] if index < 0 else ["--overview", index]
+                sample = (width - 1, height - 1, 1, 1)
+                _, value = decode_samples(reference.GetRasterBand(1), sample)
+                window = (min(width - 9, 124), min(height - 7, 124), 9, 7)
+                bits, values = decode_samples(reference.GetRasterBand(1), window)
+                for cli in cli_paths:
+                    info = properties(run(cli, "info", url, *choice))
+                    assert info == properties(run(cli, "info", path, *choice))
+                    assert info["size"] == f"{width},{height}" and info["epsg"] == "2056"
+                    assert info["rasterType"] == ("PixelIsPoint" if point else "PixelIsArea")
+                    assert floats(info["origin"]) == (west, north)
+                    assert all(math.isclose(got, want, rel_tol=1e-14)
+                               for got, want in zip(floats(info["step"]), (dx, dy), strict=True))
+                    assert info["noData"] == "-9999.0"
+                    if index < 0:
+                        assert (info["overviewCount"], info["overview.0"], info["overview.1"]) == (
+                            "2", "129,100", "65,50")
+                    assert float(run(cli, "sample", url, "--col", sample[0], "--row", sample[1], *choice)) == value[0]
+                    stats = properties(run(cli, "stats", url, "--window", ",".join(map(str, window)), *choice))
+                    assert (float(stats["min"]), float(stats["max"]), float(stats["mean"])) == (
+                        min(values), max(values), math.fsum(values) / len(values))
+                raw = subprocess.check_output([java21, "-cp", classpath, JAVA_SOURCE, url, *map(str, window),
+                                               *([] if index < 0 else [str(index)])])
+                assert raw == struct.pack(f">{len(bits)}I", *bits), (name, index)
+            for cli in cli_paths:
+                reject(cli, "Overview index", "info", url, "--overview", 2)
+            print(f"{name}: {codec}, Area/Point={dataset.GetMetadataItem('AREA_OR_POINT')}, "
+                  "full resolution and two odd-sized overviews agree with GDAL locally and over HTTP")
+        large = root / "cog-range-performance.tif"
+        create_cog(large, 3072, 2048, "DEFLATE")
+        url = f"http://127.0.0.1:{port}/{large.name}"
+        for cli in cli_paths:
+            ranges.clear()
+            run(cli, "stats", url, "--window", "250,250,32,32")
+            transferred = sum(size for _, size in ranges)
+            assert 0 < transferred < large.stat().st_size // 8, (cli, len(ranges), transferred)
+            print(f"{cli.name}: 32x32 range window, {len(ranges)} requests, "
+                  f"{transferred} of {large.stat().st_size} bytes")
+
+
+def verify_https(root, cli_paths, java21, classpath):
+    cert, key = root / "local.pem", root / "local.key"
+    trust = root / "trust.p12"
+    config = root / "openssl.cnf"
+    config.write_text("[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n"
+                      "[dn]\nCN=localhost\n[ext]\nsubjectAltName=DNS:localhost\n")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                    "-config", config, "-keyout", key, "-out", cert], check=True, capture_output=True)
+    subprocess.run([java21.with_name("keytool"), "-importcert", "-noprompt", "-alias", "local", "-file", cert,
+                    "-keystore", trust, "-storetype", "PKCS12", "-storepass", "changeit"],
+                   check=True, capture_output=True)
+    jvm = [f"-Djavax.net.ssl.trustStore={trust}", "-Djavax.net.ssl.trustStorePassword=changeit"]
+    with serve_ranges(root, (cert, key)) as (port, _):
+        url = f"https://localhost:{port}/cog-classic.tif"
+        insecure = url.replace("localhost", "127.0.0.1")
+        file = root / "cog-classic.tif"
+        for cli in cli_paths:
+            actual = [cli]
+            env = os.environ.copy()
+            with cli.open("rb") as stream:
+                if stream.read(2) == b"#!":
+                    env["JAVA_OPTS"] = " ".join(jvm)
+                else:
+                    actual.extend(jvm)
+            stats = ["--window", "127,127,3,4"]
+            trusted = subprocess.check_output([*actual, "stats", url, *stats], text=True, env=env)
+            assert trusted == run(cli, "stats", file, *stats)
+            for command, options in (([*actual, "info", insecure], env), ([cli, "info", url], os.environ)):
+                failed = subprocess.run(command, text=True, capture_output=True, env=options, check=False)
+                assert failed.returncode == 1 and not failed.stdout and ("certif" in failed.stderr.lower()
+                        or "pkix" in failed.stderr.lower()), (command, failed)
+        window = (127, 127, 3, 4)
+        dataset = gdal.Open(str(file))
+        bits, _ = decode_samples(dataset.GetRasterBand(1), window)
+        raw = subprocess.check_output([java21, *jvm, "-cp", classpath, JAVA_SOURCE, url, *map(str, window)])
+        assert raw == struct.pack(f">{len(bits)}I", *bits)
+        print("HTTPS: trusted certificate, wrong hostname and untrusted issuer checked using actual products")
+
+
+def verify_public_cog(cli_paths, java21, classpath):
+    gdal.SetConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+    gdal.SetConfigOption("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif")
+    gdal.SetConfigOption("GDAL_HTTP_TIMEOUT", "15")
+    dataset = gdal.Open("/vsicurl/" + SOLOTHURN_COG)
+    band = dataset.GetRasterBand(1)
+    window = (30800, 67000, 200, 200)  # LV95 2607400,1228400,2607500,1228500
+    bits, samples = decode_samples(band, window)
+    raw = subprocess.check_output([java21, "-cp", classpath, JAVA_SOURCE, SOLOTHURN_COG, *map(str, window)])
+    assert raw == struct.pack(f">{len(bits)}I", *bits)
+    west, dx, _, north, _, dy = dataset.GetGeoTransform()
+    for cli in cli_paths:
+        info = properties(run(cli, "info", SOLOTHURN_COG))
+        assert info["size"] == f"{dataset.RasterXSize},{dataset.RasterYSize}"
+        assert floats(info["origin"]) == (west, north) and floats(info["step"]) == (dx, dy)
+        assert info["epsg"] == dataset.GetSpatialRef().GetAuthorityCode(None)
+        assert int(info["overviewCount"]) == band.GetOverviewCount()
+        assert float(info["noData"]) == band.GetNoDataValue()
+        stats = properties(run(cli, "stats", SOLOTHURN_COG, "--window", ",".join(map(str, window))))
+        assert int(stats["samples"]) == len(samples)
+        # Float32 extrema are rendered as their shortest round-trip decimal strings.
+        assert struct.pack(">ff", float(stats["min"]), float(stats["max"])) == struct.pack(
+            ">ff", min(samples), max(samples))
+        assert float(stats["mean"]) == math.fsum(samples) / len(samples)
+        print(f"{cli}: Solothurn COG {info['size']}, {info['overviewCount']} overviews, "
+              f"window {window}, statistics {stats}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", action="append", type=Path)
     parser.add_argument("--java21", type=Path)
     parser.add_argument("--jar", type=Path)
     parser.add_argument("--runtime-lib-dir", type=Path)
+    parser.add_argument("--public-cog", action="store_true")
     parser.add_argument("--performance-fixture", type=Path)
     parser.add_argument("--performance-metadata", type=Path)
     parser.add_argument("--performance-codec", choices=("NONE", "DEFLATE", "LZW", "ZSTD"), default="DEFLATE")
@@ -467,6 +653,9 @@ def main():
     classpath = os.pathsep.join(map(str, [args.jar, *dependencies]))
     cli_paths = [cli.resolve() for cli in args.cli]
     print(gdal.VersionInfo("--version"))
+    if args.public_cog:
+        verify_public_cog(cli_paths, args.java21, classpath)
+        return
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         strips = root / "little-none-strips.tif"
@@ -512,6 +701,8 @@ def main():
         verify_sparse_bigtiff(root, cli_paths, args.java21, classpath)
         verify_short_tile_offset(root, cli_paths, args.java21, classpath)
         verify_metadata_and_crs(root, cli_paths, args.java21, classpath)
+        verify_cog(root, cli_paths, args.java21, classpath)
+        verify_https(root, cli_paths, args.java21, classpath)
 
 
 if __name__ == "__main__":

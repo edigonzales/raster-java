@@ -1,9 +1,9 @@
 # Raster Java
 
-**Status** — R2 auf macOS ARM64 abgenommen.
+**Status** — R3 auf macOS ARM64 abgenommen.
 
 Schlanke Java-Bibliothek für numerische Georaster. Der Reader liest lokale
-Classic TIFFs und BigTIFFs mit Strips oder Tiles, beiden Byte-Reihenfolgen
+Classic TIFFs und BigTIFFs auch über HTTP(S), mit Strips oder Tiles, beiden Byte-Reihenfolgen
 und pixelweisen oder separaten Bandblöcken. Unterstützt werden UInt8, Int8,
 UInt16, Int16, UInt32, Int32, Float32 und Float64. Numerische Bänder haben
 einen einheitlichen Typ. UInt8-RGB und RGBA behalten ihre gespeicherten
@@ -56,9 +56,11 @@ Samples einschliesslich NoData-Sentinels und NaN. `metadata().noData()`
 unterscheidet einen fehlenden Wert von explizitem NaN und liefert den
 Sentinel in der Genauigkeit des gespeicherten Sample-Typs. Die optionalen
 Bandbeschreibungen, Scale und Offset stehen in `metadata().bands()`.
-Window-Reads liefern die gespeicherten Werte. Der Reader hält einen
-Dateikanal offen und ist für jeweils einen Thread
-vorgesehen. Die unveränderlichen Metadaten bleiben nach `close()` verfügbar.
+Ein Reader hält einen Dateikanal oder einen HTTP-Client offen. Mehrere
+Threads können unabhängige oder überlappende Windows desselben Readers
+lesen. Der Aufrufer legt die Zahl der Worker fest und wartet auf laufende
+Reads, bevor er den Reader schliesst. Die unveränderlichen Metadaten
+bleiben nach `close()` verfügbar.
 Blocktabellen werden beim Öffnen strukturell geprüft. Vor der
 Window-Allokation prüft der Reader die Positionen und ByteCounts der
 betroffenen Blöcke. Komprimierte Blöcke werden bis zum Ende geprüft. Bei
@@ -68,6 +70,31 @@ ZSTD unterstützt je Strip oder Tile einen Frame mit bis zu 8 MiB
 ZSTD-Fenstergrösse. ZSTD-Wörterbücher werden abgelehnt. Ein Strip oder Tile
 kann grösser als das ZSTD-Fenster sein. BigTIFF-Dateipositionen reichen bis
 zum adressierbaren Bereich eines Java-`long`.
+
+### HTTP(S) und interne Overviews
+
+`RasterReader.open(URI)` öffnet eine öffentliche HTTP(S)-Quelle. Ein
+Server muss unkomprimierte Byte-Ranges mit Status 206 liefern. Der
+Reader folgt keinen Weiterleitungen. Er prüft die Antwortgrenzen, die
+Dateigrösse und vorhandene Validatoren. Starke ETags werden mit
+`If-Range` geprüft. Last-Modified und schwache ETags erlauben eine
+eingeschränkte Erkennung von Änderungen. Serveranwendungen
+müssen zulässige Hosts und Netzziele an ihrer eigenen Vertrauensgrenze
+festlegen. HTTPS verwendet die Zertifikats- und Hostnamenprüfung des JDK.
+
+Pro Quelle speichert der Reader höchstens 512 KiB in 4-KiB-Seiten
+und fasst fehlende benachbarte Seiten bis 64 KiB pro Anfrage zusammen.
+Die Frist von 15 Sekunden gilt pro Versuch und lässt sich beim Öffnen
+explizit setzen. Bei Timeout oder HTTP 502, 503 und 504 ist ein weiterer
+Versuch möglich. Bei einem erkannten Quellenwechsel scheitern weitere
+Lesezugriffe auf denselben Reader.
+
+`overviews()` listet kompatible interne reduzierte Bilder nach absteigender
+Pixelanzahl. `readOverview` und `readOverviewBand` wählen einen nullbasierten
+Index. Die Fenster beziehen sich auf das gewählte Grid. Reduzierte Grids
+übernehmen die Pixelkonvention und äusseren Grenzen des Hauptbildes, auch
+wenn gerundete Abmessungen zu nichtganzzahligen Schrittverhältnissen führen.
+Die bisherigen Leseaufrufe verwenden weiterhin die Originalauflösung.
 
 ## CLI und Build
 
@@ -84,12 +111,17 @@ sind dies die Xcode Command Line Tools.
 build/install/raster/bin/raster info input.tif
 build/install/raster/bin/raster sample input.tif --col 100 --row 200 --band 0
 build/native/nativeCompile/raster stats input.tif --window 100,200,32,16
+build/native/nativeCompile/raster info https://example.org/input.tif
+build/native/nativeCompile/raster stats input.tif --overview 0 --window 50,100,16,8
 build/install/raster/bin/raster crs EPSG:2056
 build/native/nativeCompile/raster compare-crs input.tif --wkt coordinates.wkt
 ```
 
 `sample` und `stats` akzeptieren optional `--band` mit einem nullbasierten
-Index. Ohne Angabe verwenden sie das erste Band. `stats` gibt die Anzahl
+Index. Ohne Angabe verwenden sie das erste Band. `info`, `sample` und
+`stats` akzeptieren `--overview` mit einem nullbasierten Index. `info`
+listet in Originalauflösung auch die Abmessungen interner Overviews.
+`stats` gibt die Anzahl
 der Samples und NaNs sowie Minimum, Maximum und arithmetisches Mittel aus.
 NaNs gehen nur in ihre Anzahl ein. Numerische
 NoData-Sentinels und Unendlichkeiten werden wie andere gespeicherte Werte
@@ -121,7 +153,9 @@ Parameter Dataset (Eigentümer IOGP), Version 12.029. [EPSG-Nutzungsbedingungen]
 ## Referenzabnahme
 
 Setze `JAVA21` auf den Pfad zu `bin/java` eines JDK 21. Für die
-Referenzprüfung muss Python 3 die GDAL-Python-Bindings samt PROJ-Daten finden.
+Referenzprüfung muss Python 3 die GDAL-Python-Bindings samt PROJ-Daten
+finden. Die HTTPS-Prüfung verwendet OpenSSL und das `keytool` des JDK 21
+für ein temporäres Testzertifikat.
 Das Skript erzeugt die TIFFs mit GDAL, vergleicht die Fenster des JARs
 bitgenau mit GDAL und prüft beide gebauten CLIs gegen die Referenz.
 
@@ -134,6 +168,8 @@ python3 src/test/reference/verify.py \
 
 macOS ARM64 ist die Pflichtplattform für die Native-Abnahme. Die
 GitHub-Actions-CI führt die Prüfungen zusätzlich auf Linux x86_64 aus.
+Ein separater Lauf mit `--public-cog` vergleicht ein kleines Fenster des
+öffentlichen Solothurner swissALTI3D-COG über HTTPS mit GDAL.
 
 ## Performance-Baseline wiederholen
 

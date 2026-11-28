@@ -5,20 +5,22 @@ import io.airlift.compress.zstd.ZstdInputStream;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.ByteBuffer;
-import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
+import java.util.List;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
 
 /**
- * Reads the first image of a local TIFF or BigTIFF.
- * Close the reader when finished. An instance is intended for use by one thread.
- * Its immutable metadata remains available after close.
+ * Reads TIFF and BigTIFF from a local file or public HTTP(S) URL.
+ * Independent window reads can run concurrently. Call close after all reads have completed.
+ * Immutable metadata remains available after close.
  */
 public final class RasterReader implements AutoCloseable {
     private static final int BUFFER_BYTES = 64 * 1024;
@@ -26,19 +28,31 @@ public final class RasterReader implements AutoCloseable {
     private static final int MAX_DEFLATE_EXPANSION = 258 * Byte.SIZE / 2;
     private static final int MAX_ARRAY_LENGTH = Integer.MAX_VALUE - 8;
 
-    private final FileChannel file;
-    private final TiffDirectory.Image image;
+    private final TiffSource file;
+    private final TiffDirectory.Images images;
 
-    private RasterReader(FileChannel file, TiffDirectory.Image image) {
+    private RasterReader(TiffSource file, TiffDirectory.Images images) {
         this.file = file;
-        this.image = image;
+        this.images = images;
     }
 
     public static RasterReader open(Path path) throws IOException {
         if (!Files.readAttributes(path, BasicFileAttributes.class).isRegularFile()) {
             throw new IOException("Not a regular TIFF file: " + path);
         }
-        FileChannel file = FileChannel.open(path, StandardOpenOption.READ);
+        return open(new LocalTiffSource(FileChannel.open(path, StandardOpenOption.READ)));
+    }
+
+    public static RasterReader open(URI uri) throws IOException {
+        return open(uri, Duration.ofSeconds(15));
+    }
+
+    /** Opens a public HTTP(S) TIFF with a deadline per range request. */
+    public static RasterReader open(URI uri, Duration timeout) throws IOException {
+        return open(HttpRangeSource.open(uri, timeout));
+    }
+
+    private static RasterReader open(TiffSource file) throws IOException {
         try {
             return new RasterReader(file, TiffDirectory.read(file));
         } catch (IOException | RuntimeException | Error failure) {
@@ -52,7 +66,7 @@ public final class RasterReader implements AutoCloseable {
     }
 
     public RasterMetadata metadata() {
-        return image.metadata();
+        return images.main().metadata();
     }
 
     /** Reads a window from the first band of a Float32 raster, in row-major order. */
@@ -65,10 +79,7 @@ public final class RasterReader implements AutoCloseable {
 
     /** Reads raw values from one zero-based band in a nonempty, in-bounds window. */
     public RasterSamples readBand(int band, int column, int row, int width, int height) throws IOException {
-        if (band < 0 || band >= metadata().bandCount()) {
-            throw new IllegalArgumentException("Band index outside the raster: " + band);
-        }
-        return readWindow(band, 1, column, row, width, height);
+        return readBand(images.main(), band, column, row, width, height);
     }
 
     /**
@@ -76,12 +87,46 @@ public final class RasterReader implements AutoCloseable {
      * with the original band order within each pixel. The window origin is zero-based.
      */
     public RasterSamples readBands(int column, int row, int width, int height) throws IOException {
-        return readWindow(0, metadata().bandCount(), column, row, width, height);
+        return readWindow(images.main(), 0, metadata().bandCount(), column, row, width, height);
     }
 
-    private RasterSamples readWindow(int band, int bands, int column, int row, int width, int height)
+    /** Compatible internal overviews, largest first. Indices are zero-based. */
+    public List<RasterMetadata> overviews() {
+        return images.overviews().stream().map(TiffDirectory.Image::metadata).toList();
+    }
+
+    public RasterMetadata overviewMetadata(int index) {
+        return overview(index).metadata();
+    }
+
+    public RasterSamples readOverview(int index, int column, int row, int width, int height) throws IOException {
+        TiffDirectory.Image image = overview(index);
+        return readWindow(image, 0, image.metadata().bandCount(), column, row, width, height);
+    }
+
+    public RasterSamples readOverviewBand(int index, int band, int column, int row, int width, int height)
             throws IOException {
-        RasterMetadata metadata = metadata();
+        return readBand(overview(index), band, column, row, width, height);
+    }
+
+    private TiffDirectory.Image overview(int index) {
+        if (index < 0 || index >= images.overviews().size()) {
+            throw new IllegalArgumentException("Overview index outside the raster: " + index);
+        }
+        return images.overviews().get(index);
+    }
+
+    private RasterSamples readBand(TiffDirectory.Image image, int band, int column, int row, int width, int height)
+            throws IOException {
+        if (band < 0 || band >= image.metadata().bandCount()) {
+            throw new IllegalArgumentException("Band index outside the raster: " + band);
+        }
+        return readWindow(image, band, 1, column, row, width, height);
+    }
+
+    private RasterSamples readWindow(TiffDirectory.Image image, int band, int bands,
+            int column, int row, int width, int height) throws IOException {
+        RasterMetadata metadata = image.metadata();
         long right = (long) column + width;
         long bottom = (long) row + height;
         long pixels = (long) width * height;
@@ -92,25 +137,23 @@ public final class RasterReader implements AutoCloseable {
         if (pixels > MAX_ARRAY_LENGTH / bands) {
             throw new IllegalArgumentException("Window contains too many samples for a Java array");
         }
-        if (!file.isOpen()) {
-            throw new ClosedChannelException();
-        }
         long fileSize = file.size();
         var window = new Window(column, row, (int) right, (int) bottom, band, bands);
-        readBlocks(window, fileSize, null, null);
+        readBlocks(image, window, fileSize, null, null);
         var output = new RasterSamples(metadata.sampleType(), (int) pixels * bands);
         int compression = metadata.compression();
         try (var decoder = compression == 1 ? null : new BlockDecoder(compression)) {
-            readBlocks(window, fileSize, output, decoder);
+            readBlocks(image, window, fileSize, output, decoder);
         }
+        file.size(); // Check for a source change reported during a concurrent read.
         return output;
     }
 
     private record Window(int column, int row, int right, int bottom, int band, int bands) {}
 
-    private void readBlocks(Window window, long fileSize, RasterSamples output, BlockDecoder decoder)
+    private void readBlocks(TiffDirectory.Image image, Window window, long fileSize, RasterSamples output, BlockDecoder decoder)
             throws IOException {
-        RasterMetadata metadata = metadata();
+        RasterMetadata metadata = image.metadata();
         int compression = metadata.compression();
         int predictor = metadata.predictor();
         boolean separate = metadata.planarConfiguration() == 2;
@@ -187,7 +230,7 @@ public final class RasterReader implements AutoCloseable {
             while (first < end) {
                 int count = (int) Math.min(end - first, buffer.capacity() / sampleBytes);
                 buffer.clear().limit(count * sampleBytes);
-                TiffDirectory.readFully(file, offset + first * sampleBytes, buffer);
+                file.readFully(offset + first * sampleBytes, buffer);
                 transfer.copy(buffer, first, count);
                 first += count;
             }

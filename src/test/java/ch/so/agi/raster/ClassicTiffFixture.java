@@ -99,7 +99,31 @@ final class ClassicTiffFixture {
     }
 
     Path write(Path file) throws IOException {
-        int start = 8 + 2 + tags.size() * 12 + 4;
+        return Files.write(file, encode(8, true));
+    }
+
+    Path writeWithSubIfd(Path file, ClassicTiffFixture... descendants) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        ClassicTiffFixture current = this;
+        int offset = 8;
+        boolean header = true;
+        for (ClassicTiffFixture child : descendants) {
+            current.longs(330, 0);
+            int childOffset = aligned(bytes.size() + current.encode(offset, header).length);
+            current.longs(330, childOffset);
+            bytes.writeBytes(current.encode(offset, header));
+            if (bytes.size() < childOffset) bytes.write(0);
+            current = child;
+            offset = childOffset;
+            header = false;
+        }
+        bytes.writeBytes(current.encode(offset, header));
+        return Files.write(file, bytes.toByteArray());
+    }
+
+    private byte[] encode(int ifdOffset, boolean header) {
+        int origin = header ? 0 : ifdOffset;
+        int start = ifdOffset + 2 + tags.size() * 12 + 4;
         for (Tag tag : tags.values()) {
             if (tag.data.length > 4) {
                 start += aligned(tag.data.length);
@@ -115,16 +139,19 @@ final class ClassicTiffFixture {
             longs(blockOffsetsTag, offsets);
         }
 
-        var bytes = ByteBuffer.allocate(end).order(order);
-        byte marker = (byte) (order == ByteOrder.LITTLE_ENDIAN ? 'I' : 'M');
-        bytes.put(marker).put(marker).putShort((short) 42).putInt(8).putShort((short) tags.size());
-        int external = 8 + 2 + tags.size() * 12 + 4;
+        var bytes = ByteBuffer.allocate(end - origin).order(order);
+        if (header) {
+            byte marker = (byte) (order == ByteOrder.LITTLE_ENDIAN ? 'I' : 'M');
+            bytes.put(marker).put(marker).putShort((short) 42).putInt(ifdOffset);
+        }
+        bytes.putShort((short) tags.size());
+        int external = ifdOffset + 2 + tags.size() * 12 + 4;
         for (var entry : tags.entrySet()) {
             Tag tag = entry.getValue();
             bytes.putShort(entry.getKey().shortValue()).putShort((short) tag.type).putInt(tag.count);
             if (tag.data.length > 4) {
                 bytes.putInt(external);
-                bytes.put(external, tag.data);
+                bytes.put(external - origin, tag.data);
                 external += aligned(tag.data.length);
             } else {
                 int next = bytes.position() + 4;
@@ -132,11 +159,11 @@ final class ClassicTiffFixture {
             }
         }
         bytes.putInt(0);
-        bytes.position(start);
+        bytes.position(start - origin);
         for (byte[] block : blocks) {
             bytes.put(block);
         }
-        return Files.write(file, bytes.array());
+        return bytes.array();
     }
 
     private static int aligned(int bytes) {

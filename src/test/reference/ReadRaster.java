@@ -3,6 +3,7 @@ import ch.so.agi.raster.RasterReader;
 import ch.so.agi.raster.RasterSamples;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -20,16 +21,19 @@ class ReadRaster {
             }
             return;
         }
-        try (var reader = RasterReader.open(Path.of(args[0]));
+        try (var reader = open(args[0]);
                 var output = new DataOutputStream(System.out)) {
             int col = Integer.parseInt(args[1]);
             int row = Integer.parseInt(args[2]);
             int width = Integer.parseInt(args[3]);
             int height = Integer.parseInt(args[4]);
-            int bands = reader.metadata().bandCount();
-            RasterSamples all = reader.readBands(col, row, width, height);
+            int overview = args.length == 6 ? Integer.parseInt(args[5]) : -1;
+            int bands = (overview < 0 ? reader.metadata() : reader.overviewMetadata(overview)).bandCount();
+            RasterSamples all = overview < 0 ? reader.readBands(col, row, width, height)
+                    : reader.readOverview(overview, col, row, width, height);
             for (int band = 0; band < bands; band++) {
-                RasterSamples single = reader.readBand(band, col, row, width, height);
+                RasterSamples single = overview < 0 ? reader.readBand(band, col, row, width, height)
+                        : reader.readOverviewBand(overview, band, col, row, width, height);
                 for (int pixel = 0; pixel < single.size(); pixel++) {
                     if (bits(all, pixel * bands + band) != bits(single, pixel)) {
                         throw new AssertionError("Band reads differ at band " + band + ", pixel " + pixel);
@@ -38,6 +42,13 @@ class ReadRaster {
             }
             writeSamples(output, all);
         }
+    }
+
+    private static RasterReader open(String source) throws IOException {
+        if (source.startsWith("http://") || source.startsWith("https://")) {
+            return RasterReader.open(URI.create(source));
+        }
+        return RasterReader.open(Path.of(source));
     }
 
     private static void writeSamples(DataOutputStream output, RasterSamples samples) throws IOException {
