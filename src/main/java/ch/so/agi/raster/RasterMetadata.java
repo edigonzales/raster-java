@@ -50,9 +50,15 @@ public record RasterMetadata(
      * Pixel grid in model coordinates. West and north are the upper-left
      * pixel corner. East and south are the outside edges of the raster.
      * The X step is positive and the Y step is negative.
+     * Model Z is raster K multiplied by scaleZ plus offsetZ.
      */
     public record GeoReference(
-            double west, double north, double east, double south, double stepX, double stepY) {
+            double west, double north, double east, double south, double stepX, double stepY,
+            double scaleZ, double offsetZ) {
+        public GeoReference(double west, double north, double east, double south, double stepX, double stepY) {
+            this(west, north, east, south, stepX, stepY, 0, 0);
+        }
+
         public double centerX(int column) {
             return Math.fma(column + 0.5, stepX, west);
         }

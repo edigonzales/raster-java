@@ -23,6 +23,10 @@ public enum SampleType {
         return format == 3;
     }
 
+    int tiffFormat() {
+        return format;
+    }
+
     static SampleType fromTiff(int bits, int format) throws IOException {
         for (SampleType type : values()) {
             if (type.bytes * Byte.SIZE == bits && type.format == format) {

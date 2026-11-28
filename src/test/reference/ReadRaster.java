@@ -1,17 +1,40 @@
 import ch.so.agi.raster.CrsCatalog;
+import ch.so.agi.raster.GeoKeys;
+import ch.so.agi.raster.RasterMetadata;
 import ch.so.agi.raster.RasterReader;
 import ch.so.agi.raster.RasterSamples;
+import ch.so.agi.raster.RasterWriter;
+import ch.so.agi.raster.SampleType;
+import ch.so.agi.raster.TiffCompression;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalDouble;
 
 /** Standalone consumer of the distributable JAR, run with Java 21. */
 class ReadRaster {
     public static void main(String[] args) throws Exception {
         if (Runtime.version().feature() != 21) {
             throw new IllegalStateException("Java 21 required, got " + Runtime.version());
+        }
+        if (args[0].equals("--write")) {
+            boolean cog = Boolean.parseBoolean(args[6]);
+            var options = new RasterWriter.Options(RasterWriter.Container.valueOf(args[3]), cog,
+                    TiffCompression.valueOf(args[4]), Integer.parseInt(args[5]), Integer.parseInt(args[8]),
+                    Integer.parseInt(args[9]), RasterWriter.Overview.valueOf(args[7]), false);
+            try (var reader = open(args[1])) {
+                RasterWriter.write(Path.of(args[2]), reader, options);
+            }
+            return;
+        }
+        if (args[0].equals("--write-large")) {
+            writeLarge(Path.of(args[1]), RasterWriter.Container.valueOf(args[2]));
+            return;
         }
         if (args.length == 3 && args[0].equals("--crs")) {
             try (var reader = RasterReader.open(Path.of(args[1]))) {
@@ -42,6 +65,20 @@ class ReadRaster {
             }
             writeSamples(output, all);
         }
+    }
+
+    private static void writeLarge(Path target, RasterWriter.Container container) throws IOException {
+        int width = 65536, height = 65537, tile = 1024;
+        var empty = new RasterMetadata.BandMetadata(Optional.empty(), OptionalDouble.empty(), OptionalDouble.empty());
+        var metadata = new RasterMetadata(width, height, ByteOrder.LITTLE_ENDIAN, false, 1, SampleType.UInt8,
+                1, 1, 1, 1, RasterMetadata.Alpha.NONE, true, tile, tile, GeoKeys.EMPTY,
+                RasterMetadata.RasterType.PixelIsArea, Optional.empty(), OptionalDouble.empty(), List.of(empty));
+        var regular = new RasterSamples(SampleType.UInt8, tile * tile);
+        var last = new RasterSamples(SampleType.UInt8, tile);
+        last.bytes()[tile - 1] = (byte) 231;
+        var options = new RasterWriter.Options(container, false, TiffCompression.NONE, 1, tile, tile,
+                RasterWriter.Overview.NEAREST, false);
+        RasterWriter.write(target, metadata, options, (x, y, w, h) -> h == tile ? regular : last);
     }
 
     private static RasterReader open(String source) throws IOException {

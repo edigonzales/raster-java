@@ -8,6 +8,7 @@ import java.util.OptionalInt;
 
 /** The original GeoTIFF keys, independent of the optional CRS catalogue. */
 public final class GeoKeys {
+    public static final GeoKeys EMPTY = new GeoKeys();
     static final int DIRECTORY = 34735;
     static final int DOUBLES = 34736;
     static final int ASCII = 34737;
@@ -25,6 +26,48 @@ public final class GeoKeys {
     private final double[] doubles;
     private final String ascii;
     private final Map<Integer, Entry> entries;
+
+    private GeoKeys() {
+        directory = new short[0];
+        doubles = new double[0];
+        ascii = "";
+        entries = Map.of();
+    }
+
+    /** Constructs and validates TIFF GeoKey parameters. ASCII excludes its terminating NUL. */
+    public static GeoKeys of(short[] directory, double[] doubles, String ascii) throws IOException {
+        if ((directory.length == 0 && (doubles.length != 0 || !ascii.isEmpty()))
+                || !ascii.chars().allMatch(value -> value > 0 && value < 128)) {
+            throw new IOException("Invalid GeoTIFF parameter tags");
+        }
+        return new GeoKeys(directory.clone(), doubles.clone(), ascii);
+    }
+
+    short[] sortedDirectoryValues() {
+        short[] sorted = directory.clone();
+        int position = 4;
+        for (int key : entries.keySet().stream().sorted().toList()) {
+            Entry entry = entries.get(key);
+            int location = switch (entry.type) {
+                case SHORT -> entry.inline ? 0 : DIRECTORY;
+                case DOUBLE -> DOUBLES;
+                case ASCII -> ASCII;
+            };
+            sorted[position++] = (short) key;
+            sorted[position++] = (short) location;
+            sorted[position++] = (short) entry.count;
+            sorted[position++] = (short) entry.offset;
+        }
+        return sorted;
+    }
+
+    double[] parameterValues() {
+        return doubles.clone();
+    }
+
+    String asciiValues() {
+        return ascii;
+    }
 
     GeoKeys(short[] directory, double[] doubles, String ascii) throws IOException {
         this.directory = directory;

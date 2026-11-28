@@ -390,10 +390,10 @@ class RasterReaderTest {
 
     @Test
     void readsNorthUpMatrixAndRejectsConflictingOrRotatedGrids() throws IOException {
-        double[] matrix = {2, 0, 0, 100, 0, -3, 0, 200, 0, 0, 1, 0, 0, 0, 0, 1};
+        double[] matrix = {2, 0, 0, 100, 0, -3, 0, 200, 0, 0, 2.5, 750, 0, 0, 0, 1};
         Path file = pixel().doubles(34264, matrix).write(dir.resolve("north-up.tif"));
         try (var reader = RasterReader.open(file)) {
-            assertEquals(new RasterMetadata.GeoReference(100, 200, 102, 197, 2, -3),
+            assertEquals(new RasterMetadata.GeoReference(100, 200, 102, 197, 2, -3, 2.5, 750),
                     reader.metadata().geoReference().orElseThrow());
         }
         reject(pixel().doubles(34264, matrix).doubles(33550, 2, 3, 0), "conflicting-matrix");

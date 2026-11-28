@@ -2,6 +2,8 @@ package ch.so.agi.raster;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -9,8 +11,10 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLOutputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamWriter;
 
 final class GdalMetadata {
     private GdalMetadata() {}
@@ -84,6 +88,57 @@ final class GdalMetadata {
         return result;
     }
 
+    static byte[] encode(List<RasterMetadata.BandMetadata> bands) throws IOException {
+        if (bands.stream().allMatch(band -> band.description().isEmpty()
+                && band.scale().isEmpty() && band.offset().isEmpty())) return new byte[0];
+        var text = new StringWriter();
+        try {
+            var xml = XMLOutputFactory.newDefaultFactory().createXMLStreamWriter(text);
+            try {
+                xml.writeStartElement("GDALMetadata");
+                for (int i = 0; i < bands.size(); i++) {
+                    var band = bands.get(i);
+                    if (band.description().isPresent()) {
+                        String value = band.description().get();
+                        if (!value.codePoints().allMatch(GdalMetadata::xmlCharacter)) {
+                            throw new IOException("Band description contains a character outside XML 1.0");
+                        }
+                        item(xml, i, "description", value.replace("&", "&amp;").replace("<", "&lt;")
+                                .replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+                                .replace("\r", "&#13;").replace("\ufeff", "&#xFEFF;"));
+                    }
+                    if (band.scale().isPresent()) item(xml, i, "scale", finiteText(band.scale().getAsDouble()));
+                    if (band.offset().isPresent()) item(xml, i, "offset", finiteText(band.offset().getAsDouble()));
+                }
+                xml.writeEndElement();
+            } finally {
+                xml.close();
+            }
+        } catch (XMLStreamException e) {
+            throw new IOException("Cannot encode GDAL band metadata", e);
+        }
+        return text.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static boolean xmlCharacter(int c) {
+        return c == 9 || c == 10 || c == 13 || c >= 32 && (c <= 0xd7ff
+                || c >= 0xe000 && c <= 0xfffd || c >= 0x10000);
+    }
+
+    private static String finiteText(double number) throws IOException {
+        if (!Double.isFinite(number)) throw new IOException("Non-finite GDAL band scale or offset");
+        return Double.toString(number);
+    }
+
+    private static void item(XMLStreamWriter xml, int band, String role, String value) throws XMLStreamException {
+        xml.writeStartElement("Item");
+        xml.writeAttribute("name", role.toUpperCase(Locale.ROOT));
+        xml.writeAttribute("sample", Integer.toString(band));
+        xml.writeAttribute("role", role);
+        xml.writeCharacters(value);
+        xml.writeEndElement();
+    }
+
     private static OptionalDouble number(String text) {
         double number = Double.parseDouble(text);
         if (!Double.isFinite(number)) throw new NumberFormatException("Non-finite scale or offset");
@@ -93,6 +148,6 @@ final class GdalMetadata {
     private static String description(String text) {
         // GTiff escapes Item values before serializing the XML tree. Decode the inner escapes once.
         return text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
-                .replace("&apos;", "'").replace("&#xFEFF;", "\ufeff").replace("&amp;", "&");
+                .replace("&apos;", "'").replace("&#13;", "\r").replace("&#xFEFF;", "\ufeff").replace("&amp;", "&");
     }
 }

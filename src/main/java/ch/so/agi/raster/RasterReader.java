@@ -37,10 +37,17 @@ public final class RasterReader implements AutoCloseable {
     }
 
     public static RasterReader open(Path path) throws IOException {
-        if (!Files.readAttributes(path, BasicFileAttributes.class).isRegularFile()) {
+        path = path.toAbsolutePath();
+        var attributes = Files.readAttributes(path, BasicFileAttributes.class);
+        if (!attributes.isRegularFile()) {
             throw new IOException("Not a regular TIFF file: " + path);
         }
-        return open(new LocalTiffSource(FileChannel.open(path, StandardOpenOption.READ)));
+        return open(new LocalTiffSource(FileChannel.open(path, StandardOpenOption.READ),
+                path, attributes.fileKey()));
+    }
+
+    LocalTiffSource localSource() {
+        return file instanceof LocalTiffSource local ? local : null;
     }
 
     public static RasterReader open(URI uri) throws IOException {
@@ -141,8 +148,8 @@ public final class RasterReader implements AutoCloseable {
         var window = new Window(column, row, (int) right, (int) bottom, band, bands);
         readBlocks(image, window, fileSize, null, null);
         var output = new RasterSamples(metadata.sampleType(), (int) pixels * bands);
-        int compression = metadata.compression();
-        try (var decoder = compression == 1 ? null : new BlockDecoder(compression)) {
+        var compression = TiffCompression.fromTag(metadata.compression());
+        try (var decoder = compression == TiffCompression.NONE ? null : new BlockDecoder(compression)) {
             readBlocks(image, window, fileSize, output, decoder);
         }
         file.size(); // Check for a source change reported during a concurrent read.
@@ -154,7 +161,7 @@ public final class RasterReader implements AutoCloseable {
     private void readBlocks(TiffDirectory.Image image, Window window, long fileSize, RasterSamples output, BlockDecoder decoder)
             throws IOException {
         RasterMetadata metadata = image.metadata();
-        int compression = metadata.compression();
+        var compression = TiffCompression.fromTag(metadata.compression());
         int predictor = metadata.predictor();
         boolean separate = metadata.planarConfiguration() == 2;
         int sourceBands = separate ? 1 : metadata.bandCount();
@@ -192,7 +199,7 @@ public final class RasterReader implements AutoCloseable {
                             separate ? 1 : window.bands, window.bands, rowSamples, x - left, y - top,
                             Math.min(window.right - left, blockWidth), Math.min(window.bottom - top, storedRows),
                             (y - window.row) * stride + (x - window.column) * window.bands + plane, stride);
-                    if (compression == 1) {
+                    if (compression == TiffCompression.NONE) {
                         readUncompressed(offset, buffer, transfer);
                     } else {
                         decoder.read(new TiffInput(file, offset, bytes), expected, index,
@@ -203,20 +210,21 @@ public final class RasterReader implements AutoCloseable {
         }
     }
 
-    private static void validateByteCount(int compression, long bytes, long expected, long index) throws IOException {
-        if (compression == 1 && bytes != expected) {
+    private static void validateByteCount(TiffCompression compression, long bytes, long expected, long index)
+            throws IOException {
+        if (compression == TiffCompression.NONE && bytes != expected) {
             throw new IOException("Incorrect byte count for uncompressed TIFF block " + index);
         }
         // An LZW code emits at most 4096 bytes. A Zstd block emits at most
         // 128 KiB and requires at least four bytes for any nonempty output.
         int maxExpansion = switch (compression) {
-            case 5 -> 4096;
-            case 8, 32946 -> MAX_DEFLATE_EXPANSION;
-            case 50000 -> 32768;
-            default -> 1;
+            case LZW -> TiffLzwInputStream.TABLE_SIZE;
+            case DEFLATE -> MAX_DEFLATE_EXPANSION;
+            case ZSTD -> 32768;
+            case NONE -> 1;
         };
         if (1 + (expected - 1) / maxExpansion > bytes) {
-            throw new IOException(codecName(compression) + " byte count cannot encode the expected size of TIFF block " + index);
+            throw new IOException(compression + " byte count cannot encode the expected size of TIFF block " + index);
         }
     }
 
@@ -346,15 +354,6 @@ public final class RasterReader implements AutoCloseable {
         }
     }
 
-    private static String codecName(int compression) {
-        return switch (compression) {
-            case 5 -> "LZW";
-            case 8, 32946 -> "DEFLATE";
-            case 50000 -> "ZSTD";
-            default -> "NONE";
-        };
-    }
-
     private static final class DeflateInput extends InflaterInputStream {
         DeflateInput(InputStream input, Inflater inflater, byte[] scratch) {
             super(input, inflater, 1);
@@ -368,26 +367,26 @@ public final class RasterReader implements AutoCloseable {
     }
 
     private static final class BlockDecoder implements AutoCloseable {
-        private final int compression;
+        private final TiffCompression compression;
         private final Inflater inflater;
         private final byte[] compressed;
 
-        BlockDecoder(int compression) {
+        BlockDecoder(TiffCompression compression) {
             this.compression = compression;
             compressed = switch (compression) {
-                case 5 -> new byte[8192];
-                case 8, 32946 -> new byte[BUFFER_BYTES];
+                case LZW -> new byte[8192];
+                case DEFLATE -> new byte[BUFFER_BYTES];
                 default -> null;
             };
-            inflater = compression == 8 || compression == 32946 ? new Inflater() : null;
+            inflater = compression == TiffCompression.DEFLATE ? new Inflater() : null;
         }
 
         void read(TiffInput input, long expected, long index, int predictor,
                 ByteBuffer buffer, int[] previous, Transfer transfer) throws IOException {
             try (InputStream decoder = switch (compression) {
-                case 5 -> new TiffLzwInputStream(input, compressed);
-                case 8, 32946 -> new DeflateInput(input, inflater, compressed);
-                case 50000 -> new ZstdInputStream(new ZstdFrameInput(input, expected));
+                case LZW -> new TiffLzwInputStream(input, compressed);
+                case DEFLATE -> new DeflateInput(input, inflater, compressed);
+                case ZSTD -> new ZstdInputStream(new ZstdFrameInput(input, expected));
                 default -> throw new AssertionError(compression);
             }) {
                 int sampleBytes = transfer.output.type().bytes();
@@ -414,7 +413,7 @@ public final class RasterReader implements AutoCloseable {
                     throw new IOException("Incorrect decoded size or trailing compressed data");
                 }
             } catch (IOException | MalformedInputException e) {
-                throw new IOException("Invalid " + codecName(compression) + " TIFF block " + index + ": " + e.getMessage(), e);
+                throw new IOException("Invalid " + compression + " TIFF block " + index + ": " + e.getMessage(), e);
             }
         }
 

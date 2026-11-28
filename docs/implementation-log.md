@@ -661,3 +661,120 @@ anschliessendes Vereinfachungsreview bestanden am selben Arbeitsstand.
 `git diff --check HEAD` war erfolgreich. Das Library-JAR ist 106 286 Bytes
 gross, das ARM64-Native-Binary 30 561 448 Bytes. Der grössere Native-Umfang
 enthält die JDK-HTTP/TLS-Implementierung.
+
+## R4 – TIFF-, BigTIFF- und COG-Writer (28.11.2026)
+
+Ausgangscommit `afaa936` auf `codex/r1-r5` mit sauberem Index und
+Arbeitsbaum. `RasterWriter` nimmt ein vorhandenes Raster oder eine
+berechnende Tile-Quelle entgegen. Er schreibt pixel-interleaved in Little
+Endian. Gemeinsame Sample-, Kompressions- und Tagdefinitionen bedienen
+Reader und Writer. Die TIFF-Tile-Tabellen bleiben in der Datei und
+werden positionsbasiert geschrieben. Die automatische Containerwahl
+verwendet die berechnete obere Schranke pro komprimiertem Tile und die
+IFD-Grössen. Explizites Classic TIFF prüft den adressierbaren Bereich
+auch beim Anfügen der Daten.
+
+Das Layout und der Overview-Durchlauf greifen auf `CogTiff`,
+`CogOutput`, `CogBlockStore` und `OverviewPyramid` zurück. `CogSamples`,
+`CogTileCodec`, `CogTileBuffer` und `CogWriteTest` dienten zur Prüfung
+der benötigten Grenzen, Codec-Aufrufe und Layouttests. Die Referenz steht
+unter MIT mit derselben Copyright-Angabe (2026 Stefan Ziegler). Die
+Adaption verwendet komprimierte TIFF-Dateien für temporäre Overview-Stufen
+und dieselben Codec-Pfade für alle Produkte. GDAL-Ghost-Area sowie Block
+Leaders und Trailers sind optionale Layout-Erweiterungen. Dieses Layout
+schreibt IFDs und externe Tag-Werte vor die Daten, dann das kleinste bis
+grösste Overview und zuletzt das Hauptbild.
+[Hop-Raster-Quelle](https://github.com/edigonzales/hop-raster-type-plugin/tree/da8221632e41ed33881f8e35e3b87e5a7783379e/hop-raster-geotools)
+[OGC-COG-Spezifikation](https://docs.ogc.org/is/21-026/21-026.html)
+[GDAL-COG-Dokumentation](https://gdal.org/en/stable/drivers/raster/cog.html)
+
+Die Publikation verwendet die physische Ziel-Elternmappe und erst nach
+erfolgreichem Schliessen einen Hardlink oder bei ausdrücklichem Ersatz
+einen atomaren Move. `translate` prüft die Identität einer lokalen Quelle
+mit dem Ziel einschliesslich direkter Pfade, Hardlinks und Symlinks.
+
+### Abnahme
+
+- Auf macOS 15.8.1 ARM64, Apple M1 mit 16 GiB RAM und GraalVM CE 25.2.4
+  (JDK 25.0.4+7) bestanden `./gradlew clean check`, `./gradlew installDist`,
+  `./gradlew nativeCompile` und `./gradlew nativeTest` mit je 69 Tests.
+  Die gezielten Tests decken auch Lieferfehler, fehlende Tiles, Abbruch,
+  Ressourcenfreigabe, bestehende Ziele, Aliasprüfung und inkompatible
+  Ausgabemetadaten ab.
+- `src/test/reference/verify.py` verwendete das gebaute JAR unter Temurin
+  21.0.7+6, die installierte JVM-CLI und das gebaute ARM64-Binary. GDAL
+  3.13.3 dekodierte sämtliche Pixel und Bänder der erzeugten TIFFs.
+  Alle acht Sample-Typen, alle vier Codecs und Predictor 1/2/3 sind
+  vertreten. Verglichen wurden Rasterwerte, Bandreihenfolge, Alpha,
+  NoData, Bandtexte, Scale/Offset, horizontales und vertikales CRS,
+  PixelIsArea/Point und Ausdehnung. Die Z-Affinen und die sortierten
+  GeoKeys wurden zusätzlich direkt in den Ausgaben geprüft.
+- Der unabhängige GDAL-COG-Validator mit `full_check=True` und
+  Tests für IFD-/Blockreihenfolge, Vergleich aller Overview-Werte
+  einschliesslich ungerader Kanten, NoData und RGBA sowie Auslesen
+  der erzeugten COGs über HTTP waren erfolgreich. Die Strukturprüfung
+  orientiert sich an den Prüfungen des Hop-Vector-Raster-Plugins.
+  [Vorlage zur COG-Validierung](https://github.com/edigonzales/hop-vector-raster-plugin/blob/57833dc15a47e03b39c0dda007199cc0033668bc/scripts/check-cog-output.py)
+- Der Java-21-Konsument schrieb ein berechnetes Raster mit 65 536×65 537
+  UInt8-Pixeln, 1024er Tiles und NONE. AUTO erzeugte 4 362 142 992 Bytes
+  als BigTIFF. Das letzte Tile begann bei Offset 4 361 094 416. GDAL
+  und beide CLIs lasen daraus 231. Classic wurde vor Publikation
+  abgelehnt. Der separate öffentliche R3-HTTPS-Vergleich bestand erneut.
+- Abhängigkeiten, installierte Lizenztexte, `jdeps`, Dateityp und
+  `otool -L` wurden erneut geprüft. Aircompressor 2.0.3 ist die einzige
+  externe Runtime-Dependency. JDK-Module sind
+  `java.base,java.net.http,java.xml,jdk.unsupported`. Das Binary bindet
+  macOS-Systembibliotheken. Die Linux-x86_64-CI kann denselben
+  Validator aus dem installierten GDAL-Paket verwenden. Ein Linux-Lauf
+  für diesen Stand steht aus.
+  [Ubuntu-Paketinhalt](https://packages.ubuntu.com/noble/amd64/python3-gdal/filelist)
+
+### Performance
+
+Lokaler R0-Vergleich mit derselben Fixture, sieben frischen Prozessen
+und warmem Dateicache wie in R3. Gemessen mit Temurin 25.0.3+9 und
+GraalVM CE 25.2.4. Wandzeit in ms mit Median [min–max], maximaler RSS
+in MiB.
+
+| Lokal | JVM ms [min–max] | Native ms [min–max] | Peak RSS JVM / Native |
+|---|---:|---:|---:|
+| R0 `info` | 42.63 [42.01–43.21] | 6.49 [6.37–6.77] | 38.12 / 5.36 |
+| R4 `info` | 49.61 [48.90–49.94] | 7.39 [6.83–7.74] | 39.45 / 7.39 |
+| R0 32×32 | 49.41 [49.25–52.64] | 10.36 [10.19–10.97] | 38.86 / 5.70 |
+| R4 32×32 | 55.08 [54.72–55.36] | 11.13 [10.65–11.36] | 39.84 / 7.28 |
+| R0 2048×1536 | 120.21 [119.41–140.14] | 71.48 [71.21–76.58] | 52.36 / 17.88 |
+| R4 2048×1536 | 127.22 [126.25–137.32] | 72.61 [72.30–74.07] | 54.61 / 20.03 |
+
+Das grosse lokale Window (12 MiB) erreichte 99.83 / 167.87 MiB/s
+in R0 und 94.33 / 165.26 MiB/s in R4 (JVM / Native). Die Mediane
+der lokalen Windows liegen nahe an R3.
+
+Der separate Writer-Lauf übersetzte ein von GDAL erzeugtes
+8193×4097-Float32-Raster (134 266 884 Rohbytes, 91 572 613 Bytes als
+DEFLATE-COG) via `translate --cog --compression deflate --predictor 3
+--tile 256,256 --overview average`. Das Ausgabe-COG mit sechs Overviews
+hatte 73 302 069 Bytes. GDAL prüfte die Struktur und mehrere
+Originalauflösungsfenster. Mit `-Xmx64m` folgten drei frische,
+gemessene Prozesse je Variante nach einem ungemessenen Lauf. Der
+Datenträgercache war warm. Für temporäre Dateien wurde der tatsächlich
+allozierte Platz alle 10 ms gemessen.
+
+| Writer | Median ms [min–max] | Durchsatz MiB/s | Peak RSS MiB | Temporäre Bytes gesamt | Davon maximal in Overview-Stores |
+|---|---:|---:|---:|---:|---:|
+| JVM | 8541.32 [8530.45–8553.75] | 14.99 | 108.14 | 84 287 488 | 22 925 312 |
+| Native | 9538.32 [9508.63–9581.06] | 13.42 | 25.44 | 84 287 488 | 23 220 224 |
+
+### Abschluss
+
+Der erste unabhängige Review fand einen falsch aufgelösten Zielpfad
+hinter einem Verzeichnis-Symlink, den Verlust von Z-Scale/Z-Offset,
+Auslöschung beim Float64-Mittel, eine zu enge ZSTD-Rohgrössenprüfung
+und unsortierte GeoKeys. Der Vereinfachungsreview bestätigte die
+direkten Korrekturen und schlug einen gemeinsam verwendeten Codec-Bound
+und eine Nearest-Kopie pro Pixel vor. Nach der Umsetzung liefen
+sämtliche Pflichtprüfungen und Messungen erneut. Unabhängiger Nachreview
+und anschliessendes Vereinfachungsreview bestanden am selben Stand.
+`git diff --check HEAD` war erfolgreich. Das Library-JAR umfasst
+147 666 Bytes, das ARM64-Native-Binary 30 926 888 Bytes. Wörtliche
+XML-Zeilenenden in externen GDAL-Bandbeschreibungen unterliegen der
+Standardnormalisierung von XML 1.0.

@@ -5,10 +5,10 @@ import java.io.InputStream;
 
 /** TIFF 6.0 LZW, with MSB-first codes and the TIFF early width change. */
 final class TiffLzwInputStream extends InputStream {
-    private static final int CLEAR = 256;
-    private static final int EOI = 257;
-    private static final int FIRST = 258;
-    private static final int TABLE_SIZE = 4096;
+    static final int CLEAR = 256;
+    static final int EOI = 257;
+    static final int FIRST = 258;
+    static final int TABLE_SIZE = 4096;
 
     private final InputStream input;
     private final byte[] compressed;

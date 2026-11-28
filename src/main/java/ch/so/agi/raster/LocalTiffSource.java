@@ -4,8 +4,9 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.Path;
 
-record LocalTiffSource(FileChannel channel) implements TiffSource {
+record LocalTiffSource(FileChannel channel, Path path, Object fileKey) implements TiffSource {
     @Override
     public long size() throws IOException {
         return channel.size();

@@ -5,6 +5,7 @@ import argparse
 import math
 import os
 import random
+import shutil
 import ssl
 import struct
 import subprocess
@@ -16,6 +17,7 @@ from pathlib import Path
 from threading import Thread
 
 from osgeo import gdal, osr
+from osgeo_utils.samples.validate_cloud_optimized_geotiff import validate as validate_cog
 
 WIDTH, HEIGHT = 35, 37
 ORIGIN = (2600000.25, 1200000.75)
@@ -259,11 +261,13 @@ def verify_variants(root, cli_paths, java21, classpath):
         if codec == "ZSTD" and photo == "RGB":
             offset = int(dataset.GetRasterBand(1).GetMetadataItem("BLOCK_OFFSET_0_0", "TIFF"))
             dataset = None
-            with path.open("r+b") as file:
+            damaged = path.with_name("broken-zstd.tif")
+            shutil.copyfile(path, damaged)
+            with damaged.open("r+b") as file:
                 file.seek(offset)
                 file.write(b"\0")
             for cli in cli_paths:
-                reject(cli, "Invalid ZSTD TIFF block", "sample", path, "--col", 0, "--row", 0)
+                reject(cli, "Invalid ZSTD TIFF block", "sample", damaged, "--col", 0, "--row", 0)
 
 
 def verify_sparse_bigtiff(root, cli_paths, java21, classpath):
@@ -626,6 +630,233 @@ def verify_public_cog(cli_paths, java21, classpath):
               f"window {window}, statistics {stats}")
 
 
+def compare_copy(source, output):
+    reference = gdal.Open(str(source))
+    result = gdal.Open(str(output))
+    assert (result.RasterXSize, result.RasterYSize, result.RasterCount) == (
+        reference.RasterXSize, reference.RasterYSize, reference.RasterCount)
+    assert result.GetGeoTransform(can_return_null=True) == reference.GetGeoTransform(can_return_null=True)
+    assert result.GetMetadataItem("AREA_OR_POINT") == reference.GetMetadataItem("AREA_OR_POINT")
+    crs = reference.GetSpatialRef()
+    if crs:
+        assert result.GetSpatialRef().IsSame(crs)
+    for index in range(1, reference.RasterCount + 1):
+        expected, actual = reference.GetRasterBand(index), result.GetRasterBand(index)
+        assert expected.DataType == actual.DataType
+        assert expected.GetColorInterpretation() == actual.GetColorInterpretation()
+        assert expected.GetDescription() == actual.GetDescription()
+        assert expected.GetScale() == actual.GetScale() and expected.GetOffset() == actual.GetOffset()
+        no_data = expected.GetNoDataValue()
+        if no_data is not None and math.isnan(no_data):
+            assert math.isnan(actual.GetNoDataValue())
+        else:
+            assert no_data == actual.GetNoDataValue()
+        assert expected.ReadRaster() == actual.ReadRaster(), (source, output, index)
+    return result
+
+
+def write_copy(output, source, producer, compression, predictor, container, tile, cog=False, average=False):
+    if isinstance(producer, list):
+        subprocess.run([*producer, "--write", source, output, container, compression, str(predictor),
+                        str(cog).lower(), "AVERAGE" if average else "NEAREST", *map(str, tile)],
+                       check=True, capture_output=True)
+    else:
+        options = ["--cog", "--overview", "average" if average else "nearest"] if cog else []
+        run(producer, "translate", source, output, "--format", container, "--compression", compression,
+            "--predictor", predictor, "--tile", f"{tile[0]},{tile[1]}", *options)
+
+
+def main_tiff_values(path, tag, expected_type):
+    # Inspect stored fields that GDAL's raster API exposes only after interpretation.
+    with path.open("rb") as data:
+        order = {b"II": "<", b"MM": ">"}[data.read(2)]
+        magic, = struct.unpack(order + "H", data.read(2))
+        big = magic == 43
+        if big:
+            assert data.read(4) == struct.pack(order + "HH", 8, 0)
+        word = 8 if big else 4
+        offset_type = order + ("Q" if big else "I")
+        offset, = struct.unpack(offset_type, data.read(word))
+        data.seek(offset)
+        entries, = struct.unpack(order + ("Q" if big else "H"), data.read(8 if big else 2))
+        entry = order + ("HHQ8s" if big else "HHI4s")
+        for _ in range(entries):
+            current, typ, count, raw = struct.unpack(entry, data.read(struct.calcsize(entry)))
+            if current == tag:
+                assert typ == expected_type
+                fmt = order + str(count) + {3: "H", 12: "d"}[typ]
+                size = struct.calcsize(fmt)
+                if size <= word:
+                    return struct.unpack_from(fmt, raw)
+                pos, = struct.unpack(offset_type, raw)
+                data.seek(pos)
+                return struct.unpack(fmt, data.read(size))
+    raise AssertionError((path, tag))
+
+
+def verify_writer(root, cli_paths, java21, classpath):
+    jar = [java21, "-cp", classpath, JAVA_SOURCE]
+    outputs = (*cli_paths, jar)
+    variants = (("0-UInt8-LZW.tif", "LZW", 2, "CLASSIC", -1),
+                ("1-UInt8-DEFLATE.tif", "DEFLATE", 2, "BIGTIFF", 1),
+                ("2-UInt8-ZSTD.tif", "NONE", 1, "AUTO", 2),
+                ("3-Int8-NONE.tif", "NONE", 1, "AUTO", -1),
+                ("4-UInt16-ZSTD.tif", "ZSTD", 2, "BIGTIFF", -1),
+                ("5-Int16-LZW.tif", "LZW", 1, "CLASSIC", -1),
+                ("6-UInt32-LZW.tif", "LZW", 2, "CLASSIC", -1),
+                ("7-Int32-DEFLATE.tif", "DEFLATE", 2, "BIGTIFF", -1),
+                ("8-Float32-LZW.tif", "LZW", 3, "CLASSIC", -1),
+                ("9-Float64-DEFLATE.tif", "DEFLATE", 3, "BIGTIFF", -1),
+                ("10-Float64-ZSTD.tif", "ZSTD", 3, "CLASSIC", -1),
+                ("band-crs.tif", "DEFLATE", 3, "CLASSIC", -1),
+                ("north-up-matrix.tif", "DEFLATE", 1, "CLASSIC", -1),
+                ("shifted-scale-z.tif", "DEFLATE", 3, "BIGTIFF", -1))
+    for name, codec, predictor, container, alpha in variants:
+        source = root / name
+        for number, producer in enumerate(outputs):
+            output = root / f"written-{number}-{name}"
+            write_copy(output, source, producer, codec, predictor, container, (32, 16))
+            result = compare_copy(source, output)
+            with output.open("rb") as data:
+                big = container == "BIGTIFF"
+                assert data.read(4) == (b"II+\0" if big else b"II*\0")
+            if alpha >= 0:
+                assert main_tiff_values(output, 338, 3) == (alpha,)
+            if name in ("north-up-matrix.tif", "shifted-scale-z.tif"):
+                assert main_tiff_values(output, 33550, 12)[2] == 2.5
+                tiepoint = main_tiff_values(output, 33922, 12)
+                assert tiepoint[2] == 0 and tiepoint[5] == (750 if name == "north-up-matrix.tif" else 1000)
+            if name == "shifted-scale-z.tif":
+                keys = main_tiff_values(output, 34735, 3)
+                ids = keys[4:4 + 4 * keys[3]:4]
+                assert tuple(sorted(ids)) == ids and ids[0] == 1024
+            assert result.GetRasterBand(1).GetBlockSize() == [32, 16]
+            assert result.GetRasterBand(1).GetOverviewCount() == 0
+            expected_codec = None if codec == "NONE" else codec
+            assert result.GetMetadataItem("COMPRESSION", "IMAGE_STRUCTURE") == expected_codec
+        print(f"{name}: Java 21 and both CLIs, {codec}/{predictor} {container}, exact GDAL values and metadata")
+
+    with serve_ranges(root) as (port, _):
+        verify_written_cog(root, port, outputs, cli_paths)
+    for cli in cli_paths:
+        original = root / "pixel-is-point.tif"
+        reject(cli, "same file", "translate", original, original, "--replace")
+        reject(cli, "multiple", "translate", original, root / "bad-tile.tif", "--tile", "4,16")
+        reject(cli, "predictor", "translate", original, root / "bad-predictor.tif", "--predictor", 2)
+        assert not (root / "bad-tile.tif").exists() and not (root / "bad-predictor.tif").exists()
+        existing = root / "cog-classic.tif"
+        reject(cli, str(existing), "translate", original, existing)
+
+    output = root / "large-output.tif"
+    failure = subprocess.run([*jar, "--write-large", output, "CLASSIC"], capture_output=True, text=True)
+    assert failure.returncode != 0 and "Classic TIFF cannot address" in failure.stderr and not output.exists()
+    subprocess.run([*jar, "--write-large", output, "AUTO"], check=True, capture_output=True)
+    actual = gdal.Open(str(output))
+    band = actual.GetRasterBand(1)
+    offset = int(band.GetMetadataItem("BLOCK_OFFSET_63_64", "TIFF"))
+    assert offset > 1 << 32 and band.ReadRaster(65535, 65536, 1, 1) == bytes([231])
+    for cli in cli_paths:
+        assert run(cli, "sample", output, "--col", 65535, "--row", 65536).strip() == "231"
+    byte_size = output.stat().st_size
+    band = actual = None
+    output.unlink()
+    print(f"Java 21 Writer AUTO: {byte_size} bytes, last tile at {offset}, value 231 in GDAL and both CLIs; Classic refused")
+
+
+def verify_written_cog(root, port, outputs, cli_paths):
+    original = gdal.Open(str(root / "cog-big.tif"))
+    path = root / "cog-for-writer.tif"
+    dataset = gdal.GetDriverByName("GTiff").CreateCopy(str(path), original)
+    band = dataset.GetRasterBand(1)
+    # All-invalid and partially valid cells with real odd-sized edges.
+    band.WriteRaster(0, 0, 2, 2, struct.pack("=4f", -9999, math.nan, math.inf, -9999))
+    band.WriteRaster(2, 0, 2, 1, struct.pack("=2f", -9999, -10))
+    width, height = dataset.RasterXSize, dataset.RasterYSize
+    samples = struct.unpack(f"={width * height}f", band.ReadRaster(buf_type=gdal.GDT_Float32))
+    band = None
+    dataset.Close()
+    plans = [("LZW", 3, "CLASSIC", False), ("ZSTD", 3, "BIGTIFF", True),
+             ("DEFLATE", 1, "AUTO", True), ("NONE", 1, "CLASSIC", False)]
+    for codec, predictor, container, average in plans:
+        for number, producer in enumerate(outputs):
+            output = root / f"own-cog-{number}-{codec}.tif"
+            write_copy(output, path, producer, codec, predictor, container, (128, 128), cog=True, average=average)
+            result = compare_copy(path, output)
+            warnings, errors, details = validate_cog(str(output), check_tiled=True, full_check=True)
+            assert not warnings and not errors, (output, warnings, errors)
+            ifds, offsets = details["ifd_offsets"], details["data_offsets"]
+            assert ifds["main"] < ifds["overview_0"] < ifds["overview_1"] < offsets["overview_1"]
+            assert offsets["overview_1"] < offsets["overview_0"] < offsets["main"]
+            main_band = result.GetRasterBand(1)
+            assert main_band.GetOverviewCount() == 2
+            data, w, h = samples, width, height
+            for level in range(2):
+                next_w, next_h = (w + 1) // 2, (h + 1) // 2
+                if average:
+                    expected = []
+                    for y in range(0, h, 2):
+                        for x in range(0, w, 2):
+                            cell = [data[j * w + i] for j in range(y, min(y + 2, h)) for i in range(x, min(x + 2, w))
+                                    if math.isfinite(data[j * w + i]) and data[j * w + i] != -9999]
+                            expected.append(math.fsum(cell) / len(cell) if cell else -9999)
+                else:
+                    expected = [data[y * w + x] for y in range(0, h, 2) for x in range(0, w, 2)]
+                raw = struct.pack(f"={len(expected)}f", *expected)
+                overview = main_band.GetOverview(level)
+                assert (overview.XSize, overview.YSize) == (next_w, next_h)
+                assert overview.ReadRaster() == raw, (output, level, average)
+                data, w, h = struct.unpack(f"={len(expected)}f", raw), next_w, next_h
+            url = f"http://127.0.0.1:{port}/{output.name}"
+            for cli in cli_paths:
+                sample = float(run(cli, "sample", url, "--col", w - 1, "--row", h - 1, "--overview", 1))
+                assert struct.pack("=f", sample) == struct.pack("=f", data[-1])
+        print(f"{codec}: GDAL full COG validation, exact 2x2 {'average' if average else 'nearest'} overviews, HTTP read")
+    small = root / "small-cog.tif"
+    write_copy(small, root / "pixel-is-point.tif", cli_paths[-1], "DEFLATE", 3, "AUTO", (128, 128), cog=True)
+    reference = compare_copy(root / "pixel-is-point.tif", small)
+    assert reference.GetRasterBand(1).GetOverviewCount() == 0
+    warnings, errors, _ = validate_cog(str(small), check_tiled=True, full_check=True)
+    assert not warnings and not errors, (small, warnings, errors)
+    rgba = root / "georeferenced-rgba.tif"
+    reference = gdal.Open(str(root / "2-UInt8-ZSTD.tif"))
+    dataset = gdal.GetDriverByName("GTiff").CreateCopy(str(rgba), reference)
+    dataset.SetSpatialRef(crs(2056))
+    dataset.SetGeoTransform((ORIGIN[0], STEP[0], 0, ORIGIN[1], 0, STEP[1]))
+    dataset.Close()
+    for number, producer in enumerate(outputs):
+        output = root / f"own-rgba-cog-{number}.tif"
+        write_copy(output, rgba, producer, "ZSTD", 2, "AUTO", (16, 16), cog=True)
+        result = compare_copy(rgba, output)
+        warnings, errors, _ = validate_cog(str(output), check_tiled=True, full_check=True)
+        assert not warnings and not errors
+        assert result.GetRasterBand(4).GetColorInterpretation() == gdal.GCI_AlphaBand
+        for index in range(1, 5):
+            samples = reference.GetRasterBand(index).ReadRaster()
+            band = result.GetRasterBand(index)
+            assert band.GetOverviewCount() == 2
+            for level, stride in enumerate((2, 4)):
+                expected = bytes(samples[y * WIDTH + x] for y in range(0, HEIGHT, stride)
+                                 for x in range(0, WIDTH, stride))
+                assert band.GetOverview(level).ReadRaster() == expected
+    print("RGBA: GDAL COG validation and exact nearest overviews for every band, including alpha")
+
+    extreme = root / "extreme-average.tif"
+    dataset = gdal.GetDriverByName("GTiff").Create(str(extreme), 17, 17, 1, gdal.GDT_Float64)
+    dataset.SetSpatialRef(crs(2056))
+    dataset.SetGeoTransform((ORIGIN[0], STEP[0], 0, ORIGIN[1], 0, STEP[1]))
+    big, maximum = float(2**90), sys.float_info.max
+    values = (big, 1, maximum, maximum, -big, 1, maximum, maximum)
+    dataset.GetRasterBand(1).WriteRaster(0, 0, 4, 2, struct.pack("=8d", *values))
+    dataset.Close()
+    for number, producer in enumerate(outputs):
+        output = root / f"extreme-average-{number}.tif"
+        write_copy(output, extreme, producer, "DEFLATE", 3, "AUTO", (16, 16), cog=True, average=True)
+        result = compare_copy(extreme, output)
+        band = result.GetRasterBand(1).GetOverview(0)
+        assert band.ReadRaster(0, 0, 2, 1) == struct.pack("=2d", 0.5, maximum)
+    print("Float64: exact averages across cancellation and intermediate overflow")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", action="append", type=Path)
@@ -664,6 +895,7 @@ def main():
         point = root / "pixel-is-point.tif"
         rotation = root / "rotation.tif"
         matrix = root / "north-up-matrix.tif"
+        shifted_scale_z = root / "shifted-scale-z.tif"
         malformed = root / "malformed.tif"
         sparse = root / "empty-strip.tif"
         create(strips, ["ENDIANNESS=LITTLE", "BLOCKYSIZE=8", "COMPRESS=NONE"], nodata=-9999.0)
@@ -681,7 +913,14 @@ def main():
         create(rotation, [], rotated=True)
         create(matrix, [], rotated=True)
         replace_tiff_value(matrix, 34264, 12, "16d", STEP[0], 0, 0, ORIGIN[0],
-                           0, STEP[1], 0, ORIGIN[1], 0, 0, 1, 0, 0, 0, 0, 1)
+                           0, STEP[1], 0, ORIGIN[1], 0, 0, 2.5, 750, 0, 0, 0, 1)
+        create(shifted_scale_z, [], point=True)
+        replace_tiff_value(shifted_scale_z, 33550, 12, "3d", STEP[0], -STEP[1], 2.5)
+        replace_tiff_value(shifted_scale_z, 33922, 12, "6d", 0, 0, 3,
+                           ORIGIN[0] + STEP[0] / 2, ORIGIN[1] + STEP[1] / 2, 1007.5)
+        keys = main_tiff_values(shifted_scale_z, 34735, 3)
+        reordered = (*keys[:4], *keys[8:12], *keys[4:8], *keys[12:])
+        replace_tiff_value(shifted_scale_z, 34735, 3, f"{len(keys)}H", *reordered)
         malformed.write_bytes(b"II\x2a\x00")
         dataset = gdal.GetDriverByName("GTiff").Create(
             str(sparse), 8192, 8192, 1, gdal.GDT_Float32,
@@ -703,6 +942,7 @@ def main():
         verify_metadata_and_crs(root, cli_paths, args.java21, classpath)
         verify_cog(root, cli_paths, args.java21, classpath)
         verify_https(root, cli_paths, args.java21, classpath)
+        verify_writer(root, cli_paths, args.java21, classpath)
 
 
 if __name__ == "__main__":

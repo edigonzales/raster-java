@@ -1,6 +1,6 @@
 # Raster Java
 
-**Status** — R3 auf macOS ARM64 abgenommen.
+**Status** — R4 auf macOS ARM64 abgenommen.
 
 Schlanke Java-Bibliothek für numerische Georaster. Der Reader liest lokale
 Classic TIFFs und BigTIFFs auch über HTTP(S), mit Strips oder Tiles, beiden Byte-Reihenfolgen
@@ -96,6 +96,44 @@ Index. Die Fenster beziehen sich auf das gewählte Grid. Reduzierte Grids
 wenn gerundete Abmessungen zu nichtganzzahligen Schrittverhältnissen führen.
 Die bisherigen Leseaufrufe verwenden weiterhin die Originalauflösung.
 
+### TIFF, BigTIFF und COG schreiben
+
+`RasterWriter.write(target, reader, options)` übernimmt Grid, GeoKeys,
+rohe Samples und Bandmetadaten des Hauptbilds. Für berechnete Raster nimmt
+der Writer `RasterMetadata` und eine Funktion an, die ein Window als
+pixel-interleaved `RasterSamples` liefert. Der Hauptbild-Durchlauf fordert
+die Tiles zeilenweise an. Für COGs liest der Writer vorher die
+gleichen Werte in 2×2-Tile-Gruppen für die erste Overview. Die Quelle muss
+in beiden Durchläufen dieselben Werte liefern.
+
+Standard sind gekacheltes TIFF, automatische Containerwahl, DEFLATE,
+Predictor 1 und 256×256 Pixel pro Tile. Der Writer speichert Little
+Endian mit pixelweisen Bandblöcken und füllt Rand-Tiles mit Nullen
+ausserhalb des Rasters. Classic und BigTIFF sind explizit wählbar.
+Die automatische Auswahl verwendet eine obere Schranke für die Ausgabe.
+Pro Tile müssen die rohen und komprimierten Bytes in Java-Arrays passen.
+Die ZSTD-Frame-Fenstergrenze des Readers ist von der Rohgrösse eines Tiles
+unabhängig. Das GeoTIFF-Grid übernimmt auch eine vorhandene Z-Skalierung
+und den Z-Offset, ohne die gespeicherten Samples umzurechnen.
+GDAL-Bandbeschreibungen folgen der XML-Zeilenendennormalisierung.
+
+COG benötigt ein GeoTIFF-Grid mit Modell-GeoKey sowie quadratische Tiles
+bis 1024×1024. Das Hauptbild-IFD und die internen Overview-IFDs stehen
+vor den Tile-Daten. Die Daten beginnen mit der kleinsten Overview.
+Pro Stufe halbiert sich die Pixelanzahl je Achse mit Aufrundung, bis die
+kleinste Auflösung in ein Tile passt. Nearest übernimmt links oben je
+2×2-Gruppe. Average berücksichtigt die gültigen Rohwerte der Gruppe.
+Ganzzahlen werden zur nächstgelegenen Zahl gerundet, mit gerader Zahl bei
+Gleichstand. Eine leere Gruppe erhält den NoData-Sentinel oder bei
+Gleitkomma ohne Sentinel NaN. Eine Kollision eines gültigen Ergebnisses
+mit dem Sentinel führt zum Abbruch. RGB und RGBA unterstützen Nearest.
+
+Der Writer legt seine temporären Dateien im Zielverzeichnis an. Er
+veröffentlicht eine neue Datei atomar per Hardlink. Explizites
+Überschreiben verwendet einen atomaren Move. Bei identischer Quelle und
+Ziel werden auch Symlinks und Hardlinks erkannt. Das Dateisystem muss
+die für die gewählte Publikation erforderliche Operation unterstützen.
+
 ## CLI und Build
 
 Setze `JAVA_HOME` für den Build auf GraalVM 25 und stelle den plattformspezifischen
@@ -115,6 +153,7 @@ build/native/nativeCompile/raster info https://example.org/input.tif
 build/native/nativeCompile/raster stats input.tif --overview 0 --window 50,100,16,8
 build/install/raster/bin/raster crs EPSG:2056
 build/native/nativeCompile/raster compare-crs input.tif --wkt coordinates.wkt
+build/native/nativeCompile/raster translate input.tif output.tif --cog --compression zstd --predictor 3
 ```
 
 `sample` und `stats` akzeptieren optional `--band` mit einem nullbasierten
@@ -128,6 +167,12 @@ NoData-Sentinels und Unendlichkeiten werden wie andere gespeicherte Werte
 behandelt. Wenn alle Samples NaN sind, sind auch Minimum, Maximum und Mittel
 NaN. Bei Fehlern gibt die CLI eine Meldung auf stderr aus und endet mit
 Exit-Code 1.
+
+`translate` akzeptiert für die Ausgabe `--format auto|classic|bigtiff`,
+`--compression none|deflate|lzw|zstd`, `--predictor 1|2|3` und
+`--tile <Breite>,<Höhe>`. `--cog` schaltet die COG-Ausgabe ein und
+`--overview nearest|average` wählt deren Resampling. `--replace`
+erlaubt das Überschreiben eines bestehenden Ziels.
 
 ## Koordinatenreferenzsysteme
 
@@ -157,7 +202,10 @@ Referenzprüfung muss Python 3 die GDAL-Python-Bindings samt PROJ-Daten
 finden. Die HTTPS-Prüfung verwendet OpenSSL und das `keytool` des JDK 21
 für ein temporäres Testzertifikat.
 Das Skript erzeugt die TIFFs mit GDAL, vergleicht die Fenster des JARs
-bitgenau mit GDAL und prüft beide gebauten CLIs gegen die Referenz.
+bitgenau mit GDAL und prüft beide gebauten CLIs gegen die Referenz. Es
+prüft auch Ausgaben der drei Produkte mit dem GDAL-COG-Validator aus
+`osgeo_utils.samples`. Der Grenztest erzeugt eine BigTIFF-Ausgabe mit
+einem tatsächlichen Tile-Offset über 4 GiB und löscht sie wieder.
 
 ```sh
 python3 src/test/reference/verify.py \

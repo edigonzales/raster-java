@@ -5,6 +5,8 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.OptionalInt;
 import java.util.TreeMap;
 
@@ -16,6 +18,9 @@ public final class RasterCli {
               raster stats <file-or-url> --window <column>,<row>,<width>,<height> [--band <index>] [--overview <index>]
               raster crs <EPSG-code> [--catalog <file>]
               raster compare-crs <file> --wkt <file> [--catalog <file>]
+              raster translate <file-or-url> <output> [--cog] [--replace] [--format auto|classic|bigtiff]
+                [--compression none|deflate|lzw|zstd] [--predictor 1|2|3] [--tile <width>,<height>]
+                [--overview nearest|average]
             Band and overview indices are zero-based. Omit --overview for full resolution.""";
 
     private RasterCli() {}
@@ -93,6 +98,14 @@ public final class RasterCli {
                     yield "horizontal=" + comparison.horizontal() + "\nvertical=" + comparison.vertical();
                 }
             }
+            case "translate" -> {
+                require(args.length >= 3);
+                var options = writeOptions(args, 3);
+                try (var reader = open(args[1])) {
+                    RasterWriter.write(Path.of(args[2]), reader, options);
+                }
+                yield "written=" + args[2];
+            }
             default -> throw new IllegalArgumentException(USAGE);
         };
     }
@@ -102,6 +115,46 @@ public final class RasterCli {
             return RasterReader.open(URI.create(location));
         }
         return RasterReader.open(Path.of(location));
+    }
+
+    private static RasterWriter.Options writeOptions(String[] args, int start) {
+        var options = RasterWriter.Options.DEFAULT;
+        var container = options.container();
+        var compression = options.compression();
+        var overview = options.overview();
+        int predictor = options.predictor();
+        int width = options.tileWidth(), height = options.tileHeight();
+        boolean cog = false, replace = false;
+        var seen = new HashSet<String>();
+        for (int i = start; i < args.length; i++) {
+            String flag = args[i];
+            require(seen.add(flag));
+            if (flag.equals("--cog")) {
+                cog = true;
+                continue;
+            }
+            if (flag.equals("--replace")) {
+                replace = true;
+                continue;
+            }
+            require(++i < args.length);
+            String value = args[i];
+            switch (flag) {
+                case "--format" -> container = RasterWriter.Container.valueOf(value.toUpperCase(Locale.ROOT));
+                case "--compression" -> compression = TiffCompression.valueOf(value.toUpperCase(Locale.ROOT));
+                case "--overview" -> overview = RasterWriter.Overview.valueOf(value.toUpperCase(Locale.ROOT));
+                case "--predictor" -> predictor = Integer.parseInt(value);
+                case "--tile" -> {
+                    String[] size = value.split(",", -1);
+                    require(size.length == 2);
+                    width = Integer.parseInt(size[0]);
+                    height = Integer.parseInt(size[1]);
+                }
+                default -> require(false);
+            }
+        }
+        require(cog || !seen.contains("--overview"));
+        return new RasterWriter.Options(container, cog, compression, predictor, width, height, overview, replace);
     }
 
     private static CrsCatalog catalogue(String[] args, int start) throws IOException {

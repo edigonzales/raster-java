@@ -12,7 +12,9 @@ public final class RasterSamples {
     private final int size;
     private final Object array;
 
-    RasterSamples(SampleType type, int size) {
+    /** Allocates a caller-owned array of samples in the requested storage type. */
+    public RasterSamples(SampleType type, int size) {
+        if (size < 0) throw new IllegalArgumentException("Negative sample count");
         this.type = type;
         this.size = size;
         array = switch (type) {
@@ -83,6 +85,28 @@ public final class RasterSamples {
             case Int32, UInt32 -> source.asIntBuffer().get((int[]) array, destination, count);
             case Float32 -> source.asFloatBuffer().get((float[]) array, destination, count);
             case Float64 -> source.asDoubleBuffer().get((double[]) array, destination, count);
+        }
+    }
+
+    void copyTo(ByteBuffer destination, int index, int count) {
+        switch (type) {
+            case Int8, UInt8 -> destination.put((byte[]) array, index, count);
+            case Int16, UInt16 -> destination.asShortBuffer().put((short[]) array, index, count);
+            case Int32, UInt32 -> destination.asIntBuffer().put((int[]) array, index, count);
+            case Float32 -> destination.asFloatBuffer().put((float[]) array, index, count);
+            case Float64 -> destination.asDoubleBuffer().put((double[]) array, index, count);
+        }
+    }
+
+    void copy(int index, RasterSamples target, int destination, int count) {
+        System.arraycopy(array, index, target.array, destination, count);
+    }
+
+    void putValue(int index, double value) {
+        switch (type) {
+            case Float32 -> ((float[]) array)[index] = (float) value;
+            case Float64 -> ((double[]) array)[index] = value;
+            default -> putBits(index, (long) value);
         }
     }
 
