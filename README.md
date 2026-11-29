@@ -1,26 +1,36 @@
 # Raster Java
 
-**Status** — R0 auf macOS ARM64 abgenommen.
+**Status** — R5 auf macOS ARM64 abgenommen.
 
-Schlanke Java-Bibliothek für numerische Georaster. R0 liest lokale Classic
-TIFFs und GeoTIFFs mit einem IEEE-Float32-Band, Strips oder Tiles und beiden
-Byte-Reihenfolgen. Unterstützt werden unkomprimierte Blöcke und DEFLATE
-(Kennungen 8 und 32946) mit Predictor 1. Die Bibliothek nutzt ausschliesslich
-das JDK. Kleine Ausschnitte greifen nur auf überlappende Blöcke zu.
+Schlanke Java-Bibliothek für numerische Georaster. Der Reader liest lokale
+Classic TIFFs und BigTIFFs auch über HTTP(S), mit Strips oder Tiles, beiden Byte-Reihenfolgen
+und pixelweisen oder separaten Bandblöcken. Unterstützt werden UInt8, Int8,
+UInt16, Int16, UInt32, Int32, Float32 und Float64. Numerische Bänder haben
+einen einheitlichen Typ. UInt8-RGB und RGBA behalten ihre gespeicherten
+Farb- und Alphawerte einschliesslich der Alpha-Deklaration.
 
-Für GeoTIFF unterstützt R0 nordorientierte PixelIsArea-Raster mit PixelScale
-und Tiepoint. Die Metadaten enthalten die äusseren Rastergrenzen, die
-Rasterauflösung mit negativem Y-Schritt, skalare SHORT-GeoKeys und, falls
-vorhanden, einen expliziten horizontalen EPSG-Code. TIFFs ohne
-Georeferenzierung bleiben als Pixelraster lesbar. BigTIFF, andere Sample-Typen
-und Codecs, PixelIsPoint, affine Matrizen, Remote-I/O, Overviews, Reprojektion
-und Writer gehören zu späteren Etappen. Der Reader unterstützt die
-Standardorientierung und die Standard-Bitreihenfolge.
+Alle Blöcke unterstützen Predictor 1. Bei DEFLATE (8 oder 32946), LZW und
+ZSTD sind auch Predictor 2 für Ganzzahlen und Predictor 3 für Float32
+und Float64 verfügbar. Kleine Ausschnitte greifen nur auf überlappende
+Blöcke zu.
+
+Für GeoTIFF unterstützt der Reader nordorientierte Raster mit PixelScale
+und Tiepoint oder Modellmatrix. Er verwendet für PixelIsArea und
+PixelIsPoint die äusseren Pixelecken als gemeinsame Grid-Konvention. Die
+Metadaten enthalten Rastergrenzen, signierte Schritte, Pixelzentren,
+GeoKeys mit SHORT-, DOUBLE- und ASCII-Werten sowie explizite horizontale,
+vertikale und Basis-CRS-Codes. TIFFs ohne Georeferenzierung bleiben als
+Pixelraster lesbar. Rotation, Scherung, widersprüchliche Grids und
+interne Masken werden abgelehnt.
 
 ## Bibliothek
 
 Bibliothek und JVM-CLI benötigen Java 21 oder neuer. Das JAR entsteht unter
-`build/libs/raster-java.jar`.
+`build/libs/raster-java.jar`. Die einzige externe Runtime-Dependency ist
+`io.airlift:aircompressor:2.0.3` (Apache-2.0), die `installDist`
+mitsamt Lizenz und Notices ausliefert. Aircompressor initialisiert seinen direkt aufgerufenen
+Pure-Java-ZSTD-Codec intern über `sun.misc.Unsafe`. Die versionsgebundene
+Ausnahme für diesen reflektiven Zugriff steht in [AGENTS.md](AGENTS.md#architektur).
 
 ```java
 import ch.so.agi.raster.RasterReader;
@@ -28,23 +38,170 @@ import java.nio.file.Path;
 
 try (var raster = RasterReader.open(Path.of("input.tif"))) {
     var metadata = raster.metadata();
-    float[] values = raster.readFloat(100, 200, 32, 16);
+    var samples = raster.readBand(0, 100, 200, 32, 16);
+    double first = samples.value(0);
 }
 ```
 
 Ein Window beginnt bei der nullbasierten Spalte und Zeile oben links. Die
 Werte liegen zeilenweise vor, mit nach unten zunehmender Zeile. Breite und
 Höhe sind positiv und das Window muss vollständig im Raster liegen.
-Das Ergebnisarray braucht vier Bytes pro Sample und muss in den Heap passen.
-`readFloat` liefert gespeicherte Samples einschliesslich NoData-Sentinels und
-NaN. `metadata().noData()` unterscheidet einen fehlenden Wert von explizitem
-NaN. Der Reader hält einen Dateikanal offen und ist für jeweils einen Thread
-vorgesehen. Die unveränderlichen Metadaten bleiben nach `close()` verfügbar.
+Bandindizes beginnen bei 0. `readBands` liest alle Bänder in einem Aufruf
+und legt sie pro Pixel in der ursprünglichen Bandreihenfolge ab. Die
+Rückgabe enthält ein primitives Array in der gespeicherten Breite. Bei den
+unsigned Typen enthält es die originalen Bits und `value(index)` liefert
+den vorzeichenlosen Zahlenwert exakt als `double`. `readFloat` liest das
+erste Float32-Band direkt als `float[]`. Die Reader-API liefert gespeicherte
+Samples einschliesslich NoData-Sentinels und NaN. `metadata().noData()`
+unterscheidet einen fehlenden Wert von explizitem NaN und liefert den
+Sentinel in der Genauigkeit des gespeicherten Sample-Typs. Die optionalen
+Bandbeschreibungen, Scale und Offset stehen in `metadata().bands()`.
+Ein Reader hält einen Dateikanal oder einen HTTP-Client offen. Mehrere
+Threads können unabhängige oder überlappende Windows desselben Readers
+lesen. Der Aufrufer legt die Zahl der Worker fest und wartet auf laufende
+Reads, bevor er den Reader schliesst. Die unveränderlichen Metadaten
+bleiben nach `close()` verfügbar.
 Blocktabellen werden beim Öffnen strukturell geprüft. Vor der
 Window-Allokation prüft der Reader die Positionen und ByteCounts der
-betroffenen Blöcke. Jeder betroffene DEFLATE-Block wird bis zu seinem
-Streamende geprüft. Bei einem TIFF mit einem einzigen komprimierten Block
-umfasst das den ganzen Rasterinhalt.
+betroffenen Blöcke. Komprimierte Blöcke werden bis zum Ende geprüft. Bei
+einem TIFF mit einem einzigen komprimierten Block umfasst das den ganzen
+Rasterinhalt. Das Window muss in ein Java-Array und in den Heap passen.
+ZSTD unterstützt je Strip oder Tile einen Frame mit bis zu 8 MiB
+ZSTD-Fenstergrösse. ZSTD-Wörterbücher werden abgelehnt. Ein Strip oder Tile
+kann grösser als das ZSTD-Fenster sein. BigTIFF-Dateipositionen reichen bis
+zum adressierbaren Bereich eines Java-`long`.
+
+### HTTP(S) und interne Overviews
+
+`RasterReader.open(URI)` öffnet eine öffentliche HTTP(S)-Quelle. Ein
+Server muss unkomprimierte Byte-Ranges mit Status 206 liefern. Der
+Reader folgt keinen Weiterleitungen. Er prüft die Antwortgrenzen, die
+Dateigrösse und vorhandene Validatoren. Starke ETags werden mit
+`If-Range` geprüft. Last-Modified und schwache ETags erlauben eine
+eingeschränkte Erkennung von Änderungen. Serveranwendungen
+müssen zulässige Hosts und Netzziele an ihrer eigenen Vertrauensgrenze
+festlegen. HTTPS verwendet die Zertifikats- und Hostnamenprüfung des JDK.
+
+Pro Quelle speichert der Reader höchstens 512 KiB in 4-KiB-Seiten
+und fasst fehlende benachbarte Seiten bis 64 KiB pro Anfrage zusammen.
+Die Frist von 15 Sekunden gilt pro Versuch und lässt sich beim Öffnen
+explizit setzen. Bei Timeout oder HTTP 502, 503 und 504 ist ein weiterer
+Versuch möglich. Bei einem erkannten Quellenwechsel scheitern weitere
+Lesezugriffe auf denselben Reader.
+
+`overviews()` listet kompatible interne reduzierte Bilder nach absteigender
+Pixelanzahl. `readOverview` und `readOverviewBand` wählen einen nullbasierten
+Index. Die Fenster beziehen sich auf das gewählte Grid. Reduzierte Grids
+übernehmen die Pixelkonvention und äusseren Grenzen des Hauptbildes, auch
+wenn gerundete Abmessungen zu nichtganzzahligen Schrittverhältnissen führen.
+Die bisherigen Leseaufrufe verwenden weiterhin die Originalauflösung.
+
+### TIFF, BigTIFF und COG schreiben
+
+`RasterWriter.write(target, reader, options)` übernimmt Grid, GeoKeys,
+rohe Samples und Bandmetadaten des Hauptbilds. Für berechnete Raster nimmt
+der Writer `RasterMetadata` und eine Funktion an, die ein Window als
+pixel-interleaved `RasterSamples` liefert. Der Hauptbild-Durchlauf fordert
+die Tiles zeilenweise an. Für COGs liest der Writer vorher die
+gleichen Werte in 2×2-Tile-Gruppen für die erste Overview. Die Quelle muss
+in beiden Durchläufen dieselben Werte liefern.
+
+Standard sind gekacheltes TIFF, automatische Containerwahl, DEFLATE,
+Predictor 1 und 256×256 Pixel pro Tile. Der Writer speichert Little
+Endian mit pixelweisen Bandblöcken und füllt Rand-Tiles mit Nullen
+ausserhalb des Rasters. Classic und BigTIFF sind explizit wählbar.
+Die automatische Auswahl verwendet eine obere Schranke für die Ausgabe.
+Pro Tile müssen die rohen und komprimierten Bytes in Java-Arrays passen.
+Die ZSTD-Frame-Fenstergrenze des Readers ist von der Rohgrösse eines Tiles
+unabhängig. Das GeoTIFF-Grid übernimmt auch eine vorhandene Z-Skalierung
+und den Z-Offset, ohne die gespeicherten Samples umzurechnen.
+GDAL-Bandbeschreibungen folgen der XML-Zeilenendennormalisierung.
+
+COG benötigt ein GeoTIFF-Grid mit Modell-GeoKey sowie quadratische Tiles
+bis 1024×1024. Das Hauptbild-IFD und die internen Overview-IFDs stehen
+vor den Tile-Daten. Die Daten beginnen mit der kleinsten Overview.
+Pro Stufe halbiert sich die Pixelanzahl je Achse mit Aufrundung, bis die
+kleinste Auflösung in ein Tile passt. Nearest übernimmt links oben je
+2×2-Gruppe. Average berücksichtigt die gültigen Rohwerte der Gruppe.
+Ganzzahlen werden zur nächstgelegenen Zahl gerundet, mit gerader Zahl bei
+Gleichstand. Eine leere Gruppe erhält den NoData-Sentinel oder bei
+Gleitkomma ohne Sentinel NaN. Eine Kollision eines gültigen Ergebnisses
+mit dem Sentinel führt zum Abbruch. RGB und RGBA unterstützen Nearest.
+
+Der Writer legt seine temporären Dateien im Zielverzeichnis an. Er
+veröffentlicht eine neue Datei atomar per Hardlink. Explizites
+Überschreiben verwendet einen atomaren Move. Bei identischer Quelle und
+Ziel werden auch Symlinks und Hardlinks erkannt. Das Dateisystem muss
+die für die gewählte Publikation erforderliche Operation unterstützen.
+
+### Sampling, Clip und Grid-Alignment
+
+`RasterGrid` verwendet äussere Pixelecken und eine negative Y-Schrittweite.
+X umfasst `[west, east)`, Y umfasst `(south, north]`. An einer inneren
+Kante gehört die Koordinate zum östlichen bzw. südlichen Pixel. Die
+Pixelzentren müssen in der Koordinatengenauigkeit des Grids darstellbar
+und unterscheidbar sein.
+
+Für HAG liefert `sample` den Rohwert der enthaltenden Zelle als
+`OptionalDouble`. Ausserhalb des Rasters, bei NoData, NaN oder
+Unendlichkeit ist das Resultat leer. Mit einem LAS-WKT prüft die Methode
+zusätzlich die CRS-Kompatibilität.
+
+```java
+try (var dem = RasterReader.open(Path.of("dem.tif"))) {
+    var ground = RasterOperations.sample(dem, 0, x, y, CrsCatalog.load(), lasWkt);
+}
+```
+
+Für terrainvis kann dieselbe Quelle auf ein Zielgrid ausgerichtet werden.
+Die Operation hält den Reader des Aufrufers offen und erzeugt
+unabhängig lesbare Ausgabefenster. Der Writer kann sie direkt übernehmen.
+
+```java
+try (var fine = RasterReader.open(Path.of("fine.tif"));
+     var reference = RasterReader.open(Path.of("reference.tif"))) {
+    var target = RasterGrid.from(reference.metadata());
+    var aligned = RasterOperations.align(fine, target, RasterOperations.Resampling.MAX, CrsCatalog.load());
+    aligned.write(Path.of("aligned.tif"), RasterWriter.Options.DEFAULT);
+}
+```
+
+`RasterOperations.clip` übernimmt ein Pixel-Window oder eine BBOX in
+den Koordinaten des Rasters. BBOX-Clip schneidet zuerst am Rasterrand ab
+und nimmt alle Pixel mit positiver Überlappung auf. Eine leere
+Schnittmenge führt zu einem Fehler. Pixel-Clip funktioniert auch bei
+Rastern ohne GeoTIFF-Grid und übernimmt alle Rohwerte und Bandmetadaten.
+Bei einem vorhandenen Grid müssen die neuen Aussenecken darstellbar sein.
+Ein PixelIsPoint-Export wird abgelehnt, wenn die Tiepoint-Kodierung die
+gewünschte Ursprungsecke verschieben würde.
+
+Alignment verwendet Abmessungen, Ecken und Schritte des Zielgrids.
+Pixelkonvention, Rohwerteinheiten, GeoKeys und Bandmetadaten stammen
+aus der Quelle. Die horizontalen CRS müssen nach dem CRS-Katalog
+übereinstimmen. Abweichende bekannte Höhen-CRS führen zum Fehler.
+Wie bei HAG darf ein fehlendes Höhen-CRS unbekannt bleiben.
+
+- Nearest übernimmt das Pixel, das das Zielzentrum enthält. In der
+  Originalrepräsentation bleiben auch die Bits ungültiger Quellenwerte
+  erhalten. Ein expliziter Ausgabesentinel ersetzt ungültige Werte.
+- Bilinear interpoliert zwischen den Pixelzentren in Float64. Es
+  berücksichtigt nur gültige Nachbarn mit positivem Gewicht und
+  renormalisiert am Rand und bei NoData.
+- Max übernimmt den grössten gültigen Rohwert einer Zielzelle. Die
+  Auflösungsverhältnisse müssen ganzzahlig sein und beide Ursprünge
+  müssen auf dem groben Raster liegen. Eine teilweise bedeckte Zelle
+  verwendet die verfügbaren Feinpixel. Die ursprüngliche Sample-Breite
+  bleibt erhalten.
+
+Bei numerischen Operationen gelten NaN, Unendlichkeit und der
+deklarierte Sentinel als ungültig. Band-Scale, Band-Offset und
+GeoTIFF-Z-Abbildung bleiben Metadaten. Die Rohwerte bestimmen
+Interpolation und Max, auch bei einem negativen Scale. Die Ausgabe
+verwendet den Quellen-Sentinel oder bei Gleitkomma NaN, sofern kein
+expliziter Sentinel angegeben ist. Bei ungültigen Integer-Ausgabepixeln
+braucht der Aufruf einen darstellbaren Sentinel. Eine Kollision eines
+gültigen Ergebnisses mit diesem Sentinel führt zum Fehler. RGB/RGBA
+unterstützen Clip und Nearest.
 
 ## CLI und Build
 
@@ -59,32 +216,84 @@ sind dies die Xcode Command Line Tools.
 ./gradlew nativeTest
 
 build/install/raster/bin/raster info input.tif
-build/install/raster/bin/raster sample input.tif --col 100 --row 200
+build/install/raster/bin/raster sample input.tif --col 100 --row 200 --band 0
 build/native/nativeCompile/raster stats input.tif --window 100,200,32,16
+build/native/nativeCompile/raster info https://example.org/input.tif
+build/native/nativeCompile/raster stats input.tif --overview 0 --window 50,100,16,8
+build/install/raster/bin/raster crs EPSG:2056
+build/native/nativeCompile/raster compare-crs input.tif --wkt coordinates.wkt
+build/native/nativeCompile/raster translate input.tif output.tif --cog --compression zstd --predictor 3
+build/native/nativeCompile/raster sample-world input.tif --xy 2607400.25,1228500.5
+build/native/nativeCompile/raster clip input.tif cut.tif --window 100,200,32,16
+build/native/nativeCompile/raster align input.tif reference.tif aligned.tif max --nodata -9999
 ```
 
-`stats` gibt die Anzahl der Samples und NaNs sowie Minimum, Maximum und
-arithmetisches Mittel aus. NaNs gehen nur in ihre Anzahl ein. Numerische
+`sample` und `stats` akzeptieren optional `--band` mit einem nullbasierten
+Index. Ohne Angabe verwenden sie das erste Band. `info`, `sample` und
+`stats` akzeptieren `--overview` mit einem nullbasierten Index. `info`
+listet in Originalauflösung auch die Abmessungen interner Overviews.
+`stats` gibt die Anzahl
+der Samples und NaNs sowie Minimum, Maximum und arithmetisches Mittel aus.
+NaNs gehen nur in ihre Anzahl ein. Numerische
 NoData-Sentinels und Unendlichkeiten werden wie andere gespeicherte Werte
 behandelt. Wenn alle Samples NaN sind, sind auch Minimum, Maximum und Mittel
 NaN. Bei Fehlern gibt die CLI eine Meldung auf stderr aus und endet mit
 Exit-Code 1.
 
+`translate` akzeptiert für die Ausgabe `--format auto|classic|bigtiff`,
+`--compression none|deflate|lzw|zstd`, `--predictor 1|2|3` und
+`--tile <Breite>,<Höhe>`. `--cog` schaltet die COG-Ausgabe ein und
+`--overview nearest|average` wählt deren Resampling. `--replace`
+erlaubt das Überschreiben eines bestehenden Ziels.
+`clip` und `align` verwenden dieselben Writer-Optionen. `align` nimmt
+`nearest`, `bilinear` oder `max` und optional `--nodata` vor den
+Writer-Optionen entgegen. `sample-world` akzeptiert eine nullbasierte
+Bandnummer und optional eine WKT-Datei für die CRS-Prüfung.
+
+## Koordinatenreferenzsysteme
+
+Der optionale `CrsCatalog` enthält EPSG:2056, 21781, 4326, 3857, 25832,
+5728 und 5729. Das Lesen von TIFFs benötigt den Katalog nicht. Er stellt
+CRS-Typ, Achsrichtungen und Einheiten bereit. WKT1 und WKT2 werden für die
+hinterlegten Formen anhand von Datum, Projektion, Parametern, Achsen und
+Einheiten erkannt. `compare-crs` gibt horizontalen und vertikalen Vergleich
+separat als `MATCH`, `DIFFERENT` oder `UNKNOWN` aus. Die Bibliothek stellt
+die ursprüngliche WKT-Zeichenfolge auch bei unbekannter Definition bereit.
+Ein positives Resultat setzt passende GeoTIFF-Modell- und Katalogtypen
+voraus. Widersprüchliche Basis-CRS, Einheiten und ungeprüfte explizite
+Definitionsparameter führen zu `UNKNOWN`.
+
+`crs` und `compare-crs` nehmen optional `--catalog <file>` entgegen.
+Die zusätzliche UTF-8-TSV-Datei verwendet je Zeile EPSG-Code, CRS-Typ
+(`PROJECTED`, `GEOGRAPHIC` oder `VERTICAL`), Einheit, kommaseparierte
+Achsrichtungen, Name und mindestens eine vollständige WKT-Definition.
+Zeilen mit `#` sind Kommentare. Jeder zusätzliche Code muss eindeutig
+sein. Der eingebettete Katalog enthält Daten aus dem EPSG Geodetic
+Parameter Dataset (Eigentümer IOGP), Version 12.029. [EPSG-Nutzungsbedingungen](https://epsg.org/terms-of-use.html)
+
 ## Referenzabnahme
 
 Setze `JAVA21` auf den Pfad zu `bin/java` eines JDK 21. Für die
-Referenzprüfung muss Python 3 die GDAL-Python-Bindings samt PROJ-Daten finden.
+Referenzprüfung muss Python 3 die GDAL-Python-Bindings samt PROJ-Daten
+finden. Die HTTPS-Prüfung verwendet OpenSSL und das `keytool` des JDK 21
+für ein temporäres Testzertifikat.
 Das Skript erzeugt die TIFFs mit GDAL, vergleicht die Fenster des JARs
-bitgenau mit GDAL und prüft beide gebauten CLIs gegen die Referenz.
+bitgenau mit GDAL und prüft beide gebauten CLIs gegen die Referenz. Es
+prüft auch Ausgaben der drei Produkte mit dem GDAL-COG-Validator aus
+`osgeo_utils.samples`. Der Grenztest erzeugt eine BigTIFF-Ausgabe mit
+einem tatsächlichen Tile-Offset über 4 GiB und löscht sie wieder.
 
 ```sh
 python3 src/test/reference/verify.py \
   --java21 "$JAVA21" --jar build/libs/raster-java.jar \
+  --runtime-lib-dir build/install/raster/lib \
   --cli build/install/raster/bin/raster --cli build/native/nativeCompile/raster
 ```
 
-macOS ARM64 ist die Pflichtplattform für die R0-Native-Abnahme. Die
+macOS ARM64 ist die Pflichtplattform für die Native-Abnahme. Die
 GitHub-Actions-CI führt die Prüfungen zusätzlich auf Linux x86_64 aus.
+Ein separater Lauf mit `--public-cog` vergleicht ein kleines Fenster des
+öffentlichen Solothurner swissALTI3D-COG über HTTPS mit GDAL.
 
 ## Performance-Baseline wiederholen
 

@@ -1,43 +1,70 @@
 package ch.so.agi.raster;
 
 import java.nio.ByteOrder;
-import java.util.Map;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 
 /**
- * Metadata of the first TIFF image. GeoKeys contain scalar unsigned SHORT values,
- * keyed by GeoTIFF key ID. Compression is the original TIFF tag value.
+ * Metadata of the first TIFF image. Compression is the original TIFF tag value.
  * NoData is metadata only and can be present with a NaN value.
  */
 public record RasterMetadata(
-        int width, int height, ByteOrder byteOrder, int compression,
+        int width, int height, ByteOrder byteOrder, boolean bigTiff,
+        int bandCount, SampleType sampleType, int compression, int predictor,
+        int planarConfiguration, int photometricInterpretation, Alpha alpha,
         boolean tiled, int blockWidth, int blockHeight,
-        Map<Integer, Integer> geoKeys, OptionalInt horizontalEpsg,
-        Optional<GeoReference> geoReference, OptionalDouble noData) {
+        GeoKeys geoKeys, RasterType rasterType, Optional<GeoReference> geoReference,
+        OptionalDouble noData, List<BandMetadata> bands) {
 
     public RasterMetadata {
-        geoKeys = Map.copyOf(geoKeys);
+        bands = List.copyOf(bands);
     }
 
-    public int bandCount() {
-        return 1;
+    public OptionalInt horizontalEpsg() {
+        return geoKeys.horizontalEpsg();
     }
 
-    public String sampleType() {
-        return "Float32";
+    public boolean isNoData(double sample) {
+        if (noData.isEmpty()) return false;
+        double sentinel = noData.getAsDouble();
+        return Double.isNaN(sentinel) ? Double.isNaN(sample) : sample == sentinel;
     }
 
-    public int predictor() {
-        return 1;
+    public boolean isValidSample(double sample) {
+        return Double.isFinite(sample) && !isNoData(sample);
+    }
+
+    public enum RasterType { PixelIsArea, PixelIsPoint }
+
+    /** Optional values from the GDAL metadata tag. */
+    public record BandMetadata(Optional<String> description, OptionalDouble scale, OptionalDouble offset) {}
+
+    /** For RGB, a declared alpha sample is the fourth band (index 3). */
+    public enum Alpha {
+        NONE, ASSOCIATED, UNASSOCIATED
     }
 
     /**
-     * PixelIsArea grid in model coordinates. West and north are the upper-left
+     * Pixel grid in model coordinates. West and north are the upper-left
      * pixel corner. East and south are the outside edges of the raster.
      * The X step is positive and the Y step is negative.
+     * Model Z is raster K multiplied by scaleZ plus offsetZ.
      */
     public record GeoReference(
-            double west, double north, double east, double south, double stepX, double stepY) {}
+            double west, double north, double east, double south, double stepX, double stepY,
+            double scaleZ, double offsetZ) {
+        public GeoReference(double west, double north, double east, double south, double stepX, double stepY) {
+            this(west, north, east, south, stepX, stepY, 0, 0);
+        }
+
+        public double centerX(int column) {
+            return Math.fma(column + 0.5, stepX, west);
+        }
+
+        public double centerY(int row) {
+            return Math.fma(row + 0.5, stepY, north);
+        }
+    }
 }

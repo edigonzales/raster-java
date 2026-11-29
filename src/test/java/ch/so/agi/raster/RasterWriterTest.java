@@ -1,0 +1,267 @@
+package ch.so.agi.raster;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.ByteOrder;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.concurrent.FutureTask;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class RasterWriterTest {
+    @TempDir Path dir;
+
+    private static final RasterMetadata.BandMetadata NO_BAND_METADATA =
+            new RasterMetadata.BandMetadata(Optional.empty(), OptionalDouble.empty(), OptionalDouble.empty());
+
+    private static RasterMetadata metadata(int width, int height, SampleType type, OptionalDouble noData,
+            GeoKeys keys, List<RasterMetadata.BandMetadata> bands) {
+        boolean point = keys.shortValue(1025).orElse(1) == 2;
+        return new RasterMetadata(width, height, ByteOrder.LITTLE_ENDIAN, false, bands.size(), type, 1, 1, 1, 1,
+                RasterMetadata.Alpha.NONE, false, width, height, keys,
+                point ? RasterMetadata.RasterType.PixelIsPoint : RasterMetadata.RasterType.PixelIsArea,
+                keys == GeoKeys.EMPTY ? Optional.empty() :
+                        Optional.of(new RasterMetadata.GeoReference(100, 200, 100 + width, 200 - height, 1, -1)),
+                noData, bands);
+    }
+
+    private static GeoKeys projected() throws IOException {
+        return GeoKeys.of(new short[]{1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 2056},
+                new double[0], "");
+    }
+
+    private static RasterWriter.Options options(boolean cog, RasterWriter.Overview overview, boolean replace) {
+        return new RasterWriter.Options(RasterWriter.Container.AUTO, cog, TiffCompression.DEFLATE, 1,
+                16, 16, overview, replace);
+    }
+
+    @Test
+    void preservesUnknownGeoKeysAndRawSamplesWithAComputedSource() throws IOException {
+        var keys = GeoKeys.of(new short[]{1, 1, 1, 5, 1024, 0, 1, 1, 1025, 0, 1, 2, 5000, (short) 34735, 2, 24,
+                5001, (short) 34736, 2, 0, 5002, (short) 34737, 4, 0, 7, (short) 65530},
+                new double[]{0.125, Math.PI}, "new|");
+        var name = new RasterMetadata.BandMetadata(Optional.of("Höhe: a < b &amp; \"c\"\r\ufeff"),
+                OptionalDouble.of(2.5), OptionalDouble.of(-3));
+        var metadata = metadata(17, 19, SampleType.Float64, OptionalDouble.of(-9999), keys, List.of(name));
+        var path = dir.resolve("custom.tif");
+        RasterWriter.write(path, metadata, new RasterWriter.Options(RasterWriter.Container.BIGTIFF, false,
+                TiffCompression.ZSTD, 3, 16, 32, RasterWriter.Overview.NEAREST, false), (x, y, w, h) -> {
+                    var samples = new RasterSamples(SampleType.Float64, w * h);
+                    for (int row = 0; row < h; row++) {
+                        for (int col = 0; col < w; col++) {
+                            samples.doubles()[row * w + col] = (y + row) * 17 + (x + col) + 0x1p-28;
+                        }
+                    }
+                    if (x == 0) {
+                        samples.doubles()[0] = -0.0;
+                        samples.doubles()[1] = Double.longBitsToDouble(0x7ff8000000001234L);
+                    }
+                    return samples;
+                });
+        try (var result = RasterReader.open(path)) {
+            assertEquals(metadata.geoReference(), result.metadata().geoReference());
+            assertEquals(metadata.bands(), result.metadata().bands());
+            assertEquals(metadata.noData(), result.metadata().noData());
+            assertTrue(result.metadata().bigTiff());
+            assertEquals(2, result.metadata().geoKeys().shortValue(1025).orElseThrow());
+            assertArrayEquals(new int[]{7, 65530}, result.metadata().geoKeys().shorts(5000));
+            assertArrayEquals(new double[]{0.125, Math.PI}, result.metadata().geoKeys().doubles(5001));
+            assertEquals("new", result.metadata().geoKeys().text(5002).orElseThrow());
+            var raw = result.readBands(0, 0, 2, 1).doubles();
+            assertEquals(0x8000000000000000L, Double.doubleToRawLongBits(raw[0]));
+            assertEquals(0x7ff8000000001234L, Double.doubleToRawLongBits(raw[1]));
+            assertEquals(322 + 0x1p-28, result.readBands(16, 18, 1, 1).value(0));
+        }
+    }
+
+    @Test
+    void checksTileCompletenessSourceFailuresAndInterruptBeforePublishing() throws Exception {
+        var path = dir.resolve("target.tif");
+        var metadata = metadata(33, 17, SampleType.Float32, OptionalDouble.empty(), projected(),
+                List.of(NO_BAND_METADATA));
+        var options = options(true, RasterWriter.Overview.NEAREST, false);
+        assertThrows(IOException.class, () -> RasterWriter.write(path, metadata, options, (x, y, w, h) -> null));
+        assertThrows(IOException.class, () -> RasterWriter.write(path, metadata, options,
+                (x, y, w, h) -> new RasterSamples(SampleType.Float64, w * h)));
+        assertThrows(IOException.class, () -> RasterWriter.write(path, metadata, options,
+                (x, y, w, h) -> new RasterSamples(SampleType.Float32, w * h - 1)));
+        assertFalse(Files.exists(path));
+        try (var files = Files.list(dir)) {
+            assertEquals(List.of(), files.toList());
+        }
+        Files.writeString(path, "original");
+        assertThrows(FileAlreadyExistsException.class, () -> RasterWriter.write(path, metadata, options,
+                (x, y, w, h) -> { throw new AssertionError("existing target must fail before any source read"); }));
+        var overwrite = options(true, RasterWriter.Overview.NEAREST, true);
+        int[] calls = {0};
+        assertThrows(IOException.class, () -> RasterWriter.write(path, metadata, overwrite,
+                (x, y, w, h) -> {
+                    if (++calls[0] > 6) throw new IOException("supplier stopped after first overview");
+                    return new RasterSamples(SampleType.Float32, w * h);
+                }));
+        assertEquals("original", Files.readString(path));
+        var task = new FutureTask<Void>(() -> {
+            Thread.currentThread().interrupt();
+            assertThrows(InterruptedIOException.class, () -> RasterWriter.write(path, metadata, overwrite,
+                    (x, y, w, h) -> { throw new AssertionError("interrupted writer read a tile"); }));
+            return null;
+        });
+        Thread.ofPlatform().start(task);
+        task.get();
+        assertEquals("original", Files.readString(path));
+        try (var files = Files.list(dir)) {
+            assertEquals(List.of(path), files.toList());
+        }
+    }
+
+    @Test
+    void rejectsActualSourcePathAndAliasesBeforeReplacement() throws IOException {
+        var metadata = metadata(1, 1, SampleType.UInt8, OptionalDouble.empty(), GeoKeys.EMPTY, List.of(NO_BAND_METADATA));
+        Path source = dir.resolve("source.tif");
+        RasterWriter.write(source, metadata, RasterWriter.Options.DEFAULT,
+                (x, y, w, h) -> new RasterSamples(SampleType.UInt8, 1));
+        Path hard = Files.createLink(dir.resolve("hard.tif"), source);
+        Path symbolic = Files.createSymbolicLink(dir.resolve("symbolic.tif"), source.getFileName());
+        byte[] original = Files.readAllBytes(source);
+        var overwrite = options(false, RasterWriter.Overview.NEAREST, true);
+        try (var reader = RasterReader.open(source)) {
+            for (Path alias : List.of(source, hard, symbolic)) {
+                assertTrue(assertThrows(IOException.class, () -> RasterWriter.write(alias, reader, overwrite))
+                        .getMessage().contains("same file"));
+                assertArrayEquals(original, Files.readAllBytes(alias));
+            }
+            Path other = dir.resolve("other.tif");
+            Files.writeString(other, "original");
+            RasterWriter.write(other, reader, overwrite);
+            try (var copied = RasterReader.open(other)) {
+                assertEquals(0, copied.readBands(0, 0, 1, 1).value(0));
+            }
+        }
+    }
+
+    @Test
+    void rejectsUnrepresentableMetadataAndAverageSentinelCollisions() throws IOException {
+        var path = dir.resolve("bad.tif");
+        var tooManyBands = metadata(1, 1, SampleType.UInt8, OptionalDouble.empty(), GeoKeys.EMPTY,
+                Collections.nCopies(65536, NO_BAND_METADATA));
+        assertThrows(IllegalArgumentException.class, () -> RasterWriter.write(path, tooManyBands,
+                RasterWriter.Options.DEFAULT, (x, y, w, h) -> null));
+        var unrepresentable = metadata(1, 1, SampleType.UInt8, OptionalDouble.of(300), GeoKeys.EMPTY,
+                List.of(NO_BAND_METADATA));
+        assertThrows(IOException.class, () -> RasterWriter.write(path, unrepresentable,
+                RasterWriter.Options.DEFAULT, (x, y, w, h) -> null));
+
+        var collision = metadata(17, 17, SampleType.UInt8, OptionalDouble.of(2), projected(),
+                List.of(NO_BAND_METADATA));
+        var average = options(true, RasterWriter.Overview.AVERAGE, false);
+        assertTrue(assertThrows(IOException.class, () -> RasterWriter.write(path, collision, average,
+                (x, y, w, h) -> {
+                    var samples = new RasterSamples(SampleType.UInt8, w * h);
+                    for (int i = 0; i < samples.size(); i++) samples.bytes()[i] = (byte) (i % 2 == 0 ? 1 : 3);
+                    return samples;
+                })).getMessage().contains("collides"));
+        try (var files = Files.list(dir)) {
+            assertEquals(List.of(), files.toList());
+        }
+    }
+
+    @Test
+    void averagesUnsignedValuesWithNearestEvenRoundingAndHandlesInvalidGroups() throws IOException {
+        var metadata = metadata(17, 17, SampleType.UInt32, OptionalDouble.of(42), projected(),
+                List.of(NO_BAND_METADATA));
+        var path = dir.resolve("unsigned-average.tif");
+        RasterWriter.write(path, metadata, options(true, RasterWriter.Overview.AVERAGE, false),
+                (x, y, w, h) -> {
+                    var samples = new RasterSamples(SampleType.UInt32, w * h);
+                    for (int row = 0; row < h; row++) {
+                        for (int col = 0; col < w; col++) {
+                            int gx = x + col, gy = y + row;
+                            samples.ints()[row * w + col] = gx < 2 && gy < 2 ? 42 : -2 + gx % 2;
+                        }
+                    }
+                    return samples;
+                });
+        try (var reader = RasterReader.open(path)) {
+            var lostAndTied = reader.readOverview(0, 0, 0, 2, 1);
+            assertEquals(42, lostAndTied.value(0));
+            assertEquals(4294967294d, lostAndTied.value(1));
+            assertEquals(4294967294d, reader.readOverview(0, 8, 8, 1, 1).value(0));
+        }
+    }
+
+    @Test
+    void resolvesTheTargetParentThroughSymlinksBeforePublishing() throws IOException {
+        Path physical = Files.createDirectory(dir.resolve("physical"));
+        Path child = Files.createDirectory(physical.resolve("child"));
+        Path link = Files.createSymbolicLink(dir.resolve("link"), child);
+        Path other = Files.writeString(dir.resolve("output.tif"), "untouched");
+        var metadata = metadata(1, 1, SampleType.UInt8, OptionalDouble.empty(), GeoKeys.EMPTY, List.of(NO_BAND_METADATA));
+        RasterWriter.write(link.resolve("../output.tif"), metadata, options(false, RasterWriter.Overview.NEAREST, true),
+                (x, y, w, h) -> {
+                    var samples = new RasterSamples(SampleType.UInt8, 1);
+                    samples.bytes()[0] = 37;
+                    return samples;
+                });
+        assertEquals("untouched", Files.readString(other));
+        try (var reader = RasterReader.open(physical.resolve("output.tif"))) {
+            assertEquals(37, reader.readBands(0, 0, 1, 1).value(0));
+        }
+    }
+
+    @Test
+    void writesZstdTilesLargerThanTheFrameWindowAndRejectsUnaddressableBuffers() throws IOException {
+        var metadata = metadata(1, 1, SampleType.Float32, OptionalDouble.empty(), GeoKeys.EMPTY,
+                List.of(NO_BAND_METADATA));
+        var path = dir.resolve("large-tile.tif");
+        var tooLarge = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD, 1,
+                65520, 8192, RasterWriter.Overview.NEAREST, false);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> RasterWriter.write(path, metadata, tooLarge,
+                (x, y, w, h) -> null)).getMessage().contains("Compressed TIFF tile"));
+        var large = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD, 1,
+                1536, 1536, RasterWriter.Overview.NEAREST, false);
+        RasterWriter.write(path, metadata, large, (x, y, w, h) -> {
+            var samples = new RasterSamples(SampleType.Float32, 1);
+            samples.floats()[0] = 7;
+            return samples;
+        });
+        try (var reader = RasterReader.open(path)) {
+            assertEquals(1536, reader.metadata().blockWidth());
+            assertEquals(7, reader.readFloat(0, 0, 1, 1)[0]);
+        }
+    }
+
+    @Test
+    void computesFloat64OverviewsAcrossCancellationAndOverflow() throws IOException {
+        var metadata = metadata(17, 17, SampleType.Float64, OptionalDouble.empty(), projected(),
+                List.of(NO_BAND_METADATA));
+        var path = dir.resolve("extreme-average.tif");
+        double max = Double.MAX_VALUE;
+        RasterWriter.write(path, metadata, options(true, RasterWriter.Overview.AVERAGE, false),
+                (x, y, w, h) -> {
+                    var samples = new RasterSamples(SampleType.Float64, w * h);
+                    if (x == 0 && y == 0) {
+                        System.arraycopy(new double[]{0x1p90, 1, max, max, max, 4 * Double.MIN_VALUE},
+                                0, samples.doubles(), 0, 6);
+                        System.arraycopy(new double[]{-0x1p90, 1, max, max, -max, 0},
+                                0, samples.doubles(), w, 6);
+                    }
+                    return samples;
+                });
+        try (var reader = RasterReader.open(path)) {
+            assertArrayEquals(new double[]{0.5, max, Double.MIN_VALUE},
+                    reader.readOverview(0, 0, 0, 3, 1).doubles());
+        }
+    }
+}

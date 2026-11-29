@@ -258,3 +258,670 @@ der Allokation und ersparen eine Blockliste im Speicher.
 
 R0 ist auf macOS ARM64 abgenommen. Die native Plattformfreigabe für
 Linux x86_64, Linux ARM64 und Windows x86_64 steht aus.
+
+## R1 – Numerischer TIFF- und BigTIFF-Reader (28.11.2026)
+
+`git fetch origin main` bestätigte den gemergten R0
+`3bd1a1d4c21d763aa8369a51942043c7ec49db9f`. Der Branch `codex/r1-r5`
+startete dort mit sauberem Index und Arbeitsbaum. R1 erweitert den vorhandenen
+Reader um BigTIFF, typisierte Band- und Multiband-Windows, LZW, ZSTD und
+Predictor 2/3.
+
+### Auswahl des ZSTD-Codecs und genehmigte Ausnahme
+
+- Ein separat gebauter ZSTD-Prototyp dekodierte einen gültigen Frame mit
+  Temurin 21.0.7+6 und als ARM64-Binary aus GraalVM CE 25.2.4+7.1 (JDK
+  25.0.4+7). `otool -L` zeigte nur macOS-Systembibliotheken.
+  `./gradlew dependencies --configuration runtimeClasspath` löste
+  Aircompressor 2.0.3 ohne transitive Runtime-Dependencies auf.
+  `jdeps --ignore-missing-deps --print-module-deps` meldete für das
+  Dependency-JAR `java.base,jdk.unsupported`.
+- `javap -c` zeigte bei 0.27 und 2.0 bis 2.0.3 Reflection in
+  `zstd.UnsafeUtil`. Ein Java-21-Lauf mit `-Xlog:class+init=info`
+  bestätigte die Initialisierung dieser Klasse beim ZSTD-Dekodieren.
+  In 2.0.3 erfolgen `getDeclaredField`, `setAccessible` und `Field.get`
+  beim Zugriff auf `sun.misc.Unsafe`. Das war unter der ursprünglichen
+  Fassung von AGENTS.md ein Pflichtblocker. Releases vor 0.27
+  enthalten laut Hersteller einen Fehler bei der Dekompression.
+  [Airlift-Quellcode 2.0.3](https://github.com/airlift/aircompressor/blob/2.0.3/src/main/java/io/airlift/compress/zstd/UnsafeUtil.java),
+  [Airlift-Hinweis zu älteren Releases](https://github.com/airlift/aircompressor/security/advisories/GHSA-973x-65j7-xcf4)
+- `javap -verbose` ergab für den Pure-Java-Decoder der veröffentlichten
+  Reihe `aircompressor-v3` Classfile-Version 66 für 3.0–3.5 und 69 für
+  3.6–3.16. Java 21 unterstützt maximal 65 und lehnte 3.0 und 3.16 beim
+  direkten Laden mit `UnsupportedClassVersionError` ab. Der Pure-Java-Fork
+  von Carrot Search, `aircompressor-v3-jdk25:3.8.4`, hat ebenfalls
+  Classfile-Version 69. `UnsafeUtil` des offiziellen Pure-Java-Decoders
+  verwendet in 3.0–3.16 weiterhin Reflection.
+  [Airlift-Releases](https://github.com/airlift/aircompressor/releases),
+  [Carrot-Search-Artefakt](https://central.sonatype.com/artifact/com.carrotsearch.thirdparty.airlift/aircompressor-v3-jdk25/3.8.4)
+
+Die ausdrückliche Freigabe erlaubt die interne Reflection beim Initialisieren
+des Pure-Java-ZSTD-Codecs aus `io.airlift:aircompressor:2.0.3`. Die Ausnahme
+steht in [AGENTS.md](../AGENTS.md#architektur) und ist auf diese Version und
+diesen Codec beschränkt. Raster Java bindet Aircompressor (Apache-2.0) als
+JAR ein und ruft den Codec direkt auf. Java 21 bleibt Mindestversion.
+Die Installation enthält Lizenz und Notices aus Aircompressor 2.0.3.
+[Lizenz](https://github.com/airlift/aircompressor/blob/2.0.3/license.txt),
+[Notices](https://github.com/airlift/aircompressor/blob/2.0.3/notice.md)
+
+### ZSTD-Streamende
+
+Der Zwischenlauf `./gradlew check installDist` und der anschliessende
+GDAL-3.13.3-Vergleich waren mit der installierten JVM-CLI und dem
+externen Java-21-Verbraucher erfolgreich. Geprüft wurden die drei
+R0-Referenzdateien, elf neue Varianten und ein sparse BigTIFF mit
+Strip-Offset 4 294 967 312. Mit den danach ergänzten Negativtests
+bestand `./gradlew clean check` 31 von 32 JVM-Tests. Der fehlgeschlagene
+ZSTD-Negativtest zeigte, dass der Stream-Decoder ein überschüssiges Byte
+hinter einem vollständigen Frame akzeptiert. Ein separater Java-21-Aufruf
+bestätigte dieses Verhalten. Die erste Korrektur nutzte die Array-API.
+Im Review zeigte sich, dass die Array-API eine zu kleine deklarierte
+Framegrösse akzeptiert und vor der Formatprüfung einen Puffer über den
+ganzen komprimierten Bereich anfordert. Die korrigierte Fassung liest
+einen ZSTD-Frame positionsbasiert mit der Stream-API und prüft dabei
+Header, Blockgrenzen, bekannte Framegrösse und das Ende des TIFF-Blocks.
+Die Dekodierung und die Ausgabegrenze bleiben bei Aircompressor bzw.
+beim Raster-Reader. Der Reader akzeptiert das vom Codec unterstützte
+ZSTD-Fenster bis 8 MiB. [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html),
+[libtiff-ZSTD-Implementierung](https://gitlab.com/libtiff/libtiff/-/blob/master/libtiff/tif_zstd.c)
+
+### Befunde der ersten Review-Runde
+
+Der unabhängige Review bestätigte die ZSTD-Framefehler, die fehlende
+Dokumentation des ZSTD-Fensterlimits und die Ablehnung von SHORT-TileOffsets.
+Er fand einen Float64-Summenüberlauf bei vorhandener negativer
+Unendlichkeit und eine fehlende Native-Prüfung für Multiband-Fenster.
+Ein weiterer Befund betraf die zeilengrosse Predictor-3-Allokation bei
+kleinen Windows. Der vollständige unabhängige Bericht folgte statisch
+in einem separaten Kontext, nachdem der automatische Filter den ersten
+Bericht unterbrochen hatte.
+
+Der anschliessende Vereinfachungsreview bestätigte den gemeinsamen
+Blocklauf. Er empfahl einen begrenzten Eingabepuffer, einen direkten
+Band-Stride beim Kopieren und das Entfernen der doppelten Float32-Prüfung
+im Referenzverbraucher. Die Empfehlung für eine einzige Statistikschleife
+haben wir isoliert gemessen. Zwei Native-Binaries mit identischem Reader
+und identischen Resultaten liefen elfmal in wechselnder Reihenfolge mit
+warmem Dateicache. Für das 2048×1536-Window brauchte die gemeinsame
+Schleife 82.96 ms [81.45–83.81], der direkte Float32-Pfad
+71.75 ms [70.66–72.80]. Wegen des gemessenen Unterschieds bleibt der
+Float32-Durchlauf erhalten. Beide Durchläufe formatieren ihre Ausgabe
+gemeinsam.
+
+Der korrigierte Reader prüft ZSTD-Framing mit kleinen Puffern und baut
+bei Predictor 3 die benötigten Samples direkt aus den Byte-Ebenen im
+Ergebnisarray zusammen. SHORT-TileOffsets nutzen denselben Pfad wie
+andere Blocktabellen. Der native JUnit-Test liest Multiband-Windows mit
+beiden Planar-Layouts. Die CLI wertet Unendlichkeiten vor dem Fallback
+für übergelaufene endliche Summen aus.
+
+### Produktprüfungen auf macOS ARM64
+
+- Apple M1, 16 GiB RAM, macOS 15.8.1 (24H32). Gradle 9.9.3, GraalVM CE
+  25.2.4+7.1 (Java 25.0.4+7) und Temurin 21.0.7+6 für den externen
+  Verbraucher. `./gradlew clean check`, `./gradlew installDist`,
+  `./gradlew nativeCompile` und `./gradlew nativeTest` waren erfolgreich.
+  JVM und Native Image bestanden jeweils 34 JUnit-Fälle. Darunter sind
+  abgeschnittene, überlange und defekte Codec-Blöcke sowie Float32-NaN-Bits
+  und signed zero nach Predictor 3. Unter Java 21 folgte auf 1024
+  ungültige Dateizugriffe mit `ulimit -n 64` ein erfolgreicher Read.
+- Der [Referenzlauf](../README.md#referenzabnahme) mit GDAL 3.13.3 lief
+  gegen das Java-21-JAR mit der installierten Dependency, die JVM-CLI und
+  das tatsächlich erzeugte Native-Binary. Alle drei R0-Fixtures blieben
+  erfolgreich. Elf neue GDAL-Fixtures prüfen alle acht Sample-Typen,
+  beide Byte-Reihenfolgen und Planar-Layouts, RGB sowie beide Alpha-Arten,
+  Predictor 2 und 3 und alle vier Codecs. Die Fenster waren bitgenau, auch
+  bei UInt32-Maximum und Float64. Beide CLIs wiesen einen Block mit defektem
+  ZSTD-Header zurück. Java 21 und beide CLIs lasen die sparse BigTIFF-Fixture
+  am Strip-Offset 4 294 967 312 und ein BigTIFF mit SHORT-TileOffset.
+  Ein zusätzlicher Lauf verglich zwei GDAL-erzeugte Strips zu 16 MiB
+  dekodierter Länge. Bei ZSTD-Level 9 lieferten die Java-21-CLI und das
+  Native-Binary unter `-Xmx32m` denselben Wert wie GDAL. Level 22 wurde mit
+  einer Meldung zum unterstützten 8-MiB-Fenster abgelehnt.
+- `./gradlew dependencies --configuration runtimeClasspath` ergab
+  ausschliesslich Aircompressor 2.0.3. `jdeps` mit dem installierten
+  Runtime-Classpath ergab `java.base,jdk.unsupported`. `file` bestätigte
+  arm64 Mach-O und `otool -L` zeigte macOS-Systembibliotheken.
+  Aircompressor löst unter JDK 25 und im Native-Binary die erwartete
+  JDK-Warnung zur künftigen Entfernung von Unsafe-Zugriffsmethoden aus.
+- Der lokale Linux-x86_64-Containerlauf wurde auf Anweisung beendet.
+  Der bestehende GitHub-Actions-Job erhält den echten Runtime-Classpath
+  für die Referenzprüfung und überprüft Module und Native-Linking.
+  Die Ausführung des Linux-Workflows steht für diesen Stand aus.
+
+### Performance
+
+Vergleich mit frisch aus `3bd1a1d` gebauten R0-Produkten auf demselben
+Apple M1. Die R0-Fixture enthält 3072×2048 Float32-Pixel in 256×256-Tiles
+mit DEFLATE und Predictor 1 (12 681 227 Bytes). Für LZW (16 379 188 Bytes)
+und ZSTD (11 855 501 Bytes) erzeugte das Referenzskript dieselben Werte und
+Tiles als BigTIFF mit `--performance-bigtiff --performance-codec`.
+Temurin 25.0.3+9 mit Standard-Heap und GraalVM CE 25.2.4 mit Serial GC.
+Je Befehl und Binary ein ungemessener Aufruf und sieben frische Prozesse
+mit warmem Dateicache. Reihenfolge im R0/R1-Vergleich abwechselnd vorwärts
+und rückwärts, ohne parallelen Build oder Test. Wandzeit mit
+`perf_counter_ns`, Peak RSS mit `/usr/bin/time -l`. Die Tabelle nennt die
+Median-Wandzeit mit Spannweite und den maximalen RSS.
+
+| Fixture und Befehl | JVM ms [min–max] | Native ms [min–max] | Peak RSS JVM / Native |
+|---|---:|---:|---:|
+| R0 `info` | 47.70 [44.56–71.02] | 7.05 [6.54–28.06] | 38.39 / 5.53 MiB |
+| R1 `info` | 50.63 [46.40–605.64] | 8.62 [6.87–9.48] | 38.45 / 6.19 MiB |
+| R0 `stats` 32×32 | 81.27 [62.79–95.66] | 13.01 [10.88–15.34] | 39.14 / 5.83 MiB |
+| R1 `stats` 32×32 | 71.38 [59.02–114.63] | 13.84 [10.85–33.47] | 39.53 / 6.56 MiB |
+| R0 `stats` 2048×1536 | 183.14 [154.42–264.57] | 91.72 [75.32–111.44] | 52.58 / 18.00 MiB |
+| R1 `stats` 2048×1536 | 172.74 [136.82–222.72] | 92.16 [80.96–105.67] | 54.81 / 19.12 MiB |
+| LZW BigTIFF `stats` 2048×1536 | 234.92 [207.20–313.64] | 189.85 [170.78–237.13] | 56.77 / 19.97 MiB |
+| ZSTD BigTIFF `stats` 2048×1536 | 276.98 [259.74–409.60] | 123.36 [101.35–178.74] | 127.28 / 68.86 MiB |
+
+Der Durchsatz für 12 MiB logische Nutzlast betrug unter JVM / Native
+65.52 / 130.83 MiB/s für R0 DEFLATE, 69.47 / 130.21 für R1 DEFLATE,
+51.08 / 63.21 für LZW und 43.32 / 97.27 für ZSTD. Der Reader verwendet
+Inflater und Eingabepuffer für DEFLATE pro Window wieder. Die grosse
+native DEFLATE-Abfrage erreicht mit dem direkten Float32-Statistikpfad
+im gepaarten Vergleich wieder R0-Niveau. Die Startzeiten schwankten,
+besonders bei `info` unter HotSpot. ZSTD benötigte mehr RSS. Der neue
+Stream prüft die Eingabe mit einem kleinen Headerpuffer. Aircompressor
+verwendet ein Dekompressionsfenster und verwaltet seine internen Puffer.
+
+### Abschluss
+
+Der unabhängige Nachreview und das anschliessende Vereinfachungsreview
+bestätigten denselben korrigierten Arbeitsstand ohne offene Pflichtbefunde.
+`git diff --check` und der YAML-Check der CI waren erfolgreich.
+Das Library-JAR ist 45 980 Bytes gross, das ARM64-Native-Binary
+11 410 040 Bytes und das Aircompressor-JAR 255 256 Bytes.
+
+R1 ist auf macOS ARM64 abgenommen. Eine enge Codec-Grenze ist auch ein
+explizites ZSTD-Dictionary-ID-Feld mit Wert 0, das Aircompressor 2.0.3
+ablehnt. Im TIFF-Pfad der geprüften libtiff-Version tritt dieses Feld
+regulär nicht auf. Die Linux-CI für diesen Stand steht aus.
+
+## R2 – GeoTIFF-Metadaten, Grid und CRS (28.11.2026)
+
+Ausgangscommit `698fd7b3b5f97e0e426e1a7410a9ea3ad844ea8d` auf
+`codex/r1-r5`, Index und Arbeitsbaum sauber. Die GeoKeys behalten
+Inline-SHORT, referenzierte SHORT- und DOUBLE-Parameter und ASCII-Werte
+einschliesslich unbekannter Keys. Rastertyp, Grid und rohe Datentypen
+bleiben unabhängig von der optionalen CRS-Auflösung. Interne TIFF-Masken
+und GDAL-Tupel-NoData werden erkannt und abgelehnt.
+
+Die Grid-Konvention verwendet die äusseren Pixelecken. PixelIsPoint
+verschiebt die bekannte Pixelmitte um einen halben Schritt, auch bei
+versetzten Tiepoints und north-up-Modellmatrizen. Das GDAL-NoData-Tag
+wird im gespeicherten Sample-Typ interpretiert. Die Bandmetadaten werden
+mit dem JDK-StAX-Parser aus dem TIFF-Bereich gelesen. Bandbeschreibungen
+berücksichtigen die doppelte XML-Escapierung der GDAL-GTiff-Ausgabe.
+[OGC GeoTIFF 1.1](https://docs.ogc.org/is/19-008r4/19-008r4.html),
+[GDAL GTiff](https://github.com/OSGeo/gdal/blob/v3.13.3/frmts/gtiff/gtiffdataset_read.cpp)
+
+Der UTF-8-Katalog enthält Daten aus dem EPSG Geodetic Parameter Dataset,
+Eigentümer IOGP, Version 12.029 vom 02.10.2025. Die Version stammt aus den
+Metadaten der PROJ-9.8.1-Referenzdatenbank von QGIS. Die WKT-Schreibweisen
+wurden mit GDAL 3.13.3 und für den zusätzlichen LV95-WKT1-Fall mit
+GeoTools 35.1 aus der vorhandenen `pointcloud-java`-Distribution erzeugt.
+`HagDem.java`, `GeoTiffOutput.java` und `HagDemTest.java` belegen den
+PDAL-WKT1-Fall und getrennte horizontale und vertikale Prüfungen, auch
+für LN02 und LHN95. Für die LV95-Projektionswinkel übernimmt das
+Vergleichsmodell die belegte Toleranz von acht ULP. Anwender können den
+Katalog per UTF-8-Datei ergänzen. [EPSG-Nutzungsbedingungen](https://epsg.org/terms-of-use.html)
+
+### Korrekturen nach der ersten Review-Runde
+
+Der unabhängige Review fand abweichende LV95-Winkelgrenzen, einen fehlenden
+belegten PDAL-Datumsshift, zu grosszügige CRS-Gleichheit bei widersprüchlichen
+GeoKeys, fehlende Standard-Key-Typprüfungen und Fehler beim Geltungsbereich
+von GDAL-Tupel-NoData und Bandrollen. Der Vereinfachungsreview bestätigte
+die Befunde und behielt die bestehenden Prüfpfade.
+
+Die LV95-Winkelprüfung verwendet jetzt eine kanonische Referenz für alle
+erkannten Schreibweisen. Der belegte WKT1-Datumsshift ist als Option
+zugelassen, seine Parameter bleiben geprüft. Der Vergleich berücksichtigt
+GeoKey-Slot, CRS-Typ, Basis-CRS und belegte redundante Einheiten bzw.
+Datumsshifts. Ungeprüfte Definitionsergänzungen ergeben `UNKNOWN`.
+Bekannte GeoKey-Typen und Counts werden beim Lesen geprüft. GDAL-Bandrollen
+gelten unabhängig von Gross-/Kleinschreibung. Nur das Dataset-Feld
+`NODATA_VALUES` der Standarddomäne wird als Tupelmaske gewertet.
+
+Die zweite Review-Runde deckte eine zu breite Einstufung von WKT2-
+Koordinatensystemen und einen fehlenden Negativtest der GDAL-Taglänge auf.
+WKT2 verlangt jetzt ein kartesisches 2D-System für projizierte CRS,
+ein ellipsoidisches 2D-System für geografische CRS und ein vertikales
+1D-System für Höhen-CRS. Der Referenzlauf weist einen falsch einsortierten
+EPSG:4978-Katalogeintrag ab. Zwei TIFF-Fixtures prüfen Count null und
+fehlende NUL-Terminierung von Tag 42112.
+[OGC WKT2](https://docs.ogc.org/is/18-010r7/18-010r7.html)
+
+### Produktprüfungen auf macOS ARM64
+
+- `./gradlew clean check`, `./gradlew installDist`, `./gradlew nativeCompile`
+  und `./gradlew nativeTest` bestanden mit GraalVM CE 25.2.4+7.1 auf
+  demselben Apple M1 wie R1. JVM und Native Image bestanden jeweils
+  39 JUnit-Fälle. Der Java-21-Verbraucher lief mit Temurin 21.0.7+6 gegen
+  das erzeugte JAR und den installierten Runtime-Classpath.
+- GDAL 3.13.3 bestätigte rohe Werte und Metadaten der bisherigen
+  Referenzdateien, PixelIsPoint und north-up-Matrix einschliesslich
+  Ecken, Zentren, Rastergrenzen und X-/Y-Schritten. Die rotierte Matrix
+  blieb ein Negativfall. Das zweibandige zusammengesetzte LV95/LN02-Raster
+  prüfte Bandnamen mit UTF-8 und XML-Escapes, beide Scale-/Offset-Paare,
+  den Float32-Sentinel für 0.1 sowie unveränderte Samples.
+- Der Java-21-Verbraucher und beide CLIs prüften GDAL-WKT1 und -WKT2,
+  ein abweichendes Höhen-CRS, falschen Easting-Offset und falsche
+  Einheiten bei gleichbleibender EPSG-ID. Die CLIs lösten LV95 aus
+  dem eingebetteten Katalog und EPSG:32632 aus einer expliziten Datei
+  auf. Beide CLIs wiesen die GDAL-erzeugte interne Maske ab.
+- `jdeps` ergab `java.base,java.xml,jdk.unsupported`, `otool -L` die
+  Systembibliotheken von macOS. Aircompressor 2.0.3 blieb die einzige
+  externe Runtime-Dependency. Der Katalog war im tatsächlichen ARM64-Binary
+  verfügbar. Die Ausführung des Linux-Workflows steht aus.
+
+### Performance
+
+Wie bei R1 sieben frische Prozesse je Befehl und Variante mit warmem
+Dateicache und wechselnder Reihenfolge nach je einem ungemessenen Lauf.
+Temurin 25.0.3+9 bzw. GraalVM CE 25.2.4, gleicher M1 und Standard-Heap.
+Die DEFLATE-R0-Fixture und die drei Aufrufe sind identisch zu R1.
+Die neue GDAL-Fixture für `info` enthält 16×16 Pixel, zwei Float32-Bänder
+und 2854 Bytes mit zusammengesetztem CRS und GDAL-XML. Die Laufzeiten
+sind Median [min–max], RSS ist das Maximum in MiB.
+
+| Aufruf | JVM ms [min–max] | Native ms [min–max] | Peak RSS JVM / Native |
+|---|---:|---:|---:|
+| R0 DEFLATE `info` | 43.02 [42.50–43.76] | 6.66 [6.41–6.88] | 38.08 / 5.42 |
+| R2 DEFLATE `info` | 47.36 [46.54–48.15] | 6.85 [6.45–7.17] | 38.77 / 6.39 |
+| R0 DEFLATE `stats` 32×32 | 50.47 [50.02–51.23] | 10.33 [10.23–10.83] | 38.83 / 5.78 |
+| R2 DEFLATE `stats` 32×32 | 54.49 [53.88–54.95] | 10.62 [10.36–10.80] | 39.73 / 6.64 |
+| R0 DEFLATE `stats` 2048×1536 | 123.81 [121.74–127.08] | 71.89 [71.77–73.41] | 52.28 / 17.89 |
+| R2 DEFLATE `stats` 2048×1536 | 127.67 [126.54–130.34] | 72.44 [72.23–77.22] | 54.84 / 19.36 |
+| R1 `info` LV95/LN02 | 47.67 [45.11–50.47] | 7.03 [6.98–7.52] | 38.70 / 6.39 |
+| R2 `info` LV95/LN02 | 62.62 [60.81–64.16] | 7.40 [6.72–7.65] | 43.09 / 7.98 |
+| R2 `crs 2056` | 62.04 [61.08–64.89] | 7.01 [6.35–7.34] | 45.67 / 6.73 |
+
+Für das grosse DEFLATE-Window (12 MiB) ergaben sich 96.92 / 166.93
+MiB/s für R0 und 94.00 / 165.67 MiB/s für R2 unter JVM / Native. Das
+neue Metadaten-`info` erreichte 15.97 / 135.14 Aufrufe pro Sekunde. Es
+verarbeitet in R2 zusätzlich GDAL-XML, GeoKey-Werte und Pixelzentren.
+Dateien ohne GDAL-XML öffnen keinen XML-Parser. `crs 2056` mit eigener
+Katalogauflösung erreichte 16.12 / 142.65 Aufrufe pro Sekunde.
+
+### Abschluss
+
+Der abschliessende unabhängige Review und das anschliessende
+Vereinfachungsreview ergaben am selben Stand keine offenen relevanten
+Befunde. `git diff --check` war erfolgreich. Das Library-JAR ist
+85 558 Bytes gross, das ARM64-Native-Binary 15 906 392 Bytes. R2 ist
+auf macOS ARM64 abgenommen. Unbekannte CRS und ausserhalb der Katalogformen
+liegende WKT bleiben als Eingabe erhalten und ergeben `UNKNOWN`.
+
+## R3 – Remote-COG, Overviews und parallele Reads (28.11.2026)
+
+Ausgangscommit `2b5c049` auf `codex/r1-r5` mit sauberem Index und
+Arbeitsbaum. FileChannel und JDK-HttpClient speisen dieselbe TIFF-Engine.
+Ein Reader erlaubt parallele Fensterzugriffe mit aufrufereigenen Workern.
+Direkte Reads verwenden das Hauptbild. Interne kompatible Overviews aus
+Next-IFDs und SubIFDs sind explizit auswählbar. Die vererbten Grids erhalten
+die äusseren Grenzen und die Pixelkonvention des Hauptbilds.
+
+Primäre Vorlage für Status-, Range- und Validatorprüfung war
+[StrictHttpRangeReader](https://github.com/edigonzales/hop-raster-type-plugin/blob/da8221632e41ed33881f8e35e3b87e5a7783379e/hop-raster-geotools/src/main/java/ch/so/agi/hop/raster/geotools/StrictHttpRangeReader.java)
+aus Hop Raster. Quelle und dieses Repository stehen unter MIT mit derselben
+Copyright-Angabe (2026 Stefan Ziegler). Die Implementierung verwendet direkt
+JDK-HTTP-APIs. Range-Antworten sind auf 64 KiB begrenzt und pro Reader
+werden höchstens 512 KiB Seiten gespeichert. Starke ETags gehen in
+`If-Range` ein. Last-Modified und schwache ETags können Änderungen nur
+eingeschränkt erkennen. Die Host-Auswahl bleibt Teil der Vertrauensgrenze
+einer Serveranwendung. [HTTP-Semantik, RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5)
+
+### Abnahme
+
+- Auf macOS 15.8.1 ARM64, Apple M1 mit 16 GiB RAM und GraalVM CE 25.2.4
+  (JDK 25.0.4+7), liefen `./gradlew clean check`, `./gradlew installDist`,
+  `./gradlew nativeCompile` und `./gradlew nativeTest` erfolgreich. Je 61
+  JVM- und Native-Tests. Die Loopback-Tests prüfen Range-Antworten, Quellenwechsel,
+  Retry, Timeout, Abbruch, Schliessen, Cache-Eviction und parallele Fenster
+  mit bekannten Werten. TIFF-Tests decken SubIFDs, Zyklen und Grid-Grenzen ab.
+- `src/test/reference/verify.py` mit dem gebauten JAR unter Temurin
+  21.0.7+6, der installierten JVM-CLI und dem ARM64-Binary bestand gegen
+  GDAL 3.13.3. Classic TIFF (Little Endian, LZW, Area) und BigTIFF (Big
+  Endian, ZSTD, Point) mit 257×199 Pixeln stimmen lokal und über HTTP
+  für Hauptbild und die beiden Overviews mit GDAL überein. Der lokale
+  HTTPS-Lauf mit OpenSSL und einem temporären JDK-Truststore prüfte
+  Rasterdaten, Hostnamen und die Ablehnung einer unbekannten Zertifikatskette.
+- Der separate `verify.py --public-cog`-Lauf verglich im öffentlichen
+  Solothurner swissALTI3D 2025 (BigTIFF, Float32, DEFLATE/Predictor 3,
+  106 000×98 000, acht Overviews, 9 822 557 278 Bytes) ein LV95-Fenster
+  von 200×200 Pixeln. JAR und GDAL stimmten für alle 40 000 Werte bitgenau
+  überein. JVM- und Native-CLI lieferten dieselben Metadaten und Statistiken
+  mit Mittelwert 430.19885746917726. Die Quelle stammt aus
+  [RemoteCogTest](https://github.com/edigonzales/hop-raster-type-plugin/blob/da8221632e41ed33881f8e35e3b87e5a7783379e/hop-raster-geotools/src/test/java/ch/so/agi/hop/raster/geotools/RemoteCogTest.java).
+- `./gradlew dependencies --configuration runtimeClasspath`, `jdeps`,
+  `file`, `otool -L` und Vergleich der mitgelieferten Lizenzdateien liefen
+  erfolgreich. Aircompressor 2.0.3 ist die einzige externe Runtime-Dependency.
+  JDK-Module sind `java.base,java.net.http,java.xml,jdk.unsupported`.
+  Das Native-Binary bindet macOS-Systembibliotheken. Die Linux-x86_64-CI
+  enthält die kontrollierte HTTP(S)-Abnahme. Ein Linux-CI-Lauf steht aus.
+
+### Performance
+
+Dieselben R0-Arbeitslasten und dieselbe DEFLATE-Fixture wie in R2. Sieben frische
+Prozesse pro Variante nach einem ungemessenen Lauf, warmer Dateicache,
+Temurin 25.0.3+9 bzw. GraalVM CE 25.2.4, Standard-Heap. Wandzeiten als
+Median [min–max] in ms und maximaler RSS in MiB.
+
+| Lokal | JVM ms [min–max] | Native ms [min–max] | Peak RSS JVM / Native |
+|---|---:|---:|---:|
+| R0 `info` | 42.82 [41.93–43.39] | 6.49 [6.43–6.90] | 38.11 / 5.36 |
+| R3 `info` | 48.83 [48.28–54.78] | 7.08 [6.56–8.16] | 39.08 / 7.34 |
+| R0 32×32 | 49.71 [49.23–51.75] | 10.24 [10.20–10.38] | 38.84 / 5.70 |
+| R3 32×32 | 54.02 [53.81–54.48] | 10.85 [10.32–11.09] | 39.75 / 7.20 |
+| R0 2048×1536 | 120.73 [119.72–121.19] | 71.35 [71.13–74.24] | 52.14 / 17.81 |
+| R3 2048×1536 | 126.36 [125.54–151.19] | 72.70 [72.34–75.12] | 54.69 / 19.92 |
+
+Das grosse lokale Fenster (12 MiB) erreichte unter JVM / Native 99.40 /
+168.19 MiB/s in R0 und 94.97 / 165.06 MiB/s in R3. Die Mediane von R3
+liegen für die lokalen Windows nahe an R2. Das lokale `info` listet
+zusätzlich Overviews.
+
+Der Loopback-Lauf verwendete einen GDAL-COG mit 3072×2048 Float32-Pixeln,
+128er Tiles, DEFLATE/Predictor 1, zwei Overviews und 17 092 212 Bytes.
+Der Server-Dateicache war warm, der HTTP-Cache je CLI-Prozess leer.
+Es liefen dieselben drei Kommandos wie lokal mit sieben Wiederholungen.
+Für den Java-21-Library-Lauf wärmte ein 32×32-Read bei (250,250) den
+Reader-Cache. Gemessen wurden danach abwechselnd 40 identische und 40
+um einen Pixel diagonal verschobene Windows oder 16 verstreute
+64×64-Windows mit vier Workern. RSS enthält den vollständigen Prozess,
+Wandzeit und HTTP-Zähler der Library-Zeilen erfassen den Warmbetrieb.
+
+| HTTP | Median ms [min–max] | Peak RSS MiB | Requests und Antwortbytes |
+|---|---:|---:|---:|
+| JVM `info` | 191.91 [190.39–193.43] | 78.50 | 1 / 4 096 |
+| Native `info` | 9.34 [9.13–9.63] | 13.16 | 1 / 4 096 |
+| JVM 32×32 | 201.20 [200.19–206.56] | 79.45 | 5 / 147 456 |
+| Native 32×32 | 11.76 [11.62–11.93] | 13.78 | 5 / 147 456 |
+| JVM 2048×1536 | 393.09 [389.24–396.18] | 120.31 | 193 / 6 598 656 |
+| Native 2048×1536 | 108.65 [105.26–109.43] | 50.52 | 193 / 6 598 656 |
+| Java 21 Wiederholungen/Nachbarn | 81.80 [81.60–82.12] | 82.64 | 0 / 0 |
+| Java 21 parallel | 22.10 [21.09–22.63] | 83.22 | 30 / 1 077 248–1 081 344 |
+
+Die grossen HTTP-Windows erreichten 30.53 / 110.45 MiB/s (JVM / Native).
+Bei warmem Reader erreichten wiederholte Zugriffe 3.82 MiB/s und vier
+parallele Worker 11.31 MiB/s. Das kleine Fenster bezog 36 Cache-Seiten in
+fünf Anfragen, insgesamt 0.86 % der Datei. Derselbe Reader konnte alle
+nachfolgenden benachbarten Fenster aus seinem begrenzten Cache bedienen.
+
+### Abschluss
+
+Der erste unabhängige Review fand HTTP 416 mit geänderter Länge,
+Gross-/Kleinschreibung der Range-Einheit, Multipart-Antworten, SubIFD-Vererbung
+über inkompatible Eltern und nicht endliche abgeleitete Schritte. Der
+Vereinfachungsreview fand doppelte IFD-Lesezugriffe und den duplizierten
+Timeout-Default im Referenzverbraucher. Nach den Korrekturen liefen die
+Pflichtprüfungen und Messungen erneut. Unabhängiger Nachreview und
+anschliessendes Vereinfachungsreview bestanden am selben Arbeitsstand.
+`git diff --check HEAD` war erfolgreich. Das Library-JAR ist 106 286 Bytes
+gross, das ARM64-Native-Binary 30 561 448 Bytes. Der grössere Native-Umfang
+enthält die JDK-HTTP/TLS-Implementierung.
+
+## R4 – TIFF-, BigTIFF- und COG-Writer (28.11.2026)
+
+Ausgangscommit `afaa936` auf `codex/r1-r5` mit sauberem Index und
+Arbeitsbaum. `RasterWriter` nimmt ein vorhandenes Raster oder eine
+berechnende Tile-Quelle entgegen. Er schreibt pixel-interleaved in Little
+Endian. Gemeinsame Sample-, Kompressions- und Tagdefinitionen bedienen
+Reader und Writer. Die TIFF-Tile-Tabellen bleiben in der Datei und
+werden positionsbasiert geschrieben. Die automatische Containerwahl
+verwendet die berechnete obere Schranke pro komprimiertem Tile und die
+IFD-Grössen. Explizites Classic TIFF prüft den adressierbaren Bereich
+auch beim Anfügen der Daten.
+
+Das Layout und der Overview-Durchlauf greifen auf `CogTiff`,
+`CogOutput`, `CogBlockStore` und `OverviewPyramid` zurück. `CogSamples`,
+`CogTileCodec`, `CogTileBuffer` und `CogWriteTest` dienten zur Prüfung
+der benötigten Grenzen, Codec-Aufrufe und Layouttests. Die Referenz steht
+unter MIT mit derselben Copyright-Angabe (2026 Stefan Ziegler). Die
+Adaption verwendet komprimierte TIFF-Dateien für temporäre Overview-Stufen
+und dieselben Codec-Pfade für alle Produkte. GDAL-Ghost-Area sowie Block
+Leaders und Trailers sind optionale Layout-Erweiterungen. Dieses Layout
+schreibt IFDs und externe Tag-Werte vor die Daten, dann das kleinste bis
+grösste Overview und zuletzt das Hauptbild.
+[Hop-Raster-Quelle](https://github.com/edigonzales/hop-raster-type-plugin/tree/da8221632e41ed33881f8e35e3b87e5a7783379e/hop-raster-geotools)
+[OGC-COG-Spezifikation](https://docs.ogc.org/is/21-026/21-026.html)
+[GDAL-COG-Dokumentation](https://gdal.org/en/stable/drivers/raster/cog.html)
+
+Die Publikation verwendet die physische Ziel-Elternmappe und erst nach
+erfolgreichem Schliessen einen Hardlink oder bei ausdrücklichem Ersatz
+einen atomaren Move. `translate` prüft die Identität einer lokalen Quelle
+mit dem Ziel einschliesslich direkter Pfade, Hardlinks und Symlinks.
+
+### Abnahme
+
+- Auf macOS 15.8.1 ARM64, Apple M1 mit 16 GiB RAM und GraalVM CE 25.2.4
+  (JDK 25.0.4+7) bestanden `./gradlew clean check`, `./gradlew installDist`,
+  `./gradlew nativeCompile` und `./gradlew nativeTest` mit je 69 Tests.
+  Die gezielten Tests decken auch Lieferfehler, fehlende Tiles, Abbruch,
+  Ressourcenfreigabe, bestehende Ziele, Aliasprüfung und inkompatible
+  Ausgabemetadaten ab.
+- `src/test/reference/verify.py` verwendete das gebaute JAR unter Temurin
+  21.0.7+6, die installierte JVM-CLI und das gebaute ARM64-Binary. GDAL
+  3.13.3 dekodierte sämtliche Pixel und Bänder der erzeugten TIFFs.
+  Alle acht Sample-Typen, alle vier Codecs und Predictor 1/2/3 sind
+  vertreten. Verglichen wurden Rasterwerte, Bandreihenfolge, Alpha,
+  NoData, Bandtexte, Scale/Offset, horizontales und vertikales CRS,
+  PixelIsArea/Point und Ausdehnung. Die Z-Affinen und die sortierten
+  GeoKeys wurden zusätzlich direkt in den Ausgaben geprüft.
+- Der unabhängige GDAL-COG-Validator mit `full_check=True` und
+  Tests für IFD-/Blockreihenfolge, Vergleich aller Overview-Werte
+  einschliesslich ungerader Kanten, NoData und RGBA sowie Auslesen
+  der erzeugten COGs über HTTP waren erfolgreich. Die Strukturprüfung
+  orientiert sich an den Prüfungen des Hop-Vector-Raster-Plugins.
+  [Vorlage zur COG-Validierung](https://github.com/edigonzales/hop-vector-raster-plugin/blob/57833dc15a47e03b39c0dda007199cc0033668bc/scripts/check-cog-output.py)
+- Der Java-21-Konsument schrieb ein berechnetes Raster mit 65 536×65 537
+  UInt8-Pixeln, 1024er Tiles und NONE. AUTO erzeugte 4 362 142 992 Bytes
+  als BigTIFF. Das letzte Tile begann bei Offset 4 361 094 416. GDAL
+  und beide CLIs lasen daraus 231. Classic wurde vor Publikation
+  abgelehnt. Der separate öffentliche R3-HTTPS-Vergleich bestand erneut.
+- Abhängigkeiten, installierte Lizenztexte, `jdeps`, Dateityp und
+  `otool -L` wurden erneut geprüft. Aircompressor 2.0.3 ist die einzige
+  externe Runtime-Dependency. JDK-Module sind
+  `java.base,java.net.http,java.xml,jdk.unsupported`. Das Binary bindet
+  macOS-Systembibliotheken. Die Linux-x86_64-CI kann denselben
+  Validator aus dem installierten GDAL-Paket verwenden. Ein Linux-Lauf
+  für diesen Stand steht aus.
+  [Ubuntu-Paketinhalt](https://packages.ubuntu.com/noble/amd64/python3-gdal/filelist)
+
+### Performance
+
+Lokaler R0-Vergleich mit derselben Fixture, sieben frischen Prozessen
+und warmem Dateicache wie in R3. Gemessen mit Temurin 25.0.3+9 und
+GraalVM CE 25.2.4. Wandzeit in ms mit Median [min–max], maximaler RSS
+in MiB.
+
+| Lokal | JVM ms [min–max] | Native ms [min–max] | Peak RSS JVM / Native |
+|---|---:|---:|---:|
+| R0 `info` | 42.63 [42.01–43.21] | 6.49 [6.37–6.77] | 38.12 / 5.36 |
+| R4 `info` | 49.61 [48.90–49.94] | 7.39 [6.83–7.74] | 39.45 / 7.39 |
+| R0 32×32 | 49.41 [49.25–52.64] | 10.36 [10.19–10.97] | 38.86 / 5.70 |
+| R4 32×32 | 55.08 [54.72–55.36] | 11.13 [10.65–11.36] | 39.84 / 7.28 |
+| R0 2048×1536 | 120.21 [119.41–140.14] | 71.48 [71.21–76.58] | 52.36 / 17.88 |
+| R4 2048×1536 | 127.22 [126.25–137.32] | 72.61 [72.30–74.07] | 54.61 / 20.03 |
+
+Das grosse lokale Window (12 MiB) erreichte 99.83 / 167.87 MiB/s
+in R0 und 94.33 / 165.26 MiB/s in R4 (JVM / Native). Die Mediane
+der lokalen Windows liegen nahe an R3.
+
+Der separate Writer-Lauf übersetzte ein von GDAL erzeugtes
+8193×4097-Float32-Raster (134 266 884 Rohbytes, 91 572 613 Bytes als
+DEFLATE-COG) via `translate --cog --compression deflate --predictor 3
+--tile 256,256 --overview average`. Das Ausgabe-COG mit sechs Overviews
+hatte 73 302 069 Bytes. GDAL prüfte die Struktur und mehrere
+Originalauflösungsfenster. Mit `-Xmx64m` folgten drei frische,
+gemessene Prozesse je Variante nach einem ungemessenen Lauf. Der
+Datenträgercache war warm. Für temporäre Dateien wurde der tatsächlich
+allozierte Platz alle 10 ms gemessen.
+
+| Writer | Median ms [min–max] | Durchsatz MiB/s | Peak RSS MiB | Temporäre Bytes gesamt | Davon maximal in Overview-Stores |
+|---|---:|---:|---:|---:|---:|
+| JVM | 8541.32 [8530.45–8553.75] | 14.99 | 108.14 | 84 287 488 | 22 925 312 |
+| Native | 9538.32 [9508.63–9581.06] | 13.42 | 25.44 | 84 287 488 | 23 220 224 |
+
+### Abschluss
+
+Der erste unabhängige Review fand einen falsch aufgelösten Zielpfad
+hinter einem Verzeichnis-Symlink, den Verlust von Z-Scale/Z-Offset,
+Auslöschung beim Float64-Mittel, eine zu enge ZSTD-Rohgrössenprüfung
+und unsortierte GeoKeys. Der Vereinfachungsreview bestätigte die
+direkten Korrekturen und schlug einen gemeinsam verwendeten Codec-Bound
+und eine Nearest-Kopie pro Pixel vor. Nach der Umsetzung liefen
+sämtliche Pflichtprüfungen und Messungen erneut. Unabhängiger Nachreview
+und anschliessendes Vereinfachungsreview bestanden am selben Stand.
+`git diff --check HEAD` war erfolgreich. Das Library-JAR umfasst
+147 666 Bytes, das ARM64-Native-Binary 30 926 888 Bytes. Wörtliche
+XML-Zeilenenden in externen GDAL-Bandbeschreibungen unterliegen der
+Standardnormalisierung von XML 1.0.
+
+## R5 – Sampling, Clip und Grid-Alignment (29.11.2026)
+
+Ausgangscommit `f5ac053` auf `codex/r1-r5` mit sauberem Index und
+Arbeitsbaum. `RasterGrid` verwendet die äusseren Kanten aus dem
+GeoTIFF-Modell. `sample-world`, `clip` und `align` verwenden dieselben
+öffentlichen Operationen wie der Java-21-Verbraucher. Der Clip übersetzt
+Ausgabefenster in Quellfenster. Für das Resampling liest die Bibliothek
+pro Teilfenster bis zu 256×256 Quellpixel, bei grosser Bandzahl gelten
+zusätzlich die Java-Arraygrenzen. Resultate können direkt an den
+TIFF-/COG-Writer übergeben werden. Der Aufrufer behält den Reader und
+kann unabhängige Fenster parallel lesen.
+
+`HagDem`, `GeoTiffOutput`, `GroundGridTest` und die PDAL-/GDAL-Prüfungen
+in pointcloud-java lieferten die halb-offenen Rastergrenzen, die
+Rohwertpräzision und den Umgang mit unbekanntem vertikalem CRS.
+[pointcloud-java@a257d86](https://github.com/edigonzales/pointcloud-java/tree/a257d86c4a4ef3a8a02f44a04574a67a5598bab8)
+
+In terrainvis waren `RasterMetadata`, `GridAlignment`, `RenderGridAligner`,
+`RenderPipeline`, `GeoToolsCogRasterSource` und `TilePlanner` samt
+Integrationstests die Referenz für BBOX-Snapping, ausgerichtete
+Auflösungen, verschobene Ausschnitte und Fensterzugriff. Max verarbeitet
+auch teilweise belegte Randzellen und gibt für vollständig unbelegte
+Zellen NoData aus. Die Hop-Semantiktests dienten zur Prüfung einer
+eindeutigen Sentinel-Behandlung und der CRS-Grenze.
+[terrainvis@1869a98](https://github.com/edigonzales/terrainvis/tree/1869a9892fa5512038cd0e3e4a2706c2f4a09359)
+[Hop RasterSemanticsTest](https://github.com/edigonzales/hop-raster-type-plugin/blob/da8221632e41ed33881f8e35e3b87e5a7783379e/hop-raster-geotools/src/test/java/ch/so/agi/hop/raster/geotools/RasterSemanticsTest.java)
+
+### Abnahme
+
+- Auf macOS 15.8.1 ARM64, Apple M1 mit 16 GiB RAM und GraalVM CE 25.2.4
+  (JDK 25.0.4+7), bestanden `./gradlew clean check`,
+  `./gradlew installDist`, `./gradlew nativeCompile` und
+  `./gradlew nativeTest`. Je 78 erfolgreiche JVM- und Native-Tests
+  einschliesslich der bisherigen Lese- und Writer-Verträge.
+- `src/test/reference/verify.py` bestand mit dem gebauten JAR unter
+  Temurin 21.0.7+6, der installierten JVM-CLI und dem tatsächlichen
+  ARM64-Native-Binary gegen GDAL 3.13.3. Alle drei Produkte prüften
+  HAG-artiges Sampling mit WKT, Randwerte und ungültige Punkte und
+  schrieben je acht Resultate aus HTTP-Quellen als validierte COGs.
+  Die Resultate deckten Pixel- und BBOX-Clip, Float64-Bilinear,
+  NoData-Renormalisierung, UInt32-Nearest, Max mit Teilüberlappung
+  sowie RGBA-Clip und -Nearest ab. Verglichen wurden Werte, Datentyp,
+  Grid, CRS, PixelIsPoint, Alpha und Bandmetadaten.
+- Die GDAL-Warp-Referenz für Max deckte übereinstimmende überlappende
+  Zellen ab. Im Referenzfall setzt GDAL am äusseren Rand teilweise
+  benachbarte Werte fort. Raster Java aggregiert ausschliesslich
+  Feinpixel innerhalb der Zielzelle und verwendet ausserhalb NoData.
+  Diese Zellen und Bilinear mit ausgeschlossenen Nachbarn wurden gegen
+  analytische Werte geprüft. Pixel-Clips mit sehr grossem Ursprung
+  wurden zusätzlich mit GDAL geöffnet. Nicht exakt darstellbare
+  PixelIsPoint-Ursprünge und inkompatible CRS lieferten klare Fehler.
+- Die R4-Grenzprüfung schrieb erneut ein BigTIFF über 4 GiB.
+  Der separate öffentliche Solothurner HTTPS-COG-Vergleich bestand.
+  `./gradlew dependencies --configuration runtimeClasspath`, `jdeps`,
+  `file`, `otool -L` und die Lizenzvergleiche liefen erfolgreich.
+  Aircompressor 2.0.3 bleibt die einzige externe Runtime-Dependency.
+  Die Module sind `java.base,java.net.http,java.xml,jdk.unsupported`.
+  Das Binary bindet macOS-Systembibliotheken.
+
+### Performance
+
+Der lokale Vergleich verwendet dieselben warmen R0-Arbeitslasten,
+Temurin 25.0.3+9, GraalVM CE 25.2.4 und dieselbe M1-Hardware.
+Sieben frische Prozesse pro Variante nach einem ungemessenen Lauf.
+Wandzeit in ms als Median [min–max], maximaler RSS in MiB.
+
+| Lokal | JVM ms [min–max] | Native ms [min–max] | Peak RSS JVM / Native |
+|---|---:|---:|---:|
+| R0 `info` | 42.28 [41.44–52.39] | 6.55 [6.37–7.52] | 38.38 / 5.42 |
+| R5 `info` | 48.92 [48.59–55.25] | 7.26 [6.84–8.03] | 39.47 / 7.31 |
+| R0 32×32 | 49.02 [48.77–52.00] | 10.18 [10.09–10.23] | 38.81 / 5.78 |
+| R5 32×32 | 54.60 [54.09–61.07] | 10.94 [10.37–11.07] | 40.34 / 7.28 |
+| R0 2048×1536 | 120.03 [118.43–120.97] | 70.14 [69.92–75.77] | 52.16 / 17.88 |
+| R5 2048×1536 | 127.95 [125.05–161.09] | 73.59 [71.54–80.71] | 55.22 / 20.02 |
+
+Das grosse Lesefenster erreichte 99.98 / 171.08 MiB/s in R0 und
+93.78 / 163.06 MiB/s in R5 (JVM / Native). Die Mediane liegen nahe an
+R4. `info` verarbeitet seit R0 zusätzliche GeoTIFF-Metadaten und
+interne Overviews.
+
+Die grosse R5-Arbeitslast aggregierte das 8193×4097-Float32-Raster
+aus R4 (134 266 884 Rohbytes) mit ganzzahligen 2×2-Faktoren auf
+4097×2049 Pixel. Gemessen wurde die vollständige Verarbeitung mit
+`align input.tif target.tif aligned.tif max --compression deflate
+--predictor 3` und `-Xmx64m`. GDAL bestätigte Zielgrid, NoData und
+mehrere Maxima aus Rohpixeln der Quelle einschliesslich der
+letzten Teilzelle. Die Ausgaben umfassten je 13 985 807 Bytes.
+Drei frische, gemessene Prozesse nach einem ungemessenen Lauf
+pro Variante mit warmem Dateicache.
+
+| Max und Ausgabe | Median ms [min–max] | Durchsatz MiB/s | Peak RSS MiB |
+|---|---:|---:|---:|
+| JVM | 2668.11 [2660.85–2672.00] | 47.99 | 94.08 |
+| Native | 2934.11 [2929.48–3020.45] | 43.64 | 24.97 |
+
+### Abschluss
+
+Der erste unabhängige Review fand Rundungsfehler bei kleinen
+Bilinear-Gewichten, kompensierten Float64-Produkten, der Max-Ausrichtung
+nahe null und der Publikation sehr grosser PixelIsPoint-Koordinaten.
+Er fand ausserdem eine unnötige Zentrenprüfung im Pixel-Clip. Die
+Korrekturen wurden durch den Vereinfachungsreview bestätigt.
+Eine weitere Review-Schleife prüfte unterlaufende positive
+Bilinear-Gewichte. Die Operation verwendet pro Achse direkte
+Abstände, lässt die Faktoren getrennt und akkumuliert seltene
+Unter- und Überläufe mit Dezimalarithmetik. Der schnelle Pfad
+kompensiert die gewichteten Produkte und Summen. Die erneute
+Pflichtabnahme und Messung bestanden. Der abschliessende
+unabhängige Review und das anschliessende Vereinfachungsreview
+bestanden am selben Stand.
+
+Der kumulative Diff ab dem gemergten R0 `3bd1a1d` wurde geprüft.
+Das Library-JAR umfasst 173 386 Bytes, das macOS-ARM64-Binary
+30 993 112 Bytes. Die Java-Mindestversion bleibt 21.
+
+### Linux x86_64 in GitHub Actions
+
+Im [ersten PR-Lauf](https://github.com/edigonzales/raster-java/actions/runs/46226573411)
+bestanden Gradle-Build, JVM- und Native-Tests sowie die Link-Prüfung.
+Im GDAL-Referenztest lieferten zwei Float64-Maximalwerte der Big-Endian-Fixture
+mit Predictor 3 NaN. [GDAL 3.8.4](https://github.com/OSGeo/gdal/blob/v3.8.4/autotest/gcore/tiff_write.py)
+verwendet für seinen Predictor-3-Schreibtest ebenfalls die native Byte-Reihenfolge.
+Die DEFLATE-Fixture wird jetzt als Little-Endian erzeugt. Der bitgenaue
+Wertevergleich, beide Statistikprüfungen und der unabhängige JVM- und
+Native-Test für Big-Endian mit Predictor 3 bleiben erhalten.
+
+Im [zweiten PR-Lauf](https://github.com/edigonzales/raster-java/actions/runs/46227234628)
+bestanden beide Float64-Fixtures. Der nachfolgende CRS-Vergleich lieferte
+mit PROJ 9.4 `UNKNOWN` für EPSG:2056 in WKT2. Die ältere PROJ-Ausgabe
+verwendet andere Namen für dieselben EPSG-Parameter 8813 und 8815.
+`Wkt` gleicht diese beiden Namen nur bei passender Parameter-ID ab und
+prüft weiterhin Projektionswerte, Einheiten und Struktur.
+Der neue Regressionstest deckt die ältere Ausgabe und falsche Parameter
+ab. Auf macOS ARM64 bestanden `./gradlew clean check`, `./gradlew
+installDist`, `./gradlew nativeCompile` und `./gradlew nativeTest`
+mit je 79 JVM- und Native-Tests. Der vollständige `verify.py`-Lauf mit
+GDAL 3.8.5 / PROJ 9.4.1 und mit GDAL 3.13.3 bestand für den
+Java-21-Verbraucher und beide CLIs. Unabhängiger Review und anschliessender
+Vereinfachungsreview bestanden am selben Arbeitsstand.
+
+Der [Linux-x86_64-Push-Lauf](https://github.com/edigonzales/raster-java/actions/runs/46228485753)
+für `e9759bd` lief auf Ubuntu 24.04. Gradle-Build, JVM- und Native-Tests,
+Classpath- und Link-Prüfung sowie der vollständige Vergleich mit GDAL 3.8.4
+bestanden. Der Vergleich verwendete Java 21 und die beiden gebauten CLIs.
+Der [PR-Lauf](https://github.com/edigonzales/raster-java/actions/runs/46228489523)
+wurde nach HTTP 429 von Maven Central mit `gh run rerun --failed` neu gestartet.

@@ -1,14 +1,33 @@
 package ch.so.agi.raster;
 
 import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.TreeMap;
 
 public final class RasterCli {
     private static final String USAGE = """
             Usage:
-              raster info <file>
-              raster sample <file> --col <column> --row <row>
-              raster stats <file> --window <column>,<row>,<width>,<height>""";
+              raster info <file-or-url> [--overview <index>]
+              raster sample <file-or-url> --col <column> --row <row> [--band <index>] [--overview <index>]
+              raster stats <file-or-url> --window <column>,<row>,<width>,<height> [--band <index>] [--overview <index>]
+              raster crs <EPSG-code> [--catalog <file>]
+              raster compare-crs <file> --wkt <file> [--catalog <file>]
+              raster translate <file-or-url> <output> [--cog] [--replace] [--format auto|classic|bigtiff]
+                [--compression none|deflate|lzw|zstd] [--predictor 1|2|3] [--tile <width>,<height>]
+                [--overview nearest|average]
+              raster sample-world <file-or-url> --xy <x>,<y> [--band <index>] [--wkt <file>]
+              raster clip <file-or-url> <output> --window <col>,<row>,<width>,<height> [writer options]
+              raster clip <file-or-url> <output> --bounds <west>,<south>,<east>,<north> [writer options]
+              raster align <file-or-url> <grid-file-or-url> <output> <nearest|bilinear|max>
+                [--nodata <value>] [writer options]
+            Band and overview indices are zero-based. Omit --overview for full resolution.""";
 
     private RasterCli() {}
 
@@ -29,36 +48,197 @@ public final class RasterCli {
         if (args.length < 2) {
             throw new IllegalArgumentException(USAGE);
         }
-        Path path = Path.of(args[1]);
+        if (args[0].equals("crs")) {
+            String code = args[1].replaceFirst("(?i)^EPSG:", "");
+            var definition = catalogue(args, 2).resolve(Integer.parseInt(code));
+            return definition.map(crs -> "epsg=" + crs.epsg() + "\nname=" + line(crs.name())
+                    + "\nkind=" + crs.kind() + "\nunit=" + crs.unit() + "\naxes=" + String.join(",", crs.axes()))
+                    .orElse("epsg=unknown");
+        }
         return switch (args[0]) {
             case "info" -> {
-                require(args.length == 2);
-                try (var reader = RasterReader.open(path)) {
-                    yield info(reader.metadata());
+                var selection = selection(args, 2, false);
+                try (var reader = open(args[1])) {
+                    if (selection.overview >= 0) {
+                        yield info(reader.overviewMetadata(selection.overview));
+                    }
+                    var result = new StringBuilder(info(reader.metadata()));
+                    var overviews = reader.overviews();
+                    result.append("\noverviewCount=").append(overviews.size());
+                    for (int i = 0; i < overviews.size(); i++) {
+                        var overview = overviews.get(i);
+                        result.append("\noverview.").append(i).append('=')
+                                .append(overview.width()).append(',').append(overview.height());
+                    }
+                    yield result.toString();
                 }
             }
             case "sample" -> {
-                require(args.length == 6 && args[2].equals("--col") && args[4].equals("--row"));
+                var selection = selection(args, 6, true);
+                require(args[2].equals("--col") && args[4].equals("--row"));
                 int col = Integer.parseInt(args[3]);
                 int row = Integer.parseInt(args[5]);
-                try (var reader = RasterReader.open(path)) {
-                    yield Float.toString(reader.readFloat(col, row, 1, 1)[0]);
+                try (var reader = open(args[1])) {
+                    var samples = selection.read(reader, col, row, 1, 1);
+                    yield formatSample(samples.type(), samples.value(0));
                 }
             }
             case "stats" -> {
-                require(args.length == 4 && args[2].equals("--window"));
+                var selection = selection(args, 4, true);
+                require(args[2].equals("--window"));
                 String[] parts = args[3].split(",", -1);
                 require(parts.length == 4);
                 int col = Integer.parseInt(parts[0]);
                 int row = Integer.parseInt(parts[1]);
                 int width = Integer.parseInt(parts[2]);
                 int height = Integer.parseInt(parts[3]);
-                try (var reader = RasterReader.open(path)) {
-                    yield stats(reader.readFloat(col, row, width, height));
+                try (var reader = open(args[1])) {
+                    yield stats(selection.read(reader, col, row, width, height));
                 }
             }
+            case "compare-crs" -> {
+                require(args.length >= 4 && args[2].equals("--wkt"));
+                try (var reader = open(args[1])) {
+                    var comparison = catalogue(args, 4).compare(reader.metadata().geoKeys(),
+                            Files.readString(Path.of(args[3])));
+                    yield "horizontal=" + comparison.horizontal() + "\nvertical=" + comparison.vertical();
+                }
+            }
+            case "translate" -> {
+                require(args.length >= 3);
+                var options = writeOptions(args, 3);
+                try (var reader = open(args[1])) {
+                    RasterWriter.write(Path.of(args[2]), reader, options);
+                }
+                yield "written=" + args[2];
+            }
+            case "sample-world" -> sampleWorld(args);
+            case "clip" -> clip(args);
+            case "align" -> align(args);
             default -> throw new IllegalArgumentException(USAGE);
         };
+    }
+
+    private static RasterReader open(String location) throws IOException {
+        if (location.regionMatches(true, 0, "http://", 0, 7) || location.regionMatches(true, 0, "https://", 0, 8)) {
+            return RasterReader.open(URI.create(location));
+        }
+        return RasterReader.open(Path.of(location));
+    }
+
+    private static String sampleWorld(String[] args) throws IOException {
+        require(args.length >= 4 && args.length % 2 == 0 && args[2].equals("--xy"));
+        String[] xy = parts(args[3], 2);
+        double x = Double.parseDouble(xy[0]), y = Double.parseDouble(xy[1]);
+        int band = 0;
+        boolean bandGiven = false;
+        Path wkt = null;
+        for (int i = 4; i < args.length; i += 2) {
+            if (args[i].equals("--band") && !bandGiven) {
+                band = Integer.parseInt(args[i + 1]);
+                bandGiven = true;
+            } else {
+                require(args[i].equals("--wkt") && wkt == null);
+                wkt = Path.of(args[i + 1]);
+            }
+        }
+        try (var reader = open(args[1])) {
+            var value = wkt == null ? RasterOperations.sample(reader, band, x, y)
+                    : RasterOperations.sample(reader, band, x, y, CrsCatalog.load(), Files.readString(wkt));
+            return value.isPresent() ? formatSample(reader.metadata().sampleType(), value.getAsDouble()) : "invalid";
+        }
+    }
+
+    private static String clip(String[] args) throws IOException {
+        require(args.length >= 5);
+        String[] parts = parts(args[4], 4);
+        var options = writeOptions(args, 5);
+        try (var reader = open(args[1])) {
+            var result = switch (args[3]) {
+                case "--window" -> RasterOperations.clip(reader, new RasterGrid.Window(
+                        Integer.parseInt(parts[0]), Integer.parseInt(parts[1]),
+                        Integer.parseInt(parts[2]), Integer.parseInt(parts[3])));
+                case "--bounds" -> RasterOperations.clip(reader, new RasterGrid.Bounds(
+                        Double.parseDouble(parts[0]), Double.parseDouble(parts[1]),
+                        Double.parseDouble(parts[2]), Double.parseDouble(parts[3])));
+                default -> throw new IllegalArgumentException(USAGE);
+            };
+            result.write(Path.of(args[2]), options);
+            return "written=" + args[2];
+        }
+    }
+
+    private static String align(String[] args) throws IOException {
+        require(args.length >= 5);
+        var method = RasterOperations.Resampling.valueOf(args[4].toUpperCase(Locale.ROOT));
+        OptionalDouble noData = OptionalDouble.empty();
+        int options = 5;
+        if (args.length > options && args[options].equals("--nodata")) {
+            require(args.length > options + 1);
+            String value = args[options + 1];
+            noData = OptionalDouble.of(value.equalsIgnoreCase("nan") ? Double.NaN : Double.parseDouble(value));
+            options += 2;
+        }
+        var writer = writeOptions(args, options);
+        var output = Path.of(args[3]);
+        try (var reader = open(args[1]); var grid = open(args[2])) {
+            RasterWriter.checkAlias(output, grid.localSource());
+            RasterOperations.align(reader, RasterGrid.from(grid.metadata()), method, CrsCatalog.load(), noData)
+                    .write(output, writer);
+            return "written=" + args[3];
+        }
+    }
+
+    private static String[] parts(String values, int count) {
+        String[] parts = values.split(",", -1);
+        require(parts.length == count);
+        return parts;
+    }
+
+    private static RasterWriter.Options writeOptions(String[] args, int start) {
+        var options = RasterWriter.Options.DEFAULT;
+        var container = options.container();
+        var compression = options.compression();
+        var overview = options.overview();
+        int predictor = options.predictor();
+        int width = options.tileWidth(), height = options.tileHeight();
+        boolean cog = false, replace = false;
+        var seen = new HashSet<String>();
+        for (int i = start; i < args.length; i++) {
+            String flag = args[i];
+            require(seen.add(flag));
+            if (flag.equals("--cog")) {
+                cog = true;
+                continue;
+            }
+            if (flag.equals("--replace")) {
+                replace = true;
+                continue;
+            }
+            require(++i < args.length);
+            String value = args[i];
+            switch (flag) {
+                case "--format" -> container = RasterWriter.Container.valueOf(value.toUpperCase(Locale.ROOT));
+                case "--compression" -> compression = TiffCompression.valueOf(value.toUpperCase(Locale.ROOT));
+                case "--overview" -> overview = RasterWriter.Overview.valueOf(value.toUpperCase(Locale.ROOT));
+                case "--predictor" -> predictor = Integer.parseInt(value);
+                case "--tile" -> {
+                    String[] size = value.split(",", -1);
+                    require(size.length == 2);
+                    width = Integer.parseInt(size[0]);
+                    height = Integer.parseInt(size[1]);
+                }
+                default -> require(false);
+            }
+        }
+        require(cog || !seen.contains("--overview"));
+        return new RasterWriter.Options(container, cog, compression, predictor, width, height, overview, replace);
+    }
+
+    private static CrsCatalog catalogue(String[] args, int start) throws IOException {
+        if (args.length == start) return CrsCatalog.load();
+        require(args.length == start + 2 && args[start].equals("--catalog"));
+        return CrsCatalog.load(Path.of(args[start + 1]));
     }
 
     private static void require(boolean valid) {
@@ -67,29 +247,125 @@ public final class RasterCli {
         }
     }
 
+    private record Selection(int overview, int band) {
+        RasterSamples read(RasterReader reader, int col, int row, int width, int height) throws IOException {
+            return overview < 0 ? reader.readBand(band, col, row, width, height)
+                    : reader.readOverviewBand(overview, band, col, row, width, height);
+        }
+    }
+
+    private static Selection selection(String[] args, int start, boolean allowBand) {
+        require(args.length >= start && (args.length - start) % 2 == 0);
+        int overview = -1;
+        int band = -1;
+        for (int i = start; i < args.length; i += 2) {
+            int index = Integer.parseInt(args[i + 1]);
+            require(index >= 0);
+            if (args[i].equals("--overview") && overview < 0) {
+                overview = index;
+            } else {
+                require(allowBand && args[i].equals("--band") && band < 0);
+                band = index;
+            }
+        }
+        return new Selection(overview, Math.max(0, band));
+    }
+
     private static String info(RasterMetadata metadata) {
         var info = new StringBuilder();
         info.append("size=").append(metadata.width()).append(',').append(metadata.height()).append('\n');
         info.append("bands=").append(metadata.bandCount()).append('\n');
         info.append("sampleType=").append(metadata.sampleType()).append('\n');
         info.append("byteOrder=").append(metadata.byteOrder()).append('\n');
+        info.append("container=").append(metadata.bigTiff() ? "BigTIFF" : "Classic TIFF").append('\n');
         info.append("compression=").append(metadata.compression()).append('\n');
         info.append("predictor=").append(metadata.predictor()).append('\n');
+        info.append("planarConfiguration=").append(metadata.planarConfiguration()).append('\n');
+        info.append("photometricInterpretation=").append(metadata.photometricInterpretation()).append('\n');
+        info.append("alpha=").append(metadata.alpha()).append('\n');
         info.append("layout=").append(metadata.tiled() ? "tiles" : "strips").append('\n');
         info.append("block=").append(metadata.blockWidth()).append(',').append(metadata.blockHeight()).append('\n');
-        info.append("epsg=").append(metadata.horizontalEpsg().isPresent()
-                ? Integer.toString(metadata.horizontalEpsg().getAsInt()) : "absent").append('\n');
+        info.append("epsg=").append(code(metadata.horizontalEpsg())).append('\n');
+        info.append("baseEpsg=").append(code(metadata.geoKeys().baseEpsg())).append('\n');
+        info.append("verticalEpsg=").append(code(metadata.geoKeys().verticalEpsg())).append('\n');
         info.append("noData=").append(metadata.noData().isPresent()
                 ? Double.toString(metadata.noData().getAsDouble()) : "absent").append('\n');
         info.append("georeferenced=").append(metadata.geoReference().isPresent());
         metadata.geoReference().ifPresent(geo -> {
-            info.append("\nrasterType=PixelIsArea");
+            info.append("\nrasterType=").append(metadata.rasterType());
             info.append("\norigin=").append(geo.west()).append(',').append(geo.north());
             info.append("\nstep=").append(geo.stepX()).append(',').append(geo.stepY());
             info.append("\nextent=").append(geo.west()).append(',').append(geo.south())
                     .append(',').append(geo.east()).append(',').append(geo.north());
+            info.append("\nfirstCenter=").append(geo.centerX(0)).append(',').append(geo.centerY(0));
+            info.append("\nlastCenter=").append(geo.centerX(metadata.width() - 1)).append(',')
+                    .append(geo.centerY(metadata.height() - 1));
         });
+        GeoKeys keys = metadata.geoKeys();
+        new TreeMap<>(keys.entries()).forEach((key, entry) -> {
+            info.append("\ngeoKey.").append(key).append('=');
+            info.append(switch (entry.type()) {
+                case SHORT -> Arrays.toString(keys.shorts(key));
+                case DOUBLE -> Arrays.toString(keys.doubles(key));
+                case ASCII -> line(keys.text(key).orElseThrow());
+            });
+        });
+        for (int band = 0; band < metadata.bandCount(); band++) {
+            var values = metadata.bands().get(band);
+            String prefix = "\nband." + band;
+            values.description().ifPresent(value -> info.append(prefix).append(".description=").append(line(value)));
+            values.scale().ifPresent(value -> info.append(prefix).append(".scale=").append(value));
+            values.offset().ifPresent(value -> info.append(prefix).append(".offset=").append(value));
+        }
         return info.toString();
+    }
+
+    private static String code(OptionalInt code) {
+        return code.isPresent() ? Integer.toString(code.getAsInt()) : "absent";
+    }
+
+    private static String line(String value) {
+        return value.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n");
+    }
+
+    private static String formatSample(SampleType type, double value) {
+        if (type == SampleType.Float32) return Float.toString((float) value);
+        if (type == SampleType.Float64 || Double.isNaN(value)) return Double.toString(value);
+        return Long.toString((long) value);
+    }
+
+    private static String stats(RasterSamples values) {
+        if (values.type() == SampleType.Float32) {
+            return stats(values.floats());
+        }
+        int count = 0;
+        double sum = 0;
+        double min = Double.POSITIVE_INFINITY;
+        double max = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < values.size(); i++) {
+            double value = values.value(i);
+            if (!Double.isNaN(value)) {
+                count++;
+                sum += value;
+                min = Math.min(min, value);
+                max = Math.max(max, value);
+            }
+        }
+        double mean = count == 0 ? Double.NaN : sum / count;
+        if (min == Double.NEGATIVE_INFINITY) {
+            mean = max == Double.POSITIVE_INFINITY ? Double.NaN : Double.NEGATIVE_INFINITY;
+        } else if (max == Double.POSITIVE_INFINITY) {
+            mean = Double.POSITIVE_INFINITY;
+        } else if (!Double.isFinite(sum)) {
+            double scale = Math.max(Math.abs(min), Math.abs(max));
+            double scaledSum = 0;
+            for (int i = 0; i < values.size(); i++) {
+                double value = values.value(i);
+                if (!Double.isNaN(value)) scaledSum += value / scale;
+            }
+            mean = (scaledSum / count) * scale;
+        }
+        return statsResult(values.type(), values.size(), count, min, max, mean);
     }
 
     private static String stats(float[] values) {
@@ -105,9 +381,13 @@ public final class RasterCli {
                 max = Math.max(max, value);
             }
         }
-        return "samples=" + values.length + "\nnan=" + (values.length - count)
-                + "\nmin=" + (count == 0 ? Float.NaN : min)
-                + "\nmax=" + (count == 0 ? Float.NaN : max)
-                + "\nmean=" + (count == 0 ? Double.NaN : sum / count);
+        return statsResult(SampleType.Float32, values.length, count, min, max, sum / count);
+    }
+
+    private static String statsResult(SampleType type, int size, int count, double min, double max, double mean) {
+        return "samples=" + size + "\nnan=" + (size - count)
+                + "\nmin=" + formatSample(type, count == 0 ? Double.NaN : min)
+                + "\nmax=" + formatSample(type, count == 0 ? Double.NaN : max)
+                + "\nmean=" + mean;
     }
 }
