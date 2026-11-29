@@ -918,3 +918,10 @@ mit je 79 JVM- und Native-Tests. Der vollständige `verify.py`-Lauf mit
 GDAL 3.8.5 / PROJ 9.4.1 und mit GDAL 3.13.3 bestand für den
 Java-21-Verbraucher und beide CLIs. Unabhängiger Review und anschliessender
 Vereinfachungsreview bestanden am selben Arbeitsstand.
+
+Der [Linux-x86_64-Push-Lauf](https://github.com/edigonzales/raster-java/actions/runs/46228485753)
+für `e9759bd` lief auf Ubuntu 24.04. Gradle-Build, JVM- und Native-Tests,
+Classpath- und Link-Prüfung sowie der vollständige Vergleich mit GDAL 3.8.4
+bestanden. Der Vergleich verwendete Java 21 und die beiden gebauten CLIs.
+Der [PR-Lauf](https://github.com/edigonzales/raster-java/actions/runs/46228489523)
+wurde nach HTTP 429 von Maven Central mit `gh run rerun --failed` neu gestartet.
