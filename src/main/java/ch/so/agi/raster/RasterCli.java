@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.TreeMap;
 
@@ -21,6 +22,11 @@ public final class RasterCli {
               raster translate <file-or-url> <output> [--cog] [--replace] [--format auto|classic|bigtiff]
                 [--compression none|deflate|lzw|zstd] [--predictor 1|2|3] [--tile <width>,<height>]
                 [--overview nearest|average]
+              raster sample-world <file-or-url> --xy <x>,<y> [--band <index>] [--wkt <file>]
+              raster clip <file-or-url> <output> --window <col>,<row>,<width>,<height> [writer options]
+              raster clip <file-or-url> <output> --bounds <west>,<south>,<east>,<north> [writer options]
+              raster align <file-or-url> <grid-file-or-url> <output> <nearest|bilinear|max>
+                [--nodata <value>] [writer options]
             Band and overview indices are zero-based. Omit --overview for full resolution.""";
 
     private RasterCli() {}
@@ -106,6 +112,9 @@ public final class RasterCli {
                 }
                 yield "written=" + args[2];
             }
+            case "sample-world" -> sampleWorld(args);
+            case "clip" -> clip(args);
+            case "align" -> align(args);
             default -> throw new IllegalArgumentException(USAGE);
         };
     }
@@ -115,6 +124,75 @@ public final class RasterCli {
             return RasterReader.open(URI.create(location));
         }
         return RasterReader.open(Path.of(location));
+    }
+
+    private static String sampleWorld(String[] args) throws IOException {
+        require(args.length >= 4 && args.length % 2 == 0 && args[2].equals("--xy"));
+        String[] xy = parts(args[3], 2);
+        double x = Double.parseDouble(xy[0]), y = Double.parseDouble(xy[1]);
+        int band = 0;
+        boolean bandGiven = false;
+        Path wkt = null;
+        for (int i = 4; i < args.length; i += 2) {
+            if (args[i].equals("--band") && !bandGiven) {
+                band = Integer.parseInt(args[i + 1]);
+                bandGiven = true;
+            } else {
+                require(args[i].equals("--wkt") && wkt == null);
+                wkt = Path.of(args[i + 1]);
+            }
+        }
+        try (var reader = open(args[1])) {
+            var value = wkt == null ? RasterOperations.sample(reader, band, x, y)
+                    : RasterOperations.sample(reader, band, x, y, CrsCatalog.load(), Files.readString(wkt));
+            return value.isPresent() ? formatSample(reader.metadata().sampleType(), value.getAsDouble()) : "invalid";
+        }
+    }
+
+    private static String clip(String[] args) throws IOException {
+        require(args.length >= 5);
+        String[] parts = parts(args[4], 4);
+        var options = writeOptions(args, 5);
+        try (var reader = open(args[1])) {
+            var result = switch (args[3]) {
+                case "--window" -> RasterOperations.clip(reader, new RasterGrid.Window(
+                        Integer.parseInt(parts[0]), Integer.parseInt(parts[1]),
+                        Integer.parseInt(parts[2]), Integer.parseInt(parts[3])));
+                case "--bounds" -> RasterOperations.clip(reader, new RasterGrid.Bounds(
+                        Double.parseDouble(parts[0]), Double.parseDouble(parts[1]),
+                        Double.parseDouble(parts[2]), Double.parseDouble(parts[3])));
+                default -> throw new IllegalArgumentException(USAGE);
+            };
+            result.write(Path.of(args[2]), options);
+            return "written=" + args[2];
+        }
+    }
+
+    private static String align(String[] args) throws IOException {
+        require(args.length >= 5);
+        var method = RasterOperations.Resampling.valueOf(args[4].toUpperCase(Locale.ROOT));
+        OptionalDouble noData = OptionalDouble.empty();
+        int options = 5;
+        if (args.length > options && args[options].equals("--nodata")) {
+            require(args.length > options + 1);
+            String value = args[options + 1];
+            noData = OptionalDouble.of(value.equalsIgnoreCase("nan") ? Double.NaN : Double.parseDouble(value));
+            options += 2;
+        }
+        var writer = writeOptions(args, options);
+        var output = Path.of(args[3]);
+        try (var reader = open(args[1]); var grid = open(args[2])) {
+            RasterWriter.checkAlias(output, grid.localSource());
+            RasterOperations.align(reader, RasterGrid.from(grid.metadata()), method, CrsCatalog.load(), noData)
+                    .write(output, writer);
+            return "written=" + args[3];
+        }
+    }
+
+    private static String[] parts(String values, int count) {
+        String[] parts = values.split(",", -1);
+        require(parts.length == count);
+        return parts;
     }
 
     private static RasterWriter.Options writeOptions(String[] args, int start) {

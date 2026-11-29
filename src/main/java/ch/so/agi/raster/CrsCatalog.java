@@ -138,19 +138,35 @@ public final class CrsCatalog {
 
     public Comparison compare(GeoKeys keys, String wkt) {
         WktIdentity identity = identify(wkt);
-        Kind horizontalKind = switch (keys.shortValue(GeoKeys.MODEL).orElse(0)) {
+        return new Comparison(compare(known(keys, keys.horizontalEpsg(), horizontalKind(keys)), identity.horizontalEpsg),
+                compare(known(keys, keys.verticalEpsg(), Kind.VERTICAL), identity.verticalEpsg));
+    }
+
+    /** Compares the independently validated horizontal and vertical identities of two GeoTIFFs. */
+    public Comparison compare(GeoKeys first, GeoKeys second) {
+        return new Comparison(
+                compare(known(first, first.horizontalEpsg(), horizontalKind(first)),
+                        known(second, second.horizontalEpsg(), horizontalKind(second))),
+                compare(known(first, first.verticalEpsg(), Kind.VERTICAL),
+                        known(second, second.verticalEpsg(), Kind.VERTICAL)));
+    }
+
+    private static Kind horizontalKind(GeoKeys keys) {
+        return switch (keys.shortValue(GeoKeys.MODEL).orElse(0)) {
             case 0, 1 -> Kind.PROJECTED;
             case 2 -> Kind.GEOGRAPHIC;
             default -> null;
         };
-        return new Comparison(compare(keys, keys.horizontalEpsg(), identity.horizontalEpsg, horizontalKind),
-                compare(keys, keys.verticalEpsg(), identity.verticalEpsg, Kind.VERTICAL));
     }
 
-    private Compatibility compare(GeoKeys keys, OptionalInt first, OptionalInt second, Kind kind) {
+    private OptionalInt known(GeoKeys keys, OptionalInt code, Kind kind) {
+        if (code.isEmpty()) return code;
+        Entry entry = entries.get(code.getAsInt());
+        return entry != null && entry.definition.kind == kind && consistent(keys, entry) ? code : OptionalInt.empty();
+    }
+
+    private static Compatibility compare(OptionalInt first, OptionalInt second) {
         if (first.isEmpty() || second.isEmpty()) return Compatibility.UNKNOWN;
-        Entry entry = entries.get(first.getAsInt());
-        if (entry == null || entry.definition.kind != kind || !consistent(keys, entry)) return Compatibility.UNKNOWN;
         return first.equals(second) ? Compatibility.MATCH : Compatibility.DIFFERENT;
     }
 

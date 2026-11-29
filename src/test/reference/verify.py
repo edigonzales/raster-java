@@ -857,6 +857,233 @@ def verify_written_cog(root, port, outputs, cli_paths):
     print("Float64: exact averages across cancellation and intermediate overflow")
 
 
+def operation_grid(path, width, height, transform, dtype=gdal.GDT_Float64, values=None,
+                   no_data=None, epsg=2056, point=False):
+    dataset = gdal.GetDriverByName("GTiff").Create(str(path), width, height, 1, dtype)
+    dataset.SetGeoTransform(transform)
+    if epsg is not None:
+        dataset.SetSpatialRef(crs(epsg))
+    if point:
+        dataset.SetMetadataItem("AREA_OR_POINT", "Point")
+    if values is not None:
+        band = dataset.GetRasterBand(1)
+        code = "I" if dtype == gdal.GDT_UInt32 else "d"
+        band.WriteRaster(0, 0, width, height, struct.pack(f"={len(values)}{code}", *values))
+        band.SetDescription("Höhe")
+        band.SetScale(0.5)
+        band.SetOffset(100)
+        if no_data is not None:
+            band.SetNoDataValue(no_data)
+        band = None
+    dataset.Close()
+    return gdal.Open(str(path))
+
+
+def check_operation(path, source, transform, width, height, data, dtype, no_data):
+    result = gdal.Open(str(path))
+    assert (result.RasterXSize, result.RasterYSize, result.RasterCount) == (width, height, source.RasterCount)
+    assert result.GetGeoTransform() == transform
+    assert result.GetSpatialRef().IsSame(source.GetSpatialRef())
+    assert result.GetMetadataItem("AREA_OR_POINT") == source.GetMetadataItem("AREA_OR_POINT")
+    for index in range(1, result.RasterCount + 1):
+        actual, original = result.GetRasterBand(index), source.GetRasterBand(index)
+        assert actual.DataType == dtype
+        assert actual.GetColorInterpretation() == original.GetColorInterpretation()
+        assert actual.GetDescription() == original.GetDescription()
+        assert actual.GetScale() == original.GetScale() and actual.GetOffset() == original.GetOffset()
+        if no_data is not None and math.isnan(no_data):
+            assert math.isnan(actual.GetNoDataValue())
+        else:
+            assert actual.GetNoDataValue() == no_data
+    assert result.ReadRaster() == data, (path, dtype)
+    warnings, errors, _ = validate_cog(str(path), full_check=True)
+    assert not warnings and not errors, (path, warnings, errors)
+
+
+def warp_grid(source, target, method, dtype, no_data):
+    x, dx, _, y, _, dy = target.GetGeoTransform()
+    width, height = target.RasterXSize, target.RasterYSize
+    return gdal.Warp("", source, format="MEM", outputBounds=(x, y + dy * height, x + dx * width, y),
+                     width=width, height=height, outputType=dtype, resampleAlg=method, dstNodata=no_data,
+                     errorThreshold=0)
+
+
+def verify_operations(root, cli_paths, java21, classpath):
+    jar = [java21, "-cp", classpath, JAVA_SOURCE]
+    producers = (*cli_paths, jar)
+    w, n = 2607400.125, 1228500.75
+    numeric = root / "operations-numeric.tif"
+    source = operation_grid(numeric, 5, 3, (w + 2, 1, 0, n, 0, -1), point=True, no_data=-9999,
+                            values=[-7, -9999, -6, -9999, -8, -2, -9, -3, -5, -4, -1, -9, -9999, -9999, -10])
+    max_ref = root / "target-max.tif"
+    max_grid = operation_grid(max_ref, 4, 3, (w, 2, 0, n + 2, 0, -2))
+    max_expected = [-9999, -9999, -9999, -9999, -9999, -2, -3, -4, -9999, -1, -9999, -10]
+    max_bytes = struct.pack("=12d", *max_expected)
+    # GDAL Max extends the edge for this Warp. The overlapping cells use the same aggregation.
+    warped_max = warp_grid(source, max_grid, "max", gdal.GDT_Float64, -9999)
+    assert warped_max.ReadRaster(1, 1, 3, 2) == struct.pack("=6d", -2, -3, -4, -1, -9999, -10)
+
+    smooth = root / "operations-smooth.tif"
+    smooth_source = operation_grid(smooth, 4, 4, (w, 1, 0, n, 0, -1),
+                                   values=[100 + (i * i + j * i) / 8 + 2**-25 for j in range(4) for i in range(4)])
+    bilinear_ref = root / "target-bilinear.tif"
+    bilinear_grid = operation_grid(bilinear_ref, 2, 2, (w + 0.25, 1, 0, n - 0.25, 0, -1))
+    bilinear = warp_grid(smooth_source, bilinear_grid, "bilinear", gdal.GDT_Float64, math.nan).ReadRaster()
+    fractional_ref = root / "target-fractional.tif"
+    fractional = operation_grid(fractional_ref, 1, 1, (w + 2.5, 1, 0, n - 0.5, 0, -1))
+
+    unsigned = root / "operations-uint32.tif"
+    uint_source = operation_grid(unsigned, 3, 2, (w, 1, 0, n, 0, -1), dtype=gdal.GDT_UInt32,
+                                 values=[4294967295, 2147483648, 0, 8, 4, 101])
+    nearest_ref = root / "target-nearest.tif"
+    nearest_grid = operation_grid(nearest_ref, 4, 2, (w - 1, 1, 0, n, 0, -1))
+    nearest = warp_grid(uint_source, nearest_grid, "near", gdal.GDT_UInt32, 17).ReadRaster()
+    assert nearest == struct.pack("=8I", 17, 4294967295, 2147483648, 0, 17, 8, 4, 101)
+
+    rgba = root / "georeferenced-rgba.tif"
+    rgb_source = gdal.Open(str(rgba))
+    x, dx, _, y, _, dy = rgb_source.GetGeoTransform()
+    rgb_ref = root / "target-rgba.tif"
+    rgb_grid = operation_grid(rgb_ref, 2, 2, (x + dx, dx, 0, y + dy, 0, dy))
+    rgb_expected = rgb_source.ReadRaster(1, 1, 2, 2)
+
+    wkt = root / "point-coordinates.wkt"
+    wkt.write_text(crs(2056).ExportToWkt(["FORMAT=WKT2_2019"]), encoding="utf-8")
+    unknown_ref = root / "target-no-crs.tif"
+    operation_grid(unknown_ref, 4, 3, max_grid.GetGeoTransform(), epsg=None).Close()
+    other_ref = root / "target-other-crs.tif"
+    operation_grid(other_ref, 4, 3, max_grid.GetGeoTransform(), epsg=3857).Close()
+    wrong_wkt = root / "coordinates-other.wkt"
+    wrong_wkt.write_text(crs(3857).ExportToWkt(["FORMAT=WKT2_2019"]), encoding="utf-8")
+
+    def execute(producer, action, source_location, output, argument=None, grid=None, method=None, sentinel=None):
+        if isinstance(producer, list):
+            if action in ("window", "bounds"):
+                args = [f"--clip-{action}", source_location, output, *map(str, argument)]
+            else:
+                args = ["--align", source_location, grid, output, method.upper(), *([] if sentinel is None else [str(sentinel)])]
+            subprocess.run([*producer, *args], check=True, capture_output=True)
+        elif action in ("window", "bounds"):
+            run(producer, "clip", source_location, output, f"--{action}", ",".join(map(str, argument)),
+                "--cog", "--tile", "16,16")
+        else:
+            options = [] if sentinel is None else ["--nodata", sentinel]
+            run(producer, "align", source_location, grid, output, method, *options, "--cog", "--tile", "16,16")
+
+    operations = (
+        ("window", numeric, source, (1, 1, 3, 2), None, None, None,
+         (w + 3, 1, 0, n - 1, 0, -1), 3, 2, source.ReadRaster(1, 1, 3, 2), gdal.GDT_Float64, -9999),
+        ("bounds", numeric, source, (w - 4, n - 1.25, w + 4.25, n + 2), None, None, None,
+         (w + 2, 1, 0, n, 0, -1), 3, 2, source.ReadRaster(0, 0, 3, 2), gdal.GDT_Float64, -9999),
+        ("align", numeric, source, None, max_ref, "max", None, max_grid.GetGeoTransform(),
+         4, 3, max_bytes, gdal.GDT_Float64, -9999),
+        ("align", smooth, smooth_source, None, bilinear_ref, "bilinear", None, bilinear_grid.GetGeoTransform(),
+         2, 2, bilinear, gdal.GDT_Float64, math.nan),
+        ("align", numeric, source, None, fractional_ref, "bilinear", None, fractional.GetGeoTransform(),
+         1, 1, struct.pack("=d", -6), gdal.GDT_Float64, -9999),
+        ("align", unsigned, uint_source, None, nearest_ref, "nearest", 17, nearest_grid.GetGeoTransform(),
+         4, 2, nearest, gdal.GDT_UInt32, 17),
+        ("window", rgba, rgb_source, (1, 1, 2, 2), None, None, None, rgb_grid.GetGeoTransform(),
+         2, 2, rgb_expected, gdal.GDT_Byte, None),
+        ("align", rgba, rgb_source, None, rgb_ref, "nearest", None, rgb_grid.GetGeoTransform(),
+         2, 2, rgb_expected, gdal.GDT_Byte, None),
+    )
+
+    with serve_ranges(root) as (port, _):
+        def url(path):
+            return f"http://127.0.0.1:{port}/{path.name}"
+
+        for number, producer in enumerate(producers):
+            for x, y, expected in ((w + 2, n, "-7.0"), (w + 3.5, n - .5, "invalid"),
+                                   (w + 7, n, "invalid"), (w + 2, n - 3, "invalid")):
+                if isinstance(producer, list):
+                    actual = subprocess.check_output([*producer, "--sample-world", url(numeric), str(x), str(y), wkt],
+                                                     text=True).strip()
+                else:
+                    actual = run(producer, "sample-world", url(numeric), "--xy", f"{x},{y}", "--wkt", wkt).strip()
+                assert actual == expected, (producer, actual, expected)
+            for index, (action, path, original, argument, grid, method, sentinel, geometry,
+                        width, height, raw, dtype, no_data) in enumerate(operations):
+                output = root / f"operation-{number}-{index}.tif"
+                execute(producer, action, url(path), output, argument, grid, method, sentinel)
+                check_operation(output, original, geometry, width, height, raw, dtype, no_data)
+            print(f"R5 producer {number}: georeferenced sampling and eight HTTP-to-COG operations match GDAL/analytic values")
+
+        failed = root / "failed-operation.tif"
+        for cli in cli_paths:
+            reject(cli, "Horizontal CRS", "sample-world", url(numeric), "--xy", f"{w + 2},{n}", "--wkt", wrong_wkt)
+            reject(cli, "Horizontal CRS", "align", url(numeric), unknown_ref, failed, "max")
+            reject(cli, "Horizontal CRS", "align", url(numeric), other_ref, failed, "nearest")
+            reject(cli, "NoData", "align", url(unsigned), nearest_ref, failed, "nearest")
+            reject(cli, "collides", "align", url(unsigned), nearest_ref, failed, "nearest", "--nodata", 0)
+            reject(cli, "overlap", "clip", url(numeric), failed, "--bounds", "0,0,1,1")
+            reject(cli, "same file", "align", url(numeric), max_ref, max_ref, "max", "--replace")
+            assert not failed.exists()
+    verify_operation_edges(root, cli_paths[-1])
+
+
+def verify_operation_edges(root, cli):
+    for index, x in enumerate((1e-17, -1e-17)):
+        source = root / f"tiny-weight-source-{index}.tif"
+        target = root / f"tiny-weight-target-{index}.tif"
+        output = root / f"tiny-weight-output-{index}.tif"
+        values = (7 if x < 0 else -9999, -9999, 7 if x > 0 else -9999, -9999)
+        operation_grid(source, 4, 1, (-1.5, 1, 0, 1, 0, -1), values=values, no_data=-9999).Close()
+        step = 4 * math.ulp(x)
+        operation_grid(target, 1, 1, (x - step / 2, step, 0, 1, 0, -1)).Close()
+        run(cli, "align", source, target, output, "bilinear")
+        assert gdal.Open(str(output)).ReadRaster() == struct.pack("=d", 7)
+
+    source, target, output = (root / f"underflow-{name}.tif" for name in ("source", "target", "output"))
+    tiny = 1e-170
+    step = 4 * math.ulp(tiny)
+    operation_grid(target, 1, 1, (tiny - step / 2, step, 0, -tiny + step / 2, 0, -step)).Close()
+    values = [-9999] * 16
+    values[10] = 7
+    operation_grid(source, 4, 4, (-1.5, 1, 0, 1.5, 0, -1), values=values, no_data=-9999).Close()
+    run(cli, "align", source, target, output, "bilinear")
+    assert gdal.Open(str(output)).ReadRaster() == struct.pack("=d", 7)
+    values[5], values[10] = 0, sys.float_info.max
+    operation_grid(source, 4, 4, (-1.5, 1, 0, 1.5, 0, -1), values=values, no_data=-9999).Close()
+    run(cli, "align", source, target, output, "bilinear", "--replace")
+    actual, = struct.unpack("=d", gdal.Open(str(output)).ReadRaster())
+    expected = sys.float_info.max * tiny * tiny
+    assert abs(actual - expected) <= 2 * math.ulp(expected)
+    minimum = math.ulp(0.0)
+    operation_grid(source, 2, 1, (-1.5, 3, 0, 1, 0, -1), values=[-9999, 7], no_data=-9999).Close()
+    operation_grid(target, 1, 1, (0, 2 * minimum, 0, 1, 0, -1)).Close()
+    run(cli, "align", source, target, output, "bilinear", "--replace")
+    assert gdal.Open(str(output)).ReadRaster() == struct.pack("=d", 7)
+
+    source, target, output = (root / f"product-{name}.tif" for name in ("source", "target", "output"))
+    operation_grid(source, 2, 1, (0, 1, 0, 1, 0, -1),
+                   values=(13510798882111492, -4503599627370497)).Close()
+    operation_grid(target, 1, 1, (0.75, 1, 0, 1, 0, -1)).Close()
+    run(cli, "align", source, target, output, "bilinear")
+    assert gdal.Open(str(output)).ReadRaster() == struct.pack("=d", 0.25)
+
+    source, target, output = (root / f"decimal-{name}.tif" for name in ("source", "target", "output"))
+    reference = operation_grid(source, 8, 2, (0, 0.05, 0, 1, 0, -0.05), values=range(16), no_data=-9999)
+    grid = operation_grid(target, 1, 1, (0.3, 0.1, 0, 1, 0, -0.1))
+    expected = struct.pack("=d", 15)
+    assert warp_grid(reference, grid, "max", gdal.GDT_Float64, -9999).ReadRaster() == expected
+    run(cli, "align", source, target, output, "max")
+    assert gdal.Open(str(output)).ReadRaster() == expected
+
+    source, output = root / "large-pixel-clip.tif", root / "large-pixel-clip-result.tif"
+    operation_grid(source, 4, 1, (1e16, 1, 0, 1, 0, -1), values=[2, 4, 6, 8]).Close()
+    run(cli, "clip", source, output, "--window", "2,0,2,1")
+    result = gdal.Open(str(output))
+    assert result.GetGeoTransform() == (1e16 + 2, 1, 0, 1, 0, -1)
+    assert result.ReadRaster() == struct.pack("=2d", 6, 8)
+    source, output = root / "large-point-clip.tif", root / "large-point-clip-result.tif"
+    original = operation_grid(source, 4, 1, (1e16, 6, 0, 1, 0, -1), point=True, values=[2, 4, 6, 8])
+    assert original.GetGeoTransform() == (1e16, 6, 0, 1, 0, -1)
+    reject(cli, "PixelIsPoint tiepoint", "clip", source, output, "--window", "1,0,2,1")
+    assert not output.exists()
+    print("Grid edges: tiny bilinear weights, Float64 product residual, decimal Max and precise clip publication checked")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", action="append", type=Path)
@@ -943,6 +1170,7 @@ def main():
         verify_cog(root, cli_paths, args.java21, classpath)
         verify_https(root, cli_paths, args.java21, classpath)
         verify_writer(root, cli_paths, args.java21, classpath)
+        verify_operations(root, cli_paths, args.java21, classpath)
 
 
 if __name__ == "__main__":

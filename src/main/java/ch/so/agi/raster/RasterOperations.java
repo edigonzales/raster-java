@@ -1,0 +1,405 @@
+package ch.so.agi.raster;
+
+import static ch.so.agi.raster.CrsCatalog.Compatibility.DIFFERENT;
+import static ch.so.agi.raster.CrsCatalog.Compatibility.MATCH;
+
+import ch.so.agi.raster.RasterGrid.AxisWeights;
+import ch.so.agi.raster.RasterGrid.Bounds;
+import ch.so.agi.raster.RasterGrid.Window;
+import java.io.IOException;
+import java.nio.ByteOrder;
+import java.nio.file.Path;
+import java.util.BitSet;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.function.IntToDoubleFunction;
+
+/** Window-based operations on north-up rasters. Coordinates are in the raster CRS. */
+public final class RasterOperations {
+    public enum Resampling { NEAREST, BILINEAR, MAX }
+
+    private static final int MAX_SAMPLES = Integer.MAX_VALUE - 8;
+    private static final int READ_SIDE = 256;
+
+    private RasterOperations() {}
+
+    /** A read-only result backed by the caller's open source reader. */
+    public static final class Result {
+        private final RasterMetadata metadata;
+        private final RasterReader source;
+        private final RasterWriter.Tiles tiles;
+
+        private Result(RasterMetadata metadata, RasterReader source, RasterWriter.Tiles tiles) {
+            this.metadata = metadata;
+            this.source = source;
+            this.tiles = tiles;
+        }
+
+        public RasterMetadata metadata() {
+            return metadata;
+        }
+
+        public RasterSamples readBands(int column, int row, int width, int height) throws IOException {
+            new Window(column, row, width, height).checkInside(metadata.width(), metadata.height());
+            return tiles.read(column, row, width, height);
+        }
+
+        /** Streams this result to the TIFF writer and protects the backing source from replacement. */
+        public void write(Path target, RasterWriter.Options options) throws IOException {
+            RasterWriter.write(target, metadata, options, tiles, source.localSource());
+        }
+    }
+
+    /** Reads the containing pixel in the source CRS, returning empty for out-of-bounds or invalid data. */
+    public static OptionalDouble sample(RasterReader source, int band, double x, double y) throws IOException {
+        var metadata = source.metadata();
+        if (band < 0 || band >= metadata.bandCount()) {
+            throw new IllegalArgumentException("Band index outside the raster: " + band);
+        }
+        var grid = RasterGrid.from(metadata);
+        int col = grid.column(x), row = grid.row(y);
+        if (col < 0 || row < 0) return OptionalDouble.empty();
+        double value = source.readBand(band, col, row, 1, 1).value(0);
+        return metadata.isValidSample(value) ? OptionalDouble.of(value) : OptionalDouble.empty();
+    }
+
+    /** Confirm coordinate CRS compatibility before sampling, for example with a LAS WKT. */
+    public static OptionalDouble sample(RasterReader source, int band, double x, double y,
+            CrsCatalog catalog, String coordinateWkt) throws IOException {
+        requireCompatible(catalog.compare(source.metadata().geoKeys(), coordinateWkt));
+        return sample(source, band, x, y);
+    }
+
+    public static Result clip(RasterReader source, Bounds bounds) {
+        return clip(source, RasterGrid.from(source.metadata()).snapAndClip(bounds));
+    }
+
+    /** Selects raw samples and preserves band metadata, including for ungeoreferenced rasters. */
+    public static Result clip(RasterReader source, Window window) {
+        var input = source.metadata();
+        window.checkInside(input.width(), input.height());
+        var reference = input.geoReference().map(geo -> {
+            double west = Math.fma(window.column(), geo.stepX(), geo.west());
+            double north = Math.fma(window.row(), geo.stepY(), geo.north());
+            double east = Math.fma(window.width(), geo.stepX(), west);
+            double south = Math.fma(window.height(), geo.stepY(), north);
+            if (!(west < east && north > south && Double.isFinite(east) && Double.isFinite(south))) {
+                throw new IllegalArgumentException("Clipped outer edges are not representable");
+            }
+            return new RasterMetadata.GeoReference(west, north, east, south,
+                    geo.stepX(), geo.stepY(), geo.scaleZ(), geo.offsetZ());
+        });
+        var output = withGrid(input, window.width(), window.height(), reference, input.sampleType(), input.noData());
+        return new Result(output, source,
+                (x, y, w, h) -> source.readBands(window.column() + x, window.row() + y, w, h));
+    }
+
+    public static Result align(RasterReader source, RasterGrid target, Resampling method, CrsCatalog catalog)
+            throws IOException {
+        return align(source, target, method, catalog, OptionalDouble.empty());
+    }
+
+    /**
+     * Aligns raw samples to an explicit compatible target grid.
+     * Bilinear returns Float64. Nearest and max retain the source type.
+     * An empty outputNoData uses the source sentinel, or NaN for floating point.
+     */
+    public static Result align(RasterReader source, RasterGrid target, Resampling method, CrsCatalog catalog,
+            OptionalDouble outputNoData) throws IOException {
+        Objects.requireNonNull(method);
+        var input = source.metadata();
+        var grid = RasterGrid.from(input);
+        var compatibility = catalog.compare(grid.geoKeys(), target.geoKeys());
+        requireCompatible(compatibility);
+        if (compatibility.vertical() != MATCH && grid.geoKeys().shortValue(GeoKeys.VERTICAL).orElse(0) != 0
+                && target.geoKeys().shortValue(GeoKeys.VERTICAL).orElse(0) != 0) {
+            throw new IllegalArgumentException("Cannot establish vertical CRS compatibility");
+        }
+        if (method != Resampling.NEAREST && input.photometricInterpretation() == 2) {
+            throw new IllegalArgumentException("RGB and RGBA support nearest-neighbor alignment");
+        }
+        var type = method == Resampling.BILINEAR ? SampleType.Float64 : input.sampleType();
+        OptionalDouble sentinel = outputNoData.isPresent() ? outputNoData : input.noData();
+        if (sentinel.isEmpty() && type.floatingPoint()) sentinel = OptionalDouble.of(Double.NaN);
+        if (sentinel.isPresent()
+                && !sentinel.equals(OptionalDouble.of(type.parseNoData(Double.toString(sentinel.getAsDouble()))))) {
+            throw new IllegalArgumentException("NoData is not representable in " + type);
+        }
+
+        var ref = target.reference();
+        var geo = new RasterMetadata.GeoReference(ref.west(), ref.north(), ref.east(), ref.south(),
+                ref.stepX(), ref.stepY(), grid.reference().scaleZ(), grid.reference().offsetZ());
+        var output = withGrid(input, target.width(), target.height(), Optional.of(geo), type, sentinel);
+        if (method == Resampling.MAX) {
+            var mapping = MaxMapping.between(grid, target);
+            return new Result(output, source,
+                    (x, y, w, h) -> maximum(source, output, mapping, new Window(x, y, w, h)));
+        }
+        var resampler = new Interpolation(source, grid, target, output, method == Resampling.BILINEAR,
+                outputNoData.isPresent());
+        return new Result(output, source, (x, y, w, h) -> resampler.read(new Window(x, y, w, h)));
+    }
+
+    private static void requireCompatible(CrsCatalog.Comparison comparison) {
+        if (comparison.horizontal() != MATCH) {
+            throw new IllegalArgumentException("Horizontal CRS compatibility is required");
+        }
+        if (comparison.vertical() == DIFFERENT) {
+            throw new IllegalArgumentException("Vertical CRS differs");
+        }
+    }
+
+    private static RasterMetadata withGrid(RasterMetadata input, int width, int height,
+            Optional<RasterMetadata.GeoReference> grid, SampleType type, OptionalDouble noData) {
+        return new RasterMetadata(width, height, ByteOrder.LITTLE_ENDIAN, false, input.bandCount(), type,
+                1, 1, 1, input.photometricInterpretation(),
+                input.alpha(), false, width, height, input.geoKeys(),
+                input.rasterType(), grid, noData, input.bands());
+    }
+
+    private static RasterSamples samples(RasterMetadata metadata, Window window) {
+        long count = (long) window.width() * window.height();
+        if (count > MAX_SAMPLES / metadata.bandCount()) {
+            throw new IllegalArgumentException("Window contains too many samples for a Java array");
+        }
+        return new RasterSamples(metadata.sampleType(), (int) count * metadata.bandCount());
+    }
+
+    private static void missing(RasterSamples samples, RasterMetadata metadata, int index) throws IOException {
+        if (metadata.noData().isEmpty()) {
+            throw new IOException("Invalid output pixel needs an explicit NoData value");
+        }
+        samples.putValue(index, metadata.noData().getAsDouble());
+    }
+
+    private static void checkCollision(RasterMetadata metadata, double value) throws IOException {
+        if (metadata.isNoData(value)) throw new IOException("Valid output sample collides with NoData");
+    }
+
+    private static int readSide(int bands) {
+        return Math.min(READ_SIDE, (int) Math.sqrt(MAX_SAMPLES / bands));
+    }
+
+    private record Interpolation(RasterReader source, RasterGrid input, RasterGrid target, RasterMetadata metadata,
+            boolean bilinear, boolean replaceNoData) {
+        RasterSamples read(Window requested) throws IOException {
+            var output = samples(metadata, requested);
+            // Intersect by target pixel centres. Outside centres receive the missing value.
+            IntToDoubleFunction xs = target::centerX;
+            IntToDoubleFunction ys = row -> -target.centerY(row);
+            var geo = input.reference();
+            int left = firstCenter(xs, requested.column(), requested.right(), geo.west());
+            int right = firstCenter(xs, left, requested.right(), geo.east());
+            int top = firstCenter(ys, requested.row(), requested.bottom(), -geo.north());
+            int bottom = firstCenter(ys, top, requested.bottom(), -geo.south());
+            if (left != requested.column() || right != requested.right()
+                    || top != requested.row() || bottom != requested.bottom()) {
+                for (int i = 0; i < output.size(); i++) missing(output, metadata, i);
+            }
+            if (left < right && top < bottom) {
+                render(new Window(left, top, right - left, bottom - top), requested, output);
+            }
+            return output;
+        }
+
+        private void render(Window part, Window requested, RasterSamples output) throws IOException {
+            int x0 = Math.max(0, column(part.column()));
+            int y0 = Math.max(0, row(part.row()));
+            int x1 = Math.min(input.width() - 1, column(part.right() - 1) + (bilinear ? 1 : 0)) + 1;
+            int y1 = Math.min(input.height() - 1, row(part.bottom() - 1) + (bilinear ? 1 : 0)) + 1;
+            int bands = metadata.bandCount();
+            int side = readSide(bands);
+            if (x1 - x0 > side || y1 - y0 > side) {
+                if (x1 - x0 >= y1 - y0) {
+                    int left = part.width() / 2;
+                    render(new Window(part.column(), part.row(), left, part.height()), requested, output);
+                    render(new Window(part.column() + left, part.row(), part.width() - left, part.height()),
+                            requested, output);
+                } else {
+                    int top = part.height() / 2;
+                    render(new Window(part.column(), part.row(), part.width(), top), requested, output);
+                    render(new Window(part.column(), part.row() + top, part.width(), part.height() - top),
+                            requested, output);
+                }
+                return;
+            }
+            int width = x1 - x0, height = y1 - y0;
+            var pixels = source.readBands(x0, y0, width, height);
+            var inputMetadata = source.metadata();
+            double[] xWeights = bilinear ? new double[4] : null;
+            double[] yWeights = bilinear ? new double[4] : null;
+            double[] values = bilinear ? new double[4] : null;
+            for (int row = part.row(); row < part.bottom(); row++) {
+                AxisWeights vertical = bilinear ? rowWeights(row) : null;
+                int j = (vertical == null ? row(row) : vertical.index()) - y0;
+                int out = ((row - requested.row()) * requested.width() + part.column() - requested.column()) * bands;
+                for (int col = part.column(); col < part.right(); col++, out += bands) {
+                    if (bilinear) {
+                        AxisWeights horizontal = columnWeights(col);
+                        bilinear(pixels, width, height, horizontal.index() - x0, j, horizontal, vertical,
+                                output, out, inputMetadata, values, xWeights, yWeights);
+                    } else {
+                        int in = (j * width + column(col) - x0) * bands;
+                        if (replaceNoData) {
+                            for (int band = 0; band < bands; band++) {
+                                double value = pixels.value(in + band);
+                                if (inputMetadata.isValidSample(value)) {
+                                    checkCollision(metadata, value);
+                                    pixels.copy(in + band, output, out + band, 1);
+                                } else {
+                                    missing(output, metadata, out + band);
+                                }
+                            }
+                        } else {
+                            pixels.copy(in, output, out, bands);
+                        }
+                    }
+                }
+            }
+        }
+
+        private void bilinear(RasterSamples inputSamples, int width, int height, int x, int y,
+                AxisWeights horizontal, AxisWeights vertical,
+                RasterSamples output, int out, RasterMetadata inputMetadata,
+                double[] values, double[] xWeights, double[] yWeights)
+                throws IOException {
+            int bands = metadata.bandCount();
+            for (int band = 0; band < bands; band++) {
+                int count = 0;
+                for (int dy = 0; dy <= 1; dy++) {
+                    int row = y + dy;
+                    if (row >= height) continue;
+                    double wy = dy == 0 ? vertical.lower() : vertical.upper();
+                    if (wy <= 0) continue;
+                    for (int dx = 0; dx <= 1; dx++) {
+                        int col = x + dx;
+                        if (col >= width) continue;
+                        double wx = dx == 0 ? horizontal.lower() : horizontal.upper();
+                        if (wx <= 0) continue;
+                        double value = inputSamples.value((row * width + col) * bands + band);
+                        if (inputMetadata.isValidSample(value)) {
+                            values[count] = value;
+                            xWeights[count] = wx;
+                            yWeights[count++] = wy;
+                        }
+                    }
+                }
+                if (count == 0) {
+                    missing(output, metadata, out + band);
+                } else {
+                    double value = RasterMath.mean(values, xWeights, yWeights, count);
+                    checkCollision(metadata, value);
+                    output.doubles()[out + band] = value;
+                }
+            }
+        }
+
+        private int column(int index) {
+            return bilinear ? columnWeights(index).index() : input.column(target.centerX(index));
+        }
+
+        private int row(int index) {
+            return bilinear ? rowWeights(index).index() : input.row(target.centerY(index));
+        }
+
+        private AxisWeights columnWeights(int index) {
+            return input.columnWeights(target.centerX(index));
+        }
+
+        private AxisWeights rowWeights(int index) {
+            return input.rowWeights(target.centerY(index));
+        }
+
+        private static int firstCenter(IntToDoubleFunction centres, int first, int end, double boundary) {
+            while (first < end) {
+                int mid = first + (end - first) / 2;
+                if (centres.applyAsDouble(mid) < boundary) first = mid + 1;
+                else end = mid;
+            }
+            return first;
+        }
+    }
+
+    /** Target-cell indices of the source's north-west edge, and fine cells per target cell. */
+    private record MaxMapping(long x, long y, int factorX, int factorY, int sourceWidth, int sourceHeight) {
+        static MaxMapping between(RasterGrid source, RasterGrid target) {
+            var from = source.reference();
+            var to = target.reference();
+            return new MaxMapping(offset(target.columnPosition(from.west()), from.west(), to.west(), to.stepX()),
+                    offset(target.rowPosition(from.north()), from.north(), to.north(), to.stepY()),
+                    factor(to.stepX() / from.stepX()), factor(to.stepY() / from.stepY()),
+                    source.width(), source.height());
+        }
+
+        private static int factor(double ratio) {
+            double rounded = Math.rint(ratio);
+            if (!(rounded >= 1 && rounded <= Integer.MAX_VALUE && RasterMath.near(ratio, rounded))) {
+                throw new IllegalArgumentException("Max requires an integer resolution factor in both axes");
+            }
+            return (int) rounded;
+        }
+
+        private static long offset(double index, double coordinate, double origin, double step) {
+            double rounded = Math.rint(index);
+            double expected = Math.fma(rounded, step, origin);
+            double tolerance = 4 * Math.max(Math.max(Math.ulp(coordinate), Math.ulp(origin)),
+                    Math.abs(rounded) * Math.ulp(step));
+            if (!(Math.abs(rounded) <= 0x1p53 && Double.isFinite(expected)
+                    && Math.abs(coordinate - expected) <= Math.min(tolerance, Math.abs(step) * 1e-6))) {
+                throw new IllegalArgumentException("Max requires compatible grid origins");
+            }
+            return (long) rounded;
+        }
+
+        private static int clippedFine(int targetEdge, long offset, int factor, int sourceSize) {
+            long position = targetEdge - offset;
+            if (position <= 0) return 0;
+            if (position > (sourceSize - 1L) / factor) return sourceSize;
+            return (int) (position * factor);
+        }
+    }
+
+    private static RasterSamples maximum(RasterReader source, RasterMetadata metadata, MaxMapping map,
+            Window target) throws IOException {
+        var output = samples(metadata, target);
+        var seen = new BitSet(output.size());
+        int left = MaxMapping.clippedFine(target.column(), map.x, map.factorX, map.sourceWidth);
+        int right = MaxMapping.clippedFine(target.right(), map.x, map.factorX, map.sourceWidth);
+        int top = MaxMapping.clippedFine(target.row(), map.y, map.factorY, map.sourceHeight);
+        int bottom = MaxMapping.clippedFine(target.bottom(), map.y, map.factorY, map.sourceHeight);
+        int bands = metadata.bandCount();
+        int side = readSide(bands);
+        var original = source.metadata();
+        for (int y = top; y < bottom;) {
+            int height = Math.min(side, bottom - y);
+            for (int x = left; x < right;) {
+                int width = Math.min(side, right - x);
+                var samples = source.readBands(x, y, width, height);
+                for (int row = 0; row < height; row++) {
+                    int targetRow = (int) (map.y + (y + row) / map.factorY - target.row());
+                    for (int col = 0; col < width; col++) {
+                        int targetCol = (int) (map.x + (x + col) / map.factorX - target.column());
+                        int in = (row * width + col) * bands;
+                        int out = (targetRow * target.width() + targetCol) * bands;
+                        for (int band = 0; band < bands; band++, in++, out++) {
+                            double value = samples.value(in);
+                            if (original.isValidSample(value)
+                                    && (!seen.get(out) || Double.compare(value, output.value(out)) > 0)) {
+                                samples.copy(in, output, out, 1);
+                                seen.set(out);
+                            }
+                        }
+                    }
+                }
+                x += width;
+            }
+            y += height;
+        }
+        for (int i = 0; i < output.size(); i++) {
+            if (seen.get(i)) checkCollision(metadata, output.value(i));
+            else missing(output, metadata, i);
+        }
+        return output;
+    }
+}

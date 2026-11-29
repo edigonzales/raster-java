@@ -778,3 +778,119 @@ und anschliessendes Vereinfachungsreview bestanden am selben Stand.
 147 666 Bytes, das ARM64-Native-Binary 30 926 888 Bytes. Wörtliche
 XML-Zeilenenden in externen GDAL-Bandbeschreibungen unterliegen der
 Standardnormalisierung von XML 1.0.
+
+## R5 – Sampling, Clip und Grid-Alignment (29.11.2026)
+
+Ausgangscommit `f5ac053` auf `codex/r1-r5` mit sauberem Index und
+Arbeitsbaum. `RasterGrid` verwendet die äusseren Kanten aus dem
+GeoTIFF-Modell. `sample-world`, `clip` und `align` verwenden dieselben
+öffentlichen Operationen wie der Java-21-Verbraucher. Der Clip übersetzt
+Ausgabefenster in Quellfenster. Für das Resampling liest die Bibliothek
+pro Teilfenster bis zu 256×256 Quellpixel, bei grosser Bandzahl gelten
+zusätzlich die Java-Arraygrenzen. Resultate können direkt an den
+TIFF-/COG-Writer übergeben werden. Der Aufrufer behält den Reader und
+kann unabhängige Fenster parallel lesen.
+
+`HagDem`, `GeoTiffOutput`, `GroundGridTest` und die PDAL-/GDAL-Prüfungen
+in pointcloud-java lieferten die halb-offenen Rastergrenzen, die
+Rohwertpräzision und den Umgang mit unbekanntem vertikalem CRS.
+[pointcloud-java@a257d86](https://github.com/edigonzales/pointcloud-java/tree/a257d86c4a4ef3a8a02f44a04574a67a5598bab8)
+
+In terrainvis waren `RasterMetadata`, `GridAlignment`, `RenderGridAligner`,
+`RenderPipeline`, `GeoToolsCogRasterSource` und `TilePlanner` samt
+Integrationstests die Referenz für BBOX-Snapping, ausgerichtete
+Auflösungen, verschobene Ausschnitte und Fensterzugriff. Max verarbeitet
+auch teilweise belegte Randzellen und gibt für vollständig unbelegte
+Zellen NoData aus. Die Hop-Semantiktests dienten zur Prüfung einer
+eindeutigen Sentinel-Behandlung und der CRS-Grenze.
+[terrainvis@1869a98](https://github.com/edigonzales/terrainvis/tree/1869a9892fa5512038cd0e3e4a2706c2f4a09359)
+[Hop RasterSemanticsTest](https://github.com/edigonzales/hop-raster-type-plugin/blob/da8221632e41ed33881f8e35e3b87e5a7783379e/hop-raster-geotools/src/test/java/ch/so/agi/hop/raster/geotools/RasterSemanticsTest.java)
+
+### Abnahme
+
+- Auf macOS 15.8.1 ARM64, Apple M1 mit 16 GiB RAM und GraalVM CE 25.2.4
+  (JDK 25.0.4+7), bestanden `./gradlew clean check`,
+  `./gradlew installDist`, `./gradlew nativeCompile` und
+  `./gradlew nativeTest`. Je 78 erfolgreiche JVM- und Native-Tests
+  einschliesslich der bisherigen Lese- und Writer-Verträge.
+- `src/test/reference/verify.py` bestand mit dem gebauten JAR unter
+  Temurin 21.0.7+6, der installierten JVM-CLI und dem tatsächlichen
+  ARM64-Native-Binary gegen GDAL 3.13.3. Alle drei Produkte prüften
+  HAG-artiges Sampling mit WKT, Randwerte und ungültige Punkte und
+  schrieben je acht Resultate aus HTTP-Quellen als validierte COGs.
+  Die Resultate deckten Pixel- und BBOX-Clip, Float64-Bilinear,
+  NoData-Renormalisierung, UInt32-Nearest, Max mit Teilüberlappung
+  sowie RGBA-Clip und -Nearest ab. Verglichen wurden Werte, Datentyp,
+  Grid, CRS, PixelIsPoint, Alpha und Bandmetadaten.
+- Die GDAL-Warp-Referenz für Max deckte übereinstimmende überlappende
+  Zellen ab. Im Referenzfall setzt GDAL am äusseren Rand teilweise
+  benachbarte Werte fort. Raster Java aggregiert ausschliesslich
+  Feinpixel innerhalb der Zielzelle und verwendet ausserhalb NoData.
+  Diese Zellen und Bilinear mit ausgeschlossenen Nachbarn wurden gegen
+  analytische Werte geprüft. Pixel-Clips mit sehr grossem Ursprung
+  wurden zusätzlich mit GDAL geöffnet. Nicht exakt darstellbare
+  PixelIsPoint-Ursprünge und inkompatible CRS lieferten klare Fehler.
+- Die R4-Grenzprüfung schrieb erneut ein BigTIFF über 4 GiB.
+  Der separate öffentliche Solothurner HTTPS-COG-Vergleich bestand.
+  `./gradlew dependencies --configuration runtimeClasspath`, `jdeps`,
+  `file`, `otool -L` und die Lizenzvergleiche liefen erfolgreich.
+  Aircompressor 2.0.3 bleibt die einzige externe Runtime-Dependency.
+  Die Module sind `java.base,java.net.http,java.xml,jdk.unsupported`.
+  Das Binary bindet macOS-Systembibliotheken. Für Linux x86_64 steht
+  der CI-Lauf für diese Revision aus.
+
+### Performance
+
+Der lokale Vergleich verwendet dieselben warmen R0-Arbeitslasten,
+Temurin 25.0.3+9, GraalVM CE 25.2.4 und dieselbe M1-Hardware.
+Sieben frische Prozesse pro Variante nach einem ungemessenen Lauf.
+Wandzeit in ms als Median [min–max], maximaler RSS in MiB.
+
+| Lokal | JVM ms [min–max] | Native ms [min–max] | Peak RSS JVM / Native |
+|---|---:|---:|---:|
+| R0 `info` | 42.28 [41.44–52.39] | 6.55 [6.37–7.52] | 38.38 / 5.42 |
+| R5 `info` | 48.92 [48.59–55.25] | 7.26 [6.84–8.03] | 39.47 / 7.31 |
+| R0 32×32 | 49.02 [48.77–52.00] | 10.18 [10.09–10.23] | 38.81 / 5.78 |
+| R5 32×32 | 54.60 [54.09–61.07] | 10.94 [10.37–11.07] | 40.34 / 7.28 |
+| R0 2048×1536 | 120.03 [118.43–120.97] | 70.14 [69.92–75.77] | 52.16 / 17.88 |
+| R5 2048×1536 | 127.95 [125.05–161.09] | 73.59 [71.54–80.71] | 55.22 / 20.02 |
+
+Das grosse Lesefenster erreichte 99.98 / 171.08 MiB/s in R0 und
+93.78 / 163.06 MiB/s in R5 (JVM / Native). Die Mediane liegen nahe an
+R4. `info` verarbeitet seit R0 zusätzliche GeoTIFF-Metadaten und
+interne Overviews.
+
+Die grosse R5-Arbeitslast aggregierte das 8193×4097-Float32-Raster
+aus R4 (134 266 884 Rohbytes) mit ganzzahligen 2×2-Faktoren auf
+4097×2049 Pixel. Gemessen wurde die vollständige Verarbeitung mit
+`align input.tif target.tif aligned.tif max --compression deflate
+--predictor 3` und `-Xmx64m`. GDAL bestätigte Zielgrid, NoData und
+mehrere Maxima aus Rohpixeln der Quelle einschliesslich der
+letzten Teilzelle. Die Ausgaben umfassten je 13 985 807 Bytes.
+Drei frische, gemessene Prozesse nach einem ungemessenen Lauf
+pro Variante mit warmem Dateicache.
+
+| Max und Ausgabe | Median ms [min–max] | Durchsatz MiB/s | Peak RSS MiB |
+|---|---:|---:|---:|
+| JVM | 2668.11 [2660.85–2672.00] | 47.99 | 94.08 |
+| Native | 2934.11 [2929.48–3020.45] | 43.64 | 24.97 |
+
+### Abschluss
+
+Der erste unabhängige Review fand Rundungsfehler bei kleinen
+Bilinear-Gewichten, kompensierten Float64-Produkten, der Max-Ausrichtung
+nahe null und der Publikation sehr grosser PixelIsPoint-Koordinaten.
+Er fand ausserdem eine unnötige Zentrenprüfung im Pixel-Clip. Die
+Korrekturen wurden durch den Vereinfachungsreview bestätigt.
+Eine weitere Review-Schleife prüfte unterlaufende positive
+Bilinear-Gewichte. Die Operation verwendet pro Achse direkte
+Abstände, lässt die Faktoren getrennt und akkumuliert seltene
+Unter- und Überläufe mit Dezimalarithmetik. Der schnelle Pfad
+kompensiert die gewichteten Produkte und Summen. Die erneute
+Pflichtabnahme und Messung bestanden. Der abschliessende
+unabhängige Review und das anschliessende Vereinfachungsreview
+bestanden am selben Stand.
+
+Der kumulative Diff ab dem gemergten R0 `3bd1a1d` wurde geprüft.
+Das Library-JAR umfasst 173 386 Bytes, das macOS-ARM64-Binary
+30 993 112 Bytes. Die Java-Mindestversion bleibt 21.

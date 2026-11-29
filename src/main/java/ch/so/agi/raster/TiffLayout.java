@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.OptionalDouble;
 import java.util.TreeMap;
 
 /** IFDs and external values before tile data, adapted from the MIT-licensed Hop CogTiff. */
@@ -218,6 +219,9 @@ final class TiffLayout {
             double y = point ? grid.centerY(0) : grid.north();
             var written = TiffDirectory.grid(metadata.width(), metadata.height(), metadata.rasterType(),
                     x, y, grid.stepX(), grid.stepY(), grid.scaleZ(), grid.offsetZ());
+            if (point && (grid.west() != written.west() || grid.north() != written.north())) {
+                throw new IOException("PixelIsPoint tiepoint cannot encode the requested origin exactly");
+            }
             if (!TiffDirectory.sameGrid(grid, written)) throw new IOException("Inconsistent GeoTIFF grid");
             fields.put(PIXEL_SCALE, doubles(grid.stepX(), -grid.stepY(), grid.scaleZ()));
             fields.put(TIEPOINT, doubles(0, 0, 0, x, y, grid.offsetZ()));
@@ -235,7 +239,7 @@ final class TiffLayout {
         if (metadata.noData().isPresent()) {
             double sentinel = metadata.noData().getAsDouble();
             String text = Double.toString(sentinel);
-            if (!metadata.noData().equals(TiffDirectory.parseNoData(text, metadata.sampleType()))) {
+            if (!metadata.noData().equals(OptionalDouble.of(metadata.sampleType().parseNoData(text)))) {
                 throw new IOException("GDAL_NODATA is not representable in " + metadata.sampleType());
             }
             fields.put(NODATA, ascii(text.getBytes(StandardCharsets.US_ASCII)));

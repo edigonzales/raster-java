@@ -1,6 +1,6 @@
 # Raster Java
 
-**Status** — R4 auf macOS ARM64 abgenommen.
+**Status** — R5 auf macOS ARM64 abgenommen.
 
 Schlanke Java-Bibliothek für numerische Georaster. Der Reader liest lokale
 Classic TIFFs und BigTIFFs auch über HTTP(S), mit Strips oder Tiles, beiden Byte-Reihenfolgen
@@ -134,6 +134,75 @@ veröffentlicht eine neue Datei atomar per Hardlink. Explizites
 Ziel werden auch Symlinks und Hardlinks erkannt. Das Dateisystem muss
 die für die gewählte Publikation erforderliche Operation unterstützen.
 
+### Sampling, Clip und Grid-Alignment
+
+`RasterGrid` verwendet äussere Pixelecken und eine negative Y-Schrittweite.
+X umfasst `[west, east)`, Y umfasst `(south, north]`. An einer inneren
+Kante gehört die Koordinate zum östlichen bzw. südlichen Pixel. Die
+Pixelzentren müssen in der Koordinatengenauigkeit des Grids darstellbar
+und unterscheidbar sein.
+
+Für HAG liefert `sample` den Rohwert der enthaltenden Zelle als
+`OptionalDouble`. Ausserhalb des Rasters, bei NoData, NaN oder
+Unendlichkeit ist das Resultat leer. Mit einem LAS-WKT prüft die Methode
+zusätzlich die CRS-Kompatibilität.
+
+```java
+try (var dem = RasterReader.open(Path.of("dem.tif"))) {
+    var ground = RasterOperations.sample(dem, 0, x, y, CrsCatalog.load(), lasWkt);
+}
+```
+
+Für terrainvis kann dieselbe Quelle auf ein Zielgrid ausgerichtet werden.
+Die Operation hält den Reader des Aufrufers offen und erzeugt
+unabhängig lesbare Ausgabefenster. Der Writer kann sie direkt übernehmen.
+
+```java
+try (var fine = RasterReader.open(Path.of("fine.tif"));
+     var reference = RasterReader.open(Path.of("reference.tif"))) {
+    var target = RasterGrid.from(reference.metadata());
+    var aligned = RasterOperations.align(fine, target, RasterOperations.Resampling.MAX, CrsCatalog.load());
+    aligned.write(Path.of("aligned.tif"), RasterWriter.Options.DEFAULT);
+}
+```
+
+`RasterOperations.clip` übernimmt ein Pixel-Window oder eine BBOX in
+den Koordinaten des Rasters. BBOX-Clip schneidet zuerst am Rasterrand ab
+und nimmt alle Pixel mit positiver Überlappung auf. Eine leere
+Schnittmenge führt zu einem Fehler. Pixel-Clip funktioniert auch bei
+Rastern ohne GeoTIFF-Grid und übernimmt alle Rohwerte und Bandmetadaten.
+Bei einem vorhandenen Grid müssen die neuen Aussenecken darstellbar sein.
+Ein PixelIsPoint-Export wird abgelehnt, wenn die Tiepoint-Kodierung die
+gewünschte Ursprungsecke verschieben würde.
+
+Alignment verwendet Abmessungen, Ecken und Schritte des Zielgrids.
+Pixelkonvention, Rohwerteinheiten, GeoKeys und Bandmetadaten stammen
+aus der Quelle. Die horizontalen CRS müssen nach dem CRS-Katalog
+übereinstimmen. Abweichende bekannte Höhen-CRS führen zum Fehler.
+Wie bei HAG darf ein fehlendes Höhen-CRS unbekannt bleiben.
+
+- Nearest übernimmt das Pixel, das das Zielzentrum enthält. In der
+  Originalrepräsentation bleiben auch die Bits ungültiger Quellenwerte
+  erhalten. Ein expliziter Ausgabesentinel ersetzt ungültige Werte.
+- Bilinear interpoliert zwischen den Pixelzentren in Float64. Es
+  berücksichtigt nur gültige Nachbarn mit positivem Gewicht und
+  renormalisiert am Rand und bei NoData.
+- Max übernimmt den grössten gültigen Rohwert einer Zielzelle. Die
+  Auflösungsverhältnisse müssen ganzzahlig sein und beide Ursprünge
+  müssen auf dem groben Raster liegen. Eine teilweise bedeckte Zelle
+  verwendet die verfügbaren Feinpixel. Die ursprüngliche Sample-Breite
+  bleibt erhalten.
+
+Bei numerischen Operationen gelten NaN, Unendlichkeit und der
+deklarierte Sentinel als ungültig. Band-Scale, Band-Offset und
+GeoTIFF-Z-Abbildung bleiben Metadaten. Die Rohwerte bestimmen
+Interpolation und Max, auch bei einem negativen Scale. Die Ausgabe
+verwendet den Quellen-Sentinel oder bei Gleitkomma NaN, sofern kein
+expliziter Sentinel angegeben ist. Bei ungültigen Integer-Ausgabepixeln
+braucht der Aufruf einen darstellbaren Sentinel. Eine Kollision eines
+gültigen Ergebnisses mit diesem Sentinel führt zum Fehler. RGB/RGBA
+unterstützen Clip und Nearest.
+
 ## CLI und Build
 
 Setze `JAVA_HOME` für den Build auf GraalVM 25 und stelle den plattformspezifischen
@@ -154,6 +223,9 @@ build/native/nativeCompile/raster stats input.tif --overview 0 --window 50,100,1
 build/install/raster/bin/raster crs EPSG:2056
 build/native/nativeCompile/raster compare-crs input.tif --wkt coordinates.wkt
 build/native/nativeCompile/raster translate input.tif output.tif --cog --compression zstd --predictor 3
+build/native/nativeCompile/raster sample-world input.tif --xy 2607400.25,1228500.5
+build/native/nativeCompile/raster clip input.tif cut.tif --window 100,200,32,16
+build/native/nativeCompile/raster align input.tif reference.tif aligned.tif max --nodata -9999
 ```
 
 `sample` und `stats` akzeptieren optional `--band` mit einem nullbasierten
@@ -173,6 +245,10 @@ Exit-Code 1.
 `--tile <Breite>,<Höhe>`. `--cog` schaltet die COG-Ausgabe ein und
 `--overview nearest|average` wählt deren Resampling. `--replace`
 erlaubt das Überschreiben eines bestehenden Ziels.
+`clip` und `align` verwenden dieselben Writer-Optionen. `align` nimmt
+`nearest`, `bilinear` oder `max` und optional `--nodata` vor den
+Writer-Optionen entgegen. `sample-world` akzeptiert eine nullbasierte
+Bandnummer und optional eine WKT-Datei für die CRS-Prüfung.
 
 ## Koordinatenreferenzsysteme
 

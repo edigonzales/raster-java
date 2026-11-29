@@ -3,7 +3,6 @@ package ch.so.agi.raster;
 import static ch.so.agi.raster.TiffTags.*;
 
 import java.io.IOException;
-import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -13,7 +12,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -266,13 +264,9 @@ final class TiffDirectory {
     }
 
     static boolean sameGrid(RasterMetadata.GeoReference first, RasterMetadata.GeoReference second) {
-        return sameEdge(first.west(), second.west()) && sameEdge(first.east(), second.east())
-                && sameEdge(first.north(), second.north()) && sameEdge(first.south(), second.south())
-                && sameEdge(first.scaleZ(), second.scaleZ()) && sameEdge(first.offsetZ(), second.offsetZ());
-    }
-
-    private static boolean sameEdge(double first, double second) {
-        return Math.abs(first - second) <= 4 * Math.max(Math.ulp(first), Math.ulp(second));
+        return RasterMath.near(first.west(), second.west()) && RasterMath.near(first.east(), second.east())
+                && RasterMath.near(first.north(), second.north()) && RasterMath.near(first.south(), second.south())
+                && RasterMath.near(first.scaleZ(), second.scaleZ()) && RasterMath.near(first.offsetZ(), second.offsetZ());
     }
 
     private Image image(RasterMetadata.RasterType inheritedType) throws IOException {
@@ -565,43 +559,7 @@ final class TiffDirectory {
         if (field.count < 2 || field.count > 128) {
             throw new IOException("Invalid GDAL_NODATA length");
         }
-        return parseNoData(asciiTag(field, NODATA), type);
-    }
-
-    static OptionalDouble parseNoData(String text, SampleType type) throws IOException {
-        String value = text.strip().toLowerCase(Locale.ROOT);
-        try {
-            if (!type.floatingPoint()) {
-                long sentinel = new BigDecimal(value).longValueExact();
-                long min = switch (type) {
-                    case Int8 -> Byte.MIN_VALUE;
-                    case Int16 -> Short.MIN_VALUE;
-                    case Int32 -> Integer.MIN_VALUE;
-                    default -> 0;
-                };
-                int bits = type.bytes() * Byte.SIZE;
-                long max = ((1L << bits) - 1) + min;
-                if (sentinel < min || sentinel > max) throw new NumberFormatException(value);
-                return OptionalDouble.of(sentinel);
-            }
-            return OptionalDouble.of(switch (value) {
-                case "nan", "+nan", "-nan" -> Double.NaN;
-                case "inf", "+inf", "infinity", "+infinity" -> Double.POSITIVE_INFINITY;
-                case "-inf", "-infinity" -> Double.NEGATIVE_INFINITY;
-                default -> {
-                    if (!value.matches("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:e[+-]?[0-9]+)?")) {
-                        throw new NumberFormatException(value);
-                    }
-                    double number = type == SampleType.Float32 ? Float.parseFloat(value) : Double.parseDouble(value);
-                    if (!Double.isFinite(number)) {
-                        throw new NumberFormatException(value);
-                    }
-                    yield number;
-                }
-            });
-        } catch (NumberFormatException | ArithmeticException e) {
-            throw new IOException("Invalid GDAL_NODATA value for " + type, e);
-        }
+        return OptionalDouble.of(type.parseNoData(asciiTag(field, NODATA)));
     }
 
     private List<RasterMetadata.BandMetadata> bandMetadata(int bands) throws IOException {

@@ -2,8 +2,6 @@ package ch.so.agi.raster;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
-import java.math.BigDecimal;
-import java.math.MathContext;
 import java.nio.channels.FileChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -59,7 +57,7 @@ public final class RasterWriter {
         write(target, metadata, options, source, null);
     }
 
-    private static void write(Path target, RasterMetadata metadata, Options options, Tiles source,
+    static void write(Path target, RasterMetadata metadata, Options options, Tiles source,
             LocalTiffSource input) throws IOException {
         checkInterrupted();
         Objects.requireNonNull(source);
@@ -161,16 +159,19 @@ public final class RasterWriter {
 
     private static void checkTarget(Path target, LocalTiffSource input, Options options) throws IOException {
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-            if (input != null && Files.exists(target)) {
-                Object targetKey = Files.readAttributes(target, BasicFileAttributes.class).fileKey();
-                if ((input.fileKey() != null && input.fileKey().equals(targetKey))
-                        || (Files.exists(input.path()) && Files.isSameFile(input.path(), target))) {
-                    throw new IOException("TIFF input and output identify the same file");
-                }
-            }
+            checkAlias(target, input);
             if (!options.replaceExisting) {
                 throw new FileAlreadyExistsException(target.toString(), null, "TIFF output already exists");
             }
+        }
+    }
+
+    static void checkAlias(Path target, LocalTiffSource input) throws IOException {
+        if (input == null || !Files.exists(target)) return;
+        Object targetKey = Files.readAttributes(target, BasicFileAttributes.class).fileKey();
+        if ((input.fileKey() != null && input.fileKey().equals(targetKey))
+                || (Files.exists(input.path()) && Files.isSameFile(input.path(), target))) {
+            throw new IOException("TIFF input and output identify the same file");
         }
     }
 
@@ -300,23 +301,7 @@ public final class RasterWriter {
             target.putValue(index, metadata.noData().orElse(Double.NaN));
             return;
         }
-        double sum = values[0], correction = 0;
-        double min = sum, max = sum;
-        for (int i = 1; i < count; i++) {
-            double value = values[i], next = sum + value;
-            correction += Math.abs(sum) >= Math.abs(value) ? (sum - next) + value : (value - next) + sum;
-            sum = next;
-            min = Math.min(min, value);
-            max = Math.max(max, value);
-        }
-        double mean = (sum + correction) / count;
-        if (!Double.isFinite(mean)) {
-            // Fall back only when the intermediate sum exceeds Float64's range.
-            BigDecimal exact = new BigDecimal(values[0]);
-            for (int i = 1; i < count; i++) exact = exact.add(new BigDecimal(values[i]));
-            mean = exact.divide(BigDecimal.valueOf(count), MathContext.DECIMAL128).doubleValue();
-        }
-        mean = Math.clamp(mean, min, max);
+        double mean = RasterMath.mean(values, count);
         target.putValue(index, metadata.sampleType().floatingPoint() ? mean : Math.rint(mean));
         if (metadata.isNoData(target.value(index))) throw new IOException("Overview average collides with NoData");
     }

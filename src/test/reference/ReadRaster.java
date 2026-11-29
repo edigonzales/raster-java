@@ -1,6 +1,8 @@
 import ch.so.agi.raster.CrsCatalog;
 import ch.so.agi.raster.GeoKeys;
+import ch.so.agi.raster.RasterGrid;
 import ch.so.agi.raster.RasterMetadata;
+import ch.so.agi.raster.RasterOperations;
 import ch.so.agi.raster.RasterReader;
 import ch.so.agi.raster.RasterSamples;
 import ch.so.agi.raster.RasterWriter;
@@ -22,6 +24,7 @@ class ReadRaster {
         if (Runtime.version().feature() != 21) {
             throw new IllegalStateException("Java 21 required, got " + Runtime.version());
         }
+        if (operation(args)) return;
         if (args[0].equals("--write")) {
             boolean cog = Boolean.parseBoolean(args[6]);
             var options = new RasterWriter.Options(RasterWriter.Container.valueOf(args[3]), cog,
@@ -65,6 +68,46 @@ class ReadRaster {
             }
             writeSamples(output, all);
         }
+    }
+
+    private static boolean operation(String[] args) throws IOException {
+        switch (args[0]) {
+            case "--sample-world" -> {
+                try (var reader = open(args[1])) {
+                    double x = Double.parseDouble(args[2]), y = Double.parseDouble(args[3]);
+                    var value = RasterOperations.sample(reader, 0, x, y, CrsCatalog.load(),
+                            Files.readString(Path.of(args[4])));
+                    System.out.println(value.isPresent() ? Double.toString(value.getAsDouble()) : "invalid");
+                }
+            }
+            case "--clip-window", "--clip-bounds" -> {
+                try (var reader = open(args[1])) {
+                    var result = args[0].equals("--clip-window")
+                            ? RasterOperations.clip(reader, new RasterGrid.Window(Integer.parseInt(args[3]),
+                                    Integer.parseInt(args[4]), Integer.parseInt(args[5]), Integer.parseInt(args[6])))
+                            : RasterOperations.clip(reader, new RasterGrid.Bounds(Double.parseDouble(args[3]),
+                                    Double.parseDouble(args[4]), Double.parseDouble(args[5]), Double.parseDouble(args[6])));
+                    result.write(Path.of(args[2]), operationOptions());
+                }
+            }
+            case "--align" -> {
+                try (var source = open(args[1]); var reference = open(args[2])) {
+                    var method = RasterOperations.Resampling.valueOf(args[4]);
+                    var noData = args.length > 5 ? OptionalDouble.of(Double.parseDouble(args[5]))
+                            : OptionalDouble.empty();
+                    var result = RasterOperations.align(source, RasterGrid.from(reference.metadata()), method,
+                            CrsCatalog.load(), noData);
+                    result.write(Path.of(args[3]), operationOptions());
+                }
+            }
+            default -> { return false; }
+        }
+        return true;
+    }
+
+    private static RasterWriter.Options operationOptions() {
+        return new RasterWriter.Options(RasterWriter.Container.AUTO, true, TiffCompression.DEFLATE, 1, 16, 16,
+                RasterWriter.Overview.NEAREST, false);
     }
 
     private static void writeLarge(Path target, RasterWriter.Container container) throws IOException {
