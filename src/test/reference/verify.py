@@ -184,7 +184,8 @@ def verify_variants(root, cli_paths, java21, classpath):
         ("UInt32", "I", gdal.GDT_UInt32, 3, "LZW", 2, True, False, "BIG", True, "MINISBLACK", None),
         ("Int32", "i", gdal.GDT_Int32, 2, "DEFLATE", 2, False, True, "LITTLE", False, "MINISBLACK", None),
         ("Float32", "f", gdal.GDT_Float32, 3, "LZW", 3, True, False, "LITTLE", True, "MINISBLACK", None),
-        ("Float64", "d", gdal.GDT_Float64, 2, "DEFLATE", 3, True, False, "BIG", False, "MINISBLACK", None),
+        # GDAL 3.8.4 can byte-swap Predictor 3 values when writing big-endian TIFFs.
+        ("Float64", "d", gdal.GDT_Float64, 2, "DEFLATE", 3, True, False, "LITTLE", False, "MINISBLACK", None),
         ("Float64", "d", gdal.GDT_Float64, 2, "ZSTD", 3, False, True, "LITTLE", True, "MINISBLACK", None),
     )
     codecs = {"NONE": 1, "LZW": 5, "DEFLATE": 8, "ZSTD": 50000}

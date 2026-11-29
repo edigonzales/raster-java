@@ -836,8 +836,7 @@ eindeutigen Sentinel-Behandlung und der CRS-Grenze.
   `file`, `otool -L` und die Lizenzvergleiche liefen erfolgreich.
   Aircompressor 2.0.3 bleibt die einzige externe Runtime-Dependency.
   Die Module sind `java.base,java.net.http,java.xml,jdk.unsupported`.
-  Das Binary bindet macOS-Systembibliotheken. Für Linux x86_64 steht
-  der CI-Lauf für diese Revision aus.
+  Das Binary bindet macOS-Systembibliotheken.
 
 ### Performance
 
@@ -894,3 +893,14 @@ bestanden am selben Stand.
 Der kumulative Diff ab dem gemergten R0 `3bd1a1d` wurde geprüft.
 Das Library-JAR umfasst 173 386 Bytes, das macOS-ARM64-Binary
 30 993 112 Bytes. Die Java-Mindestversion bleibt 21.
+
+### Linux x86_64 in GitHub Actions
+
+Im [ersten PR-Lauf](https://github.com/edigonzales/raster-java/actions/runs/46226573411)
+bestanden Gradle-Build, JVM- und Native-Tests sowie die Link-Prüfung.
+Im GDAL-Referenztest lieferten zwei Float64-Maximalwerte der Big-Endian-Fixture
+mit Predictor 3 NaN. [GDAL 3.8.4](https://github.com/OSGeo/gdal/blob/v3.8.4/autotest/gcore/tiff_write.py)
+verwendet für seinen Predictor-3-Schreibtest ebenfalls die native Byte-Reihenfolge.
+Die DEFLATE-Fixture wird jetzt als Little-Endian erzeugt. Der bitgenaue
+Wertevergleich, beide Statistikprüfungen und der unabhängige JVM- und
+Native-Test für Big-Endian mit Predictor 3 bleiben erhalten.
