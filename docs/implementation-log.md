@@ -904,3 +904,17 @@ verwendet für seinen Predictor-3-Schreibtest ebenfalls die native Byte-Reihenfo
 Die DEFLATE-Fixture wird jetzt als Little-Endian erzeugt. Der bitgenaue
 Wertevergleich, beide Statistikprüfungen und der unabhängige JVM- und
 Native-Test für Big-Endian mit Predictor 3 bleiben erhalten.
+
+Im [zweiten PR-Lauf](https://github.com/edigonzales/raster-java/actions/runs/46227234628)
+bestanden beide Float64-Fixtures. Der nachfolgende CRS-Vergleich lieferte
+mit PROJ 9.4 `UNKNOWN` für EPSG:2056 in WKT2. Die ältere PROJ-Ausgabe
+verwendet andere Namen für dieselben EPSG-Parameter 8813 und 8815.
+`Wkt` gleicht diese beiden Namen nur bei passender Parameter-ID ab und
+prüft weiterhin Projektionswerte, Einheiten und Struktur.
+Der neue Regressionstest deckt die ältere Ausgabe und falsche Parameter
+ab. Auf macOS ARM64 bestanden `./gradlew clean check`, `./gradlew
+installDist`, `./gradlew nativeCompile` und `./gradlew nativeTest`
+mit je 79 JVM- und Native-Tests. Der vollständige `verify.py`-Lauf mit
+GDAL 3.8.5 / PROJ 9.4.1 und mit GDAL 3.13.3 bestand für den
+Java-21-Verbraucher und beide CLIs. Unabhängiger Review und anschliessender
+Vereinfachungsreview bestanden am selben Arbeitsstand.

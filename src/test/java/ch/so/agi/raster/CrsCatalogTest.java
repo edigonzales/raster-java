@@ -47,6 +47,35 @@ class CrsCatalogTest {
     }
 
     @Test
+    void identifiesLv95WithOlderWkt2ParameterNamesAndChecksTheirSemantics() throws IOException {
+        // PROJ 9.4 names parameters 8813 and 8815 differently from the embedded catalogue.
+        String wkt = """
+                PROJCRS["CH1903+ / LV95",
+                  BASEGEOGCRS["CH1903+",DATUM["CH1903+",ELLIPSOID["Bessel 1841",6377397.155,299.1528128,LENGTHUNIT["metre",1]]],
+                    PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4150]],
+                  CONVERSION["Swiss Oblique Mercator 1995",METHOD["Hotine Oblique Mercator (variant B)",ID["EPSG",9815]],
+                    PARAMETER["Latitude of projection centre",46.9524055555556,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8811]],
+                    PARAMETER["Longitude of projection centre",7.43958333333333,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8812]],
+                    PARAMETER["Azimuth of initial line",90,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8813]],
+                    PARAMETER["Angle from Rectified to Skew Grid",90,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8814]],
+                    PARAMETER["Scale factor on initial line",1,SCALEUNIT["unity",1],ID["EPSG",8815]],
+                    PARAMETER["Easting at projection centre",2600000,LENGTHUNIT["metre",1],ID["EPSG",8816]],
+                    PARAMETER["Northing at projection centre",1200000,LENGTHUNIT["metre",1],ID["EPSG",8817]]],
+                  CS[Cartesian,2],AXIS["(E)",east,ORDER[1],LENGTHUNIT["metre",1]],
+                  AXIS["(N)",north,ORDER[2],LENGTHUNIT["metre",1]],ID["EPSG",2056]]
+                """;
+        CrsCatalog catalog = CrsCatalog.load();
+        assertEquals(2056, catalog.identify(wkt).horizontalEpsg().orElseThrow());
+        for (String other : new String[]{
+                wkt.replace("8813", "8814"),
+                wkt.replace("Azimuth of initial line\",90", "Azimuth of initial line\",91"),
+                wkt.replace("Scale factor on initial line\",1", "Scale factor on initial line\",0.999")
+        }) {
+            assertTrue(catalog.identify(other).horizontalEpsg().isEmpty());
+        }
+    }
+
+    @Test
     void requiresCompatibleGeoKeyModelBasisAndUnits() throws IOException {
         CrsCatalog catalog = CrsCatalog.load();
         assertEquals(CrsCatalog.Compatibility.MATCH,

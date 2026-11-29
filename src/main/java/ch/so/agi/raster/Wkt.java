@@ -37,7 +37,12 @@ record Wkt(String keyword, List<Object> arguments) {
     }
 
     private String parameter() {
-        return !arguments.isEmpty() && arguments.getFirst() instanceof String name ? label(name) : "";
+        if (arguments.isEmpty() || !(arguments.getFirst() instanceof String name)) return "";
+        String normalized = label(name);
+        // Older PROJ versions use these names for the same EPSG parameters.
+        if (normalized.equals("azimuth of initial line") && epsg() == 8813) return "azimuth at projection centre";
+        if (normalized.equals("scale factor on initial line") && epsg() == 8815) return "scale factor at projection centre";
+        return normalized;
     }
 
     private boolean identifier() {
@@ -90,7 +95,9 @@ record Wkt(String keyword, List<Object> arguments) {
             Object b = expected.get(i);
             if (a instanceof String left && b instanceof String right) {
                 if (i == 0 && DISPLAY_LABEL.contains(keyword)) continue;
-                if (!label(left).equals(label(right))) return false;
+                if (i == 0 && keyword.equals("PARAMETER")) {
+                    if (!parameter().equals(reference.parameter())) return false;
+                } else if (!label(left).equals(label(right))) return false;
             } else if (a instanceof BigDecimal left && b instanceof BigDecimal right) {
                 if (Double.isNaN(centre)) {
                     if (left.compareTo(right) != 0) return false;
