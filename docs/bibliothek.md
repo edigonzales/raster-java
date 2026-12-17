@@ -1,0 +1,374 @@
+# Raster Java als Bibliothek
+
+Der [Einstieg im README](../README.md#java-bibliothek) zeigt, wie du ein
+Fenster liest. Hier erzeugst du die Beispieldaten und erfährst, wie die
+Bibliothek Rasterwerte, Georeferenzierung und Ausgaben behandelt.
+
+## Beispieldaten erzeugen
+
+Das Beispiel erzeugt ein Höhenmodell als Float64-COG in EPSG:2056 mit
+Höhenbezug EPSG:5728. Es liest eine Höhe, schneidet das Raster aus und
+schreibt die Maxima beider Bänder auf ein 2-m-Grid. Die Einheit `1`
+kennzeichnet das Zählband als dimensionslos. Ohne sie kann GDAL auch für
+dieses Band die Einheit des Höhen-CRS anzeigen.
+
+```java
+import ch.so.agi.raster.*;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.*;
+
+public class HeightRaster {
+    public static void main(String[] args) throws IOException {
+        var keys = GeoKeys.projected(2056, OptionalInt.of(5728));
+        var grid = RasterGrid.of(70, 38, 2600000, 1200000, 1, -1, keys);
+        var bands = List.of(
+                new RasterMetadata.BandMetadata(Optional.of("height"), OptionalDouble.empty(),
+                        OptionalDouble.empty(), Optional.of("m"), Optional.empty()),
+                new RasterMetadata.BandMetadata(Optional.of("count"), OptionalDouble.empty(),
+                        OptionalDouble.empty(), Optional.of("1"), Optional.empty()));
+        var data = RasterMetadata.numeric(grid, SampleType.Float64, OptionalDouble.of(-9999), bands);
+        var cog = new RasterWriter.Options(RasterWriter.Container.AUTO, true, TiffCompression.ZSTD,
+                3, 16, 16, RasterWriter.Overview.NEAREST, false);
+        Path file = Path.of(args[0]);
+        RasterWriter.write(file, data, cog, (x, y, w, h) -> {
+            var tile = new RasterSamples(data.sampleType(), w * h * data.bandCount());
+            double[] values = tile.doubles();
+            for (int j = 0; j < h; j++) {
+                for (int i = 0; i < w; i++) {
+                    int col = x + i, row = y + j, k = 2 * (j * w + i);
+                    boolean missing = col < 2 && row < 2;
+                    values[k] = missing ? -9999 : 600.25 + col + 2 * row;
+                    values[k + 1] = missing ? -9999 : 1 + col % 4;
+                }
+            }
+            return tile;
+        });
+
+        var catalog = CrsCatalog.load();
+        try (var dem = RasterReader.open(file)) {
+            int epsg = dem.metadata().horizontalEpsg().orElseThrow();
+            double z = RasterOperations.sample(dem, 0, grid.centerX(2), grid.centerY(2)).orElseThrow();
+            if (catalog.resolve(epsg).orElseThrow().epsg() != 2056 || z != 606.25) {
+                throw new IOException("Unexpected CRS or height");
+            }
+            var clip = RasterOperations.clip(dem, new RasterGrid.Window(2, 2, 66, 34));
+            var target = RasterGrid.of(33, 17, 2600002, 1199998, 2, -2, keys);
+            var maxima = RasterOperations.align(clip, target, RasterOperations.Resampling.MAX, catalog);
+            maxima.write(Path.of(args[1]), cog);
+        }
+    }
+}
+```
+
+Speichere den Code als `HeightRaster.java` im Hauptverzeichnis der
+[entpackten Distribution](../README.md#voraussetzungen-und-build).
+Führe dort mit einem JDK ab Version 21 folgenden Befehl aus. Beide
+Ausgabedateien müssen neu sein.
+
+```sh
+java -cp "lib/*" HeightRaster.java heights.tif maxima.tif
+```
+
+| Datei | Raster | Band 0 | Band 1 |
+|---|---|---|---|
+| `heights.tif` | 70 × 38 Pixel, 1 m | Höhe in Metern | Anzahl pro Pixel |
+| `maxima.tif` | 33 × 17 Pixel, 2 m | Maximale Höhe | Maximale Anzahl |
+
+Die [CLI-Beispiele](../README.md#kommandozeile) verwenden diese beiden
+Dateien. Der Wert an Spalte 2, Zeile 2 in `heights.tif` ist `606.25` m.
+In `maxima.tif` enthält das erste Pixel das Maximum der zugehörigen
+vier Höhenwerte, also `609.25` m.
+
+## Formate und Georeferenzierung
+
+Der Reader liest Classic TIFF und BigTIFF lokal und über HTTP(S).
+Er unterstützt Strips und Tiles, beide Byte-Reihenfolgen sowie pixelweise
+oder separate Bandblöcke. Alle numerischen Bänder eines Rasters haben
+denselben Datentyp. Möglich sind UInt8, Int8, UInt16, Int16, UInt32, Int32,
+Float32 und Float64. UInt8-RGB und RGBA behalten ihre gespeicherten
+Farb- und Alphawerte einschliesslich der Alpha-Deklaration.
+
+Alle Blöcke unterstützen Predictor 1. Bei DEFLATE (8 oder 32946), LZW und
+ZSTD sind auch Predictor 2 für Ganzzahlen und Predictor 3 für Float32
+und Float64 verfügbar. Kleine Ausschnitte greifen nur auf überlappende
+Blöcke zu.
+
+Für GeoTIFF unterstützt der Reader nordorientierte Raster mit PixelScale
+und Tiepoint oder Modellmatrix. Er verwendet für PixelIsArea und
+PixelIsPoint die äusseren Pixelecken als gemeinsame Grid-Konvention. Die
+Metadaten enthalten Rastergrenzen, signierte Schritte, Pixelzentren,
+GeoKeys mit SHORT-, DOUBLE- und ASCII-Werten sowie explizite horizontale,
+vertikale und Basis-CRS-Codes. TIFFs ohne Georeferenzierung bleiben als
+Pixelraster lesbar. Rotation, Scherung, widersprüchliche Grids und
+interne Masken werden abgelehnt.
+
+## Fenster und Bandwerte lesen
+
+Ein Fenster (Window) beginnt an der angegebenen Spalte und Zeile. Spalten
+und Zeilen zählen von der linken oberen Ecke ab 0 nach rechts und unten.
+Breite und Höhe sind positiv. Das Fenster muss vollständig im Raster liegen.
+
+`readBand` liest ein einzelnes Band mit Index ab 0. `readBands` liest alle
+Bänder in einem Aufruf und legt sie zeilenweise und innerhalb jedes Pixels
+in der ursprünglichen Bandreihenfolge ab. Die
+Rückgabe enthält ein primitives Array in der gespeicherten Breite. Bei den
+unsigned Typen enthält es die originalen Bits und `value(index)` liefert
+den vorzeichenlosen Zahlenwert exakt als `double`. `readFloat` liest das
+erste Float32-Band direkt als `float[]`.
+
+Die Reader-API liefert gespeicherte Samples einschliesslich
+NoData-Sentinels und NaN. `metadata().noData()`
+unterscheidet einen fehlenden Wert von explizitem NaN und liefert den
+Sentinel in der Genauigkeit des gespeicherten Sample-Typs. Die optionalen
+Bandbeschreibungen, Scale, Offset, explizite Bandeinheiten (`unit`) und
+GDAL-Farbrollen (`colorInterpretation`) stehen in `metadata().bands()`.
+Eine Bandeinheit wie `ft` bleibt unabhängig von den CRS-Einheiten erhalten.
+Ohne GDAL-Farbrolle gelten die Angaben des TIFF-Farbmodells.
+
+### Ressourcen und parallele Zugriffe
+
+Ein Reader hält einen Dateikanal oder einen HTTP-Client offen. Mehrere
+Threads können unabhängige oder überlappende Windows desselben Readers
+lesen. Der Aufrufer legt die Zahl der Worker fest und wartet auf laufende
+Reads, bevor er den Reader schliesst. Die unveränderlichen Metadaten
+bleiben nach `close()` verfügbar.
+
+Blocktabellen werden beim Öffnen strukturell geprüft. Vor der
+Window-Allokation prüft der Reader die Positionen und ByteCounts der
+betroffenen Blöcke. Komprimierte Blöcke werden bis zum Ende geprüft. Bei
+einem TIFF mit einem einzigen komprimierten Block umfasst das den ganzen
+Rasterinhalt. Das Window muss in ein Java-Array und in den Heap passen.
+ZSTD unterstützt je Strip oder Tile einen Frame mit bis zu 8 MiB
+ZSTD-Fenstergrösse. ZSTD-Wörterbücher werden abgelehnt. Ein Strip oder Tile
+kann grösser als das ZSTD-Fenster sein. BigTIFF-Dateipositionen reichen bis
+zum adressierbaren Bereich eines Java-`long`.
+
+### HTTP(S) und interne Overviews
+
+`RasterReader.open(URI)` öffnet eine öffentliche HTTP(S)-Quelle. Ein
+Server muss unkomprimierte Byte-Ranges mit Status 206 liefern. Der
+Reader folgt keinen Weiterleitungen. Er prüft die Antwortgrenzen, die
+Dateigrösse und vorhandene Validatoren. Starke ETags werden mit
+`If-Range` geprüft. Last-Modified und schwache ETags erlauben eine
+eingeschränkte Erkennung von Änderungen. Serveranwendungen
+müssen zulässige Hosts und Netzziele an ihrer eigenen Vertrauensgrenze
+festlegen. HTTPS verwendet die Zertifikats- und Hostnamenprüfung des JDK.
+
+Pro Quelle speichert der Reader höchstens 512 KiB in 4-KiB-Seiten
+und fasst fehlende benachbarte Seiten bis 64 KiB pro Anfrage zusammen.
+Die Frist von 15 Sekunden gilt pro Versuch und lässt sich beim Öffnen
+explizit setzen. Bei Timeout oder HTTP 502, 503 und 504 ist ein weiterer
+Versuch möglich. Bei einem erkannten Quellenwechsel scheitern weitere
+Lesezugriffe auf denselben Reader.
+
+`overviews()` listet kompatible interne reduzierte Bilder nach absteigender
+Pixelanzahl. `readOverview` und `readOverviewBand` wählen einen nullbasierten
+Index. Die Fenster beziehen sich auf das gewählte Grid. Reduzierte Grids
+übernehmen die Pixelkonvention und äusseren Grenzen des Hauptbildes, auch
+wenn gerundete Abmessungen zu nichtganzzahligen Schrittverhältnissen führen.
+`readBand` und `readBands` verwenden die Originalauflösung.
+
+### Statistik in der CLI
+
+`stats` gibt die Anzahl der Samples und NaNs sowie Minimum, Maximum und
+arithmetisches Mittel aus. Die Summe wird kompensiert berechnet. Bei
+Überlauf der Summe endlicher Werte wird sie mit `BigDecimal` neu berechnet.
+Die CLI zählt NaN separat und lässt sie bei der Berechnung von Minimum,
+Maximum und Mittelwert aus. Numerische NoData-Sentinels und Unendlichkeiten
+gehen in die Berechnung ein. Sind alle Werte NaN, sind auch Minimum,
+Maximum und Mittelwert NaN.
+
+## TIFF, BigTIFF und COG schreiben
+
+`RasterWriter.write(target, reader, options)` übernimmt Grid, GeoKeys,
+rohe Samples und Bandmetadaten des Hauptbilds. Für berechnete Raster nimmt
+der Writer `RasterMetadata` und eine Funktion an, die ein Window als
+pixel-interleaved `RasterSamples` liefert. Der Hauptbild-Durchlauf fordert
+die Tiles zeilenweise an. Für COGs mit Overviews liest der Writer vorher die
+gleichen Werte in 2×2-Tile-Gruppen für die erste Overview. Die Quelle muss
+in beiden Durchläufen dieselben Werte liefern.
+
+Standard sind gekacheltes TIFF, automatische Containerwahl, DEFLATE,
+Predictor 1 und 256×256 Pixel pro Tile. Der Writer speichert Little
+Endian mit pixelweisen Bandblöcken und füllt Rand-Tiles mit Nullen
+ausserhalb des Rasters. Classic und BigTIFF sind explizit wählbar.
+Die automatische Auswahl verwendet eine obere Schranke für die Ausgabe.
+Pro Tile müssen die rohen und komprimierten Bytes in Java-Arrays passen.
+Die ZSTD-Frame-Fenstergrenze des Readers ist von der Rohgrösse eines Tiles
+unabhängig. Das GeoTIFF-Grid übernimmt auch eine vorhandene Z-Skalierung
+und den Z-Offset, ohne die gespeicherten Samples umzurechnen.
+GDAL-Bandtexte folgen der XML-Zeilenendennormalisierung. Für numerische
+Bänder unterstützt der Export explizites `Red`, `Green`, `Blue`, `Gray`
+und `Undefined`, auch bei anderer Bandreihenfolge als RGB. Bei TIFF-RGB
+müssen die Rollen mit den Kanälen übereinstimmen. `Alpha` setzt einen
+deklarierten vierten Alphakanal voraus. Andere Farbrollen führen vor
+Publikation zu einem Fehler.
+
+COG benötigt ein GeoTIFF-Grid mit Modell-GeoKey sowie quadratische Tiles
+bis 1024×1024. Das Hauptbild-IFD und die internen Overview-IFDs stehen
+vor den Tile-Daten. Die Daten beginnen mit der kleinsten Overview.
+Pro Stufe halbiert sich die Pixelanzahl je Achse mit Aufrundung, bis die
+kleinste Auflösung in ein Tile passt. Nearest übernimmt links oben je
+2×2-Gruppe. Average berücksichtigt die gültigen Rohwerte der Gruppe.
+Ganzzahlen werden zur nächstgelegenen Zahl gerundet, mit gerader Zahl bei
+Gleichstand. Eine leere Gruppe erhält den NoData-Sentinel oder bei
+Gleitkomma ohne Sentinel NaN. Eine Kollision eines gültigen Ergebnisses
+mit dem Sentinel führt zum Abbruch. RGB und RGBA unterstützen Nearest.
+Bei deklariertem NoData trägt jede geschriebene Overview ihren eigenen
+`GDAL_NODATA`-Tag. So erkennt auch GDAL die ungültigen Pixel jeder Stufe.
+
+Der Writer legt seine temporären Dateien im Zielverzeichnis an. Er
+veröffentlicht eine neue Datei atomar per Hardlink. Explizites
+Überschreiben verwendet einen atomaren Move. Bei identischer Quelle und
+Ziel werden auch Symlinks und Hardlinks erkannt. Das Dateisystem muss
+die für die gewählte Publikation erforderliche Operation unterstützen.
+
+## Sampling, Clip und Grid-Alignment
+
+`RasterGrid` verwendet äussere Pixelecken und eine negative Y-Schrittweite.
+X umfasst `[west, east)`, Y umfasst `(south, north]`. An einer inneren
+Kante gehört die Koordinate zum östlichen bzw. südlichen Pixel. Die
+Pixelzentren müssen von beiden Kanten unterscheidbar sein. Bei mehreren
+Pixeln pro Achse verlangt das Grid mindestens zwei darstellbare Schritte
+der Gleitkommazahl (ULPs) am gröberen Achsenende. Bei genau zwei ULPs
+muss der Ursprung auf diesem Zahlenraster liegen. Pixel-Clip bleibt bei
+darstellbaren Aussenecken auch ohne darstellbare Zentren möglich.
+
+`RasterOperations.sample` liefert den Rohwert der enthaltenden Zelle als
+`OptionalDouble`. Ausserhalb des Rasters, bei NoData, NaN oder
+Unendlichkeit ist das Resultat leer. Mit einem LAS-WKT prüft die Methode
+zusätzlich die CRS-Kompatibilität.
+
+Verwende dafür die Überladung
+`RasterOperations.sample(dem, 0, x, y, catalog, lasWkt)`.
+
+`clip` und `align` erzeugen lesbare Sichten. Auch bei einer Kette wie
+im [Java-Beispiel](#beispieldaten-erzeugen) berechnen sie nur angeforderte Windows.
+Für die Operationen ist keine Zwischen-TIFF nötig. Der COG-Writer legt
+reduzierte Stufen temporär im Zielverzeichnis ab. Halte den Quellreader
+bis zum Ende aller Lese- und Schreibzugriffe geöffnet und die Quelle
+unverändert. Überlappende Windows können parallel gelesen werden.
+Jede Rückgabe hat ein eigenes, veränderbares Array. Der Aufrufer bestimmt
+Fenstergrösse und Parallelität, damit auch die benötigten Eingabefenster
+und Ausgabepuffer in den Speicher passen.
+
+`RasterOperations.clip` übernimmt ein Pixel-Window oder eine BBOX in
+den Koordinaten des Rasters. BBOX-Clip schneidet zuerst am Rasterrand ab
+und nimmt alle Pixel mit positiver Überlappung auf. Eine leere
+Schnittmenge führt zu einem Fehler. Pixel-Clip funktioniert auch bei
+Rastern ohne GeoTIFF-Grid und übernimmt alle Rohwerte und Bandmetadaten.
+Bei einem vorhandenen Grid müssen die neuen Aussenecken darstellbar sein.
+Ein PixelIsPoint-Export wird abgelehnt, wenn die Tiepoint-Kodierung die
+gewünschte Ursprungsecke verschieben würde.
+
+Alignment verwendet Abmessungen, Ecken und Schritte des Zielgrids.
+Pixelkonvention, Rohwerteinheiten, GeoKeys und Bandmetadaten stammen
+aus der Quelle. Die horizontalen CRS müssen nach dem CRS-Katalog
+übereinstimmen. Für Alignment und Sampling mit WKT gilt dieselbe Höhenprüfung.
+Fehlt ein Höhen-CRS auf mindestens einer Seite, bleibt die Operation
+zulässig. Deklarieren beide Seiten ein Höhen-CRS, ist ein bestätigtes
+`MATCH` nötig. Sowohl `DIFFERENT` als auch `UNKNOWN` führen dann zum Fehler.
+
+- Nearest übernimmt das Pixel, das das Zielzentrum enthält. In der
+  Originalrepräsentation bleiben auch die Bits ungültiger Quellenwerte
+  erhalten. Ein expliziter Ausgabesentinel ersetzt ungültige Werte.
+- Bilinear interpoliert zwischen den Pixelzentren in Float64. Es
+  berücksichtigt nur gültige Nachbarn mit positivem Gewicht und
+  renormalisiert am Rand und bei NoData.
+- Max übernimmt den grössten gültigen Rohwert einer Zielzelle. Die
+  Auflösungsverhältnisse müssen ganzzahlig sein und beide Ursprünge
+  müssen auf dem groben Raster liegen. Eine teilweise bedeckte Zelle
+  verwendet die verfügbaren Feinpixel. Die ursprüngliche Sample-Breite
+  bleibt erhalten.
+
+Bei numerischen Operationen gelten NaN, Unendlichkeit und der
+deklarierte Sentinel als ungültig. Band-Scale, Band-Offset und
+GeoTIFF-Z-Abbildung bleiben Metadaten. Die Rohwerte bestimmen
+Interpolation und Max, auch bei einem negativen Scale. Die Ausgabe
+verwendet den Quellen-Sentinel oder bei Gleitkomma NaN, sofern kein
+expliziter Sentinel angegeben ist. Bei ungültigen Integer-Ausgabepixeln
+braucht der Aufruf einen darstellbaren Sentinel. Eine Kollision eines
+gültigen Ergebnisses mit diesem Sentinel führt zum Fehler. RGB/RGBA
+unterstützen Clip und Nearest.
+
+## Koordinatenreferenzsysteme
+
+Der optionale `CrsCatalog` enthält EPSG:2056, 21781, 4326, 3857, 25832,
+5728 und 5729. Das Lesen von TIFFs benötigt den Katalog nicht. Er stellt
+CRS-Typ, Achsrichtungen und Einheiten bereit. WKT1 und WKT2 werden für die
+hinterlegten Formen anhand von Datum, Projektion, Parametern, Achsen und
+Einheiten erkannt. `compare-crs` gibt horizontalen und vertikalen Vergleich
+separat als `MATCH`, `DIFFERENT` oder `UNKNOWN` aus. Die Bibliothek stellt
+die ursprüngliche WKT-Zeichenfolge auch bei unbekannter Definition bereit.
+Ein positives Resultat setzt passende GeoTIFF-Modell- und Katalogtypen
+voraus. Widersprüchliche Basis-CRS, Einheiten und ungeprüfte explizite
+Definitionsparameter führen zu `UNKNOWN`.
+
+Bei EPSG:4326 prüft der Katalog die von GDAL in GeoTIFF 1.0 zusätzlich
+geschriebenen Ellipsoidparameter 2057 und 2059. Für GeoTools 35.1 werden
+die geprüften WKT1-Formen von EPSG:2056, 3857 und 25832 erkannt.
+Eine Längengrad-zuerst-Definition von EPSG:4326 weicht von der hinterlegten
+Achsenreihenfolge ab. Sie und die geprüfte LV03-Variante (21781) mit
+`Oblique_Mercator` und Datumsshift bleiben `UNKNOWN`.
+
+### WKT und eigenen Katalog vorbereiten
+
+`crs` und `compare-crs` nehmen optional `--catalog <file>` entgegen.
+Die zusätzliche UTF-8-TSV-Datei verwendet je Zeile EPSG-Code, CRS-Typ
+(`PROJECTED`, `GEOGRAPHIC` oder `VERTICAL`), Einheit, kommaseparierte
+Achsrichtungen, Name und mindestens eine vollständige WKT-Definition.
+Zeilen mit `#` sind Kommentare. Jeder zusätzliche Code muss eindeutig
+sein. Der eingebettete Katalog enthält Daten aus dem EPSG Geodetic
+Parameter Dataset (Eigentümer IOGP), Version 12.029. [EPSG-Nutzungsbedingungen](https://epsg.org/terms-of-use.html)
+
+Für die [CRS-Beispiele](../README.md#koordinatenreferenzsysteme-prüfen)
+kannst du eigene Dateien verwenden oder mit dem GDAL-Werkzeug
+`gdalsrsinfo` zwei Beispieldateien im Verzeichnis der Distribution erzeugen.
+Die folgenden Shell-Befehle schreiben das horizontale CRS von LV95 nach
+`lv95.wkt` und ergänzen den Katalog um WGS 84 / UTM Zone 32N in
+`zusatz.tsv`. Raster Java selbst benötigt kein GDAL.
+
+```sh
+gdalsrsinfo -o wkt2 EPSG:2056 > lv95.wkt
+wkt=$(gdalsrsinfo --single-line -o wkt2 EPSG:32632)
+printf '32632\tPROJECTED\tmetre\teast,north\tWGS 84 / UTM zone 32N\t%s\n' "$wkt" > zusatz.tsv
+```
+
+## Migration auf die Bibliotheks-API
+
+Kompiliere Java-Aufrufer nach dem Wechsel auf diesen Snapshot neu.
+
+- Ersetze den bisherigen `RasterMetadata`-Konstruktor mit 19 Argumenten
+  für numerische Raster durch `RasterMetadata.numeric(grid, type, noData, bands)`.
+  Ohne Georeferenzierung verwende `numeric(width, height, type, noData, bands)`.
+  Die Bandliste bestimmt `bandCount()`. Für ein Band ohne Zusatzangaben
+  genügt `List.of(RasterMetadata.BandMetadata.EMPTY)`. `GeoKeys.projected`
+  prüft den Wertebereich der EPSG-Codes. Der Aufrufer bestimmt, welche
+  Codes das horizontale Projektionssystem und den Höhenbezug bezeichnen.
+- Byte-Reihenfolge, BigTIFF, Kompressions- und Predictor-Tag,
+  Planarkonfiguration und Blocklayout liefert `reader.storage()` bzw.
+  `reader.overviewStorage(index)`. Für die Ausgabe wählt
+  `RasterWriter.Options` das Layout. Verwende `TiffCompression` direkt.
+  Tag-Kodierung und die CLI-Klasse sind intern.
+- `clip`, `align` und die Writer-Überladung für Leser akzeptieren jetzt
+  `RasterSource`. Sowohl `RasterReader` als auch `RasterOperations.Result`
+  bieten `metadata()` und `readBands(...)`. Nur der Reader wird geschlossen.
+  Verwende bei bestehender Quelle diesen Writer-Pfad oder `result.write(...)`.
+  Bei einem eigenen Tile-Callback kennt der Writer versteckte Eingabedateien
+  nicht. Deren Schutz übernimmt der Aufrufer.
+- Für GDAL-Bänder gibt es zusätzlich `unit()` und `colorInterpretation()`.
+  Der kurze Konstruktor für Beschreibung, Scale und Offset bleibt verfügbar.
+  Beziehe WKT-Identität und CRS-Vergleich über `CrsCatalog.identify` und
+  `compare`. Die Records enthalten nun auch `verticalDeclared()` bzw.
+  `bothVerticalDeclared()`, damit ein unbekannter Höhenbezug von einem
+  fehlenden unterschieden werden kann.
+
+Für `pointcloud-java` bleiben Punktzuordnung, Stützmaske, begrenztes
+Vorladen und gemeinsame Publikation mehrerer Ausgaben beim Aufrufer.
+`terrainvis` (künftig `terrain`) benötigt mindestens Java 21. Parallele
+Erzeugung und Zwischenablage teurer Tiles für wiederholte COG-Lesezugriffe
+bleiben dort. Hop Raster Type und Vector/Raster müssen die Zentrumstransformation
+in äussere Pixelecken übersetzen und pro Band die Fensterwerte bereitstellen.
+Serialisierung, Identität und Operationsketten bleiben im Plugin. Für
+Reprojektion, Rotation, JPEG und Paletten braucht es das bestehende Backend.
