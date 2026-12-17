@@ -1166,3 +1166,15 @@ beide Protokolleinträge erhalten und die Downloadanleitung für das
 `./gradlew distZip`, Download mit lokaler Testquelle und die obigen
 Beispiel- und Dokumentationsprüfungen erneut bestanden. Unabhängiger
 Review und anschliessender Vereinfachungsreview ohne offene Befunde.
+
+## Publikation des geprüften Commits (17.12.2026)
+
+`codex/publish-tested-commit` ab `2bd03b6`. Nach erfolgreichem Linux-Job
+im Lauf 50131463377 verhinderte der Markdown-Merge den Upload. Der
+Markdown-Filter griff wie vorgesehen. Den manuellen Ersatzlauf 50133510482
+vor Upload abgebrochen. Auf ausdrücklichen Auftrag entfällt der Vergleich
+mit der Branchspitze. Beide Jobs verwenden den Commit ihres Ereignisses.
+Ein später fertiggestellter älterer Lauf kann damit zuletzt publizieren.
+YAML-Abgleich, `actionlint` mit bekannter Ausnahme für `queue`, lokale Links,
+Skill-Header, `git diff --check` und beide Reviews bestanden. Produkt und
+Gradle gegenüber der geprüften Version `a6f8dc4` unverändert.

@@ -97,9 +97,9 @@ Beide Wege durchlaufen zuerst die JVM-, Native- und GDAL-Prüfungen.
 Auf anderen Branches laufen nur die Prüfungen. Pull Requests verwenden
 das Gradle Plugin Portal und Maven Central ohne SOGEO-Zugangsdaten.
 
-Der Job `publish-snapshot` serialisiert Uploads und bricht ab, wenn
-`main` beim Checkout bereits weitergezogen ist. Er benötigt alle vier
-Secrets. Nur der Upload-Schritt erhält die Schreibdaten. Danach prüft
+Der Job `publish-snapshot` serialisiert Uploads und veröffentlicht den
+geprüften Commit des jeweiligen Laufs, auch wenn inzwischen weitere
+Commits auf `main` liegen. Er benötigt alle vier Secrets. Nur der Upload-Schritt erhält die Schreibdaten. Danach prüft
 der Job die öffentlichen Maven-Metadaten und vergleicht JAR, Sources,
 Javadocs, POM, Gradle-Modulmetadaten und das bindist-ZIP bytegenau mit dem lokalen Build.
 
