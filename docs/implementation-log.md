@@ -169,8 +169,8 @@ und Exit-Code 1 zurück. Für die JVM-CLI setzt dieser letzte Aufruf
 
 ### Performance-Baseline
 
-Der [README](../README.md#performance-baseline-wiederholen) enthält
-Fixture-Erzeugung und Befehle. Die GDAL-Fixture hatte 3072×2048 Float32-Pixel,
+Die [Anleitung zur Performance-Baseline](entwicklung.md#performance-baseline-wiederholen)
+enthält Fixture-Erzeugung und Befehle. Die GDAL-Fixture hatte 3072×2048 Float32-Pixel,
 256×256-Tiles, DEFLATE, Predictor 1 und 12 681 227 Bytes. Hardware und
 Versionen entsprechen den Pflichtprüfungen. HotSpot lief mit Temurin
 25.0.3+9 und Standard-Heap. GraalVM Native Image lief mit der Standard-Serial-GC.
@@ -365,7 +365,7 @@ für übergelaufene endliche Summen aus.
   abgeschnittene, überlange und defekte Codec-Blöcke sowie Float32-NaN-Bits
   und signed zero nach Predictor 3. Unter Java 21 folgte auf 1024
   ungültige Dateizugriffe mit `ulimit -n 64` ein erfolgreicher Read.
-- Der [Referenzlauf](../README.md#referenzabnahme) mit GDAL 3.13.3 lief
+- Der [Referenzlauf](entwicklung.md#referenzabnahme) mit GDAL 3.13.3 lief
   gegen das Java-21-JAR mit der installierten Dependency, die JVM-CLI und
   das tatsächlich erzeugte Native-Binary. Alle drei R0-Fixtures blieben
   erfolgreich. Elf neue GDAL-Fixtures prüfen alle acht Sample-Typen,
@@ -1029,7 +1029,7 @@ Ausgangsstand `f6a2934` auf `codex/r5-1-r5-2`, sauberer Index und Arbeitsbaum.
 `RasterMetadata.numeric` übernimmt Grid oder Pixelmasse und leitet die Bandzahl
 aus der Liste ab. `RasterReader.Storage` beschreibt die tatsächlichen TIFFs.
 Clip, Alignment und Writer verwenden `RasterSource` für Fenster und Zugriff
-auf den ursprünglichen Reader. Die [Migration](../README.md#migration-auf-die-bibliotheks-api)
+auf den ursprünglichen Reader. Die [Migration](bibliothek.md#migration-auf-die-bibliotheks-api)
 beschreibt die API-Brüche. Verbraucher-Repositories blieben unverändert.
 
 - macOS 27.0.1 ARM64, Oracle GraalVM 25.4.4.1.1, Temurin 21.0.10,
@@ -1113,3 +1113,25 @@ bestehende Gradle-Publikation nach erfolgreicher Linux-Abnahme auf `main`.
   Review und Vereinfachungsreview ohne offene Befunde. Die gemeinsame
   Repository-Konfiguration erspart doppelte Zugangsdatenlogik.
   Die Live-Prüfung des neuen Snapshots folgt nach dem beauftragten Push.
+
+## README und Beispiele der JVM-Distribution (17.12.2026)
+
+Ausgangsstand `f9ce312` mit sauberem Index und Arbeitsbaum.
+`git switch -c codex/readme-cli`. Das README erklärt Build, Java-Einstieg
+und alle neun CLI-Befehle. Details stehen in [Bibliothek](bibliothek.md)
+und [Entwicklung](entwicklung.md). Ausschliesslich Dokumentation geändert.
+
+- macOS ARM64, Temurin 25.0.5. `./gradlew build` und `./gradlew distZip`
+  erfolgreich, Gradle meldete die Tests als aktuell. ZIP mit `unzip` entpackt.
+  Unter Temurin 21.0.10 liefen `java -cp "lib/*" HeightRaster.java heights.tif maxima.tif`,
+  `java -cp "lib/*" ReadWindow.java`, `./bin/raster --help` und alle 15
+  CLI-Beispiele einschliesslich HTTPS. Optionen und Vorgaben mit Code,
+  Tests und Hilfe abgeglichen. Windows-Startskript nur statisch geprüft.
+- `gdalsrsinfo` lieferte WKT und Katalogeintrag. GDAL 3.13.3 bestätigte
+  Werte, Grid und NoData, identische 66 × 34 Pixel grosse Ausschnitte,
+  die Maxima auf dem 2-m-Grid und drei gültige COGs samt Overviews.
+  Keine erneute Native- oder vollständige Produktabnahme für diesen Auftrag.
+- UTF-8, lokale Links und Anker, Skill-Verweise, YAML-Frontmatter und
+  `git diff --cached --check` bestanden. Unabhängiger fachlicher Review
+  und anschliessender Vereinfachungsreview ohne offene Befunde. Die
+  Schreiboptionen sind für alle drei Ausgabebefehle gemeinsam dokumentiert.

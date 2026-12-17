@@ -104,7 +104,7 @@ mit den jeweils oben genannten Prüfungen.
 
 Verwende den Gradle Wrapper mit `./gradlew clean check`, `./gradlew installDist`,
 `./gradlew nativeCompile` und `./gradlew nativeTest`. Führe die
-[Referenzabnahme](README.md#referenzabnahme) mit dem gebauten JAR auf einer
+[Referenzabnahme](docs/entwicklung.md#referenzabnahme) mit dem gebauten JAR auf einer
 echten Java-21-JVM, der installierten JVM-CLI und dem erzeugten Native Binary
 gegen GDAL aus. Prüfe die betroffenen Fälle direkt an den Produkten.
 Für Plattformen und externe Native-Verbraucher gilt `native-image`.

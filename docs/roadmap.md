@@ -2,7 +2,7 @@
 
 **Stand** — R5.1 und R5.2 sind auf macOS ARM64 abgenommen. Die
 [Nachweise](implementation-log.md) trennen die lokalen Prüfungen von
-der Linux-CI für R5. Die [Snapshot-Publikation](../README.md#snapshot-publikation)
+der Linux-CI für R5. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde lokal und mit einem manuellen Upload nach SOGEO geprüft. Die
 Integrationen ab R6 stehen aus. R5.1 und R5.2 basieren auf dem Audit von
 `6f6418d`.
