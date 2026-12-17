@@ -2,7 +2,14 @@ package ch.so.agi.raster;
 
 /** Lossless TIFF compression supported by the reader and writer. */
 public enum TiffCompression {
-    NONE(1), LZW(5), DEFLATE(8), ZSTD(50000);
+    /** Uncompressed, predictor 1 only. */
+    NONE(1),
+    /** TIFF LZW. */
+    LZW(5),
+    /** Zlib-wrapped DEFLATE, also reading legacy tag 32946. */
+    DEFLATE(8),
+    /** One Zstandard frame per block with up to an 8 MiB window and no dictionary. */
+    ZSTD(50000);
 
     private final int tag;
 
@@ -10,7 +17,7 @@ public enum TiffCompression {
         this.tag = tag;
     }
 
-    public int tag() {
+    int tag() {
         return tag;
     }
 

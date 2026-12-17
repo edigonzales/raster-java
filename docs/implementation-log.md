@@ -1022,3 +1022,58 @@ Bandeinheiten, Farbrollen und der Float32-Auslöschung.
 - `git diff --check HEAD`, lokale Links und Skill-Header bestanden. Erneuter
   unabhängiger Review und anschliessender Vereinfachungsreview bestätigten
   den korrigierten Stand ohne weitere relevante Befunde.
+
+## R5.2 – Bibliotheks-API und Distribution (17.12.2026)
+
+Ausgangsstand `f6a2934` auf `codex/r5-1-r5-2`, sauberer Index und Arbeitsbaum.
+`RasterMetadata.numeric` übernimmt Grid oder Pixelmasse und leitet die Bandzahl
+aus der Liste ab. `RasterReader.Storage` beschreibt die tatsächlichen TIFFs.
+Clip, Alignment und Writer verwenden `RasterSource` für Fenster und Zugriff
+auf den ursprünglichen Reader. Die [Migration](../README.md#migration-auf-die-bibliotheks-api)
+beschreibt die API-Brüche. Verbraucher-Repositories blieben unverändert.
+
+- macOS 27.0.1 ARM64, Oracle GraalVM 25.4.4.1.1, Temurin 21.0.10,
+  Gradle 9.9.3. Nach gezielten `./gradlew test --tests` für Operationen,
+  Writer und CRS bestanden `./gradlew clean check`, `installDist`,
+  `nativeCompile` und `nativeTest` mit je 87 JVM- und Native-Tests.
+  `src/test/reference/verify.py` gemäss README bestand für Java-21-JAR
+  und beide CLIs mit GDAL 3.13.3 und PROJ 9.8.1 einschliesslich HTTP(S)
+  und BigTIFF über 4 GiB. Beide CLIs bestätigten die 9×5-Overview und
+  lehnten Index 2 ab. Kein neuer Linux-Lauf. Öffentlicher COG siehe R5.1.
+- `./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/test-repository"`
+  und `./gradlew --offline -I …/probe.gradle publishMavenJavaPublicationToProbeRepository`
+  für ein temporäres lokales Datei-Repository. POM, Modulmetadaten,
+  Java-21-Klassen, Sources, Javadocs, CRS-Ressource, MIT-Lizenz und
+  CLI-Distribution mit Aircompressor-Lizenz und Notices geprüft.
+  `dependencies --configuration runtimeClasspath`, `jdeps` und `otool -L`
+  bestätigten Aircompressor 2.0.3 als einzige externe Laufzeitabhängigkeit
+  und native Systembibliotheken. Die bekannte Unsafe-Warnung bleibt.
+- README-Beispiel mit Java 21 direkt sowie über Maven 3.9.16
+  (`mvn … compiler:compile dependency:build-classpath`) und
+  `./gradlew --offline -p …/consumer installDist` ausgeführt. Beide
+  Verbraucher erhielten dasselbe JAR und Aircompressor transitiv.
+  `native-image -cp … HeightRaster -o check-snapshot` ohne CLI-Konfiguration
+  und `./check-snapshot` bestanden mit Katalog und ZSTD. GDAL bestätigte
+  für alle acht COGs Grid, CRS, Werte, NoData und Overviews. Ohne explizite
+  Zähleinheit meldete GDAL zunächst die Höheneinheit. Mit `1` am Zählband
+  und `m` am Höhenband stimmten beide. Kein Upload nach SOGEO.
+- Externe Proben mit `javac --release 21` und `java`. Bei `java -Xmx48m`
+  lieferte ein 4096×4096-Float64-Raster mit 128 MiB Rohdaten über 64×64-Clip
+  und Bilinear ein 32×32-COG mit 7680.125 am Rand und in der Overview.
+  JUnit prüfte konkurrierende Reads, beide COG-Durchläufe, geschlossene
+  Quelle und Alias-Schutz für Datei, Hardlink und Symlink.
+- Der unabhängige Review fand einen doppelten Kommentar in `CrsCatalog`.
+  Nach Entfernung bestanden `javac --release 21 -Xlint:dangling-doc-comments -Werror`,
+  `javadoc -Werror`, die vollständige Wiederholung, `git diff --check`,
+  UTF-8, lokale Links und Skill-Header. Erneuter unabhängiger Review und
+  anschliessender Vereinfachungsreview ohne offene Befunde. Der gemeinsame
+  Quellzugriff bewahrt den Alias-Schutz in der Kette. Die Metadatenanpassung
+  für Clip, Alignment und Overviews verwendet dieselbe Methode.
+
+### Externe Beispiele und verbleibende Integration
+
+| Lokaler Referenzstand | Ergebnis | Offene Arbeit beim Verbraucher |
+|---|---|---|
+| `pointcloud-java` `0c1ee6e` | Eigenständiges Höhen-/Zählbeispiel mit 70×38 Float64-Pixeln, EPSG:2056 und 5728. DEM 606.25, innere Kante 604.25, letzter Wert 743.25. NoData und Ost-/Südrand leer, abweichender Höhenbezug abgelehnt. | R6 mit Punktzuordnung, begrenztem Vorladen, Stützmaske und gemeinsamer Publikation. |
+| `terrainvis` `1869a98` | 32 überlappende 16×16-Fenster mit vier Threads. Clip (2, 2, 66, 34) und 561 Maxima exakt wie `snapAndClip` und `GridAlignment.aggregateMax`. 561 geschriebene Bilinearwerte exakt wie die analytische Ebene. | R7 mit Java 21, paralleler Tile-Erzeugung und Zwischenablage für wiederholte Reads. |
+| Hop Raster Type `31a1914` im Hop-Workspace, Vector/Raster `c0c4ad5` | `hop-raster-core:0.1.0-SNAPSHOT` mit `RasterGrid`, `RasterWindow`, `RasterTile`. Zentrum/Ecke, Reihenfolge und NoData beider Bänder in einem 3×2-Fenster bei fünf Öffnungen korrekt. | R8 mit Serialisierung, Identität, Operationsketten und bisherigem Backend für nicht unterstützte Formate und Transformationen. |

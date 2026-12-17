@@ -16,21 +16,57 @@ import java.util.OptionalInt;
 
 /** Optional catalogue for identification and comparison. Raster reads require no catalogue. */
 public final class CrsCatalog {
-    public enum Kind { PROJECTED, GEOGRAPHIC, VERTICAL }
+    /** Coordinate system category. */
+    public enum Kind {
+        /** Projected horizontal coordinates. */
+        PROJECTED,
+        /** Geographic coordinates. */
+        GEOGRAPHIC,
+        /** Height or depth. */
+        VERTICAL
+    }
 
-    public enum Compatibility { MATCH, DIFFERENT, UNKNOWN }
+    /** Outcome of a single CRS component comparison. */
+    public enum Compatibility {
+        /** Both components resolve to compatible definitions. */
+        MATCH,
+        /** The definitions conflict. */
+        DIFFERENT,
+        /** Insufficient evidence for a decision, including absent components. */
+        UNKNOWN
+    }
 
+    /**
+     * Immutable catalogue entry.
+     * @param epsg EPSG code
+     * @param kind coordinate system category
+     * @param name display name
+     * @param unit coordinate unit
+     * @param axes axis descriptions in declared order
+     */
     public record Definition(int epsg, Kind kind, String name, String unit, List<String> axes) {
+        /** Copies the list of axes. */
         public Definition {
             axes = List.copyOf(axes);
         }
     }
 
-    /** A declared vertical component may be outside the catalogue. */
+    /**
+     * A declared vertical component may be outside the catalogue.
+     * @param wkt original input
+     * @param horizontalEpsg identified horizontal code, if any
+     * @param verticalEpsg identified vertical code, if any
+     * @param verticalDeclared whether a vertical component was recognised, even if unresolved
+     */
     public record WktIdentity(String wkt, OptionalInt horizontalEpsg, OptionalInt verticalEpsg,
                               boolean verticalDeclared) {}
 
-    /** When both sides declare heights, UNKNOWN cannot establish vertical compatibility. */
+    /**
+     * When both sides declare heights, UNKNOWN cannot establish vertical compatibility.
+     * @param horizontal compatibility of the horizontal components
+     * @param vertical compatibility of the vertical components
+     * @param bothVerticalDeclared whether both inputs declare a height reference
+     */
     public record Comparison(Compatibility horizontal, Compatibility vertical, boolean bothVerticalDeclared) {}
 
     private record Entry(Definition definition, List<Wkt> templates) {}
@@ -41,11 +77,20 @@ public final class CrsCatalog {
         this.entries = Map.copyOf(entries);
     }
 
+    /**
+     * {@return the immutable embedded catalogue}
+     * @throws IOException if the resource is missing or malformed
+     */
     public static CrsCatalog load() throws IOException {
         return load(null);
     }
 
-    /** Appends definitions from an explicitly supplied UTF-8 catalogue. */
+    /**
+     * Appends definitions to the embedded catalogue.
+     * @param extra additional UTF-8 TSV file, or null for the embedded catalogue alone
+     * @return an immutable combined catalogue
+     * @throws IOException if a catalogue cannot be read or definitions are invalid or duplicated
+     */
     public static CrsCatalog load(Path extra) throws IOException {
         var entries = new HashMap<Integer, Entry>();
         var resource = CrsCatalog.class.getResourceAsStream("/ch/so/agi/raster/crs.tsv");
@@ -95,11 +140,20 @@ public final class CrsCatalog {
         }
     }
 
+    /**
+     * {@return the definition, empty if unknown}
+     * @param epsg EPSG code to look up
+     */
     public Optional<Definition> resolve(int epsg) {
         Entry entry = entries.get(epsg);
         return entry == null ? Optional.empty() : Optional.of(entry.definition);
     }
 
+    /**
+     * Identifies supported WKT forms conservatively. Unsupported definitions retain their text.
+     * @param text WKT describing query coordinates
+     * @return identification of the individual components where possible
+     */
     public WktIdentity identify(String text) {
         OptionalInt horizontal = OptionalInt.empty();
         OptionalInt vertical = OptionalInt.empty();
@@ -150,6 +204,12 @@ public final class CrsCatalog {
         return match == 0 ? OptionalInt.empty() : OptionalInt.of(match);
     }
 
+    /**
+     * Checks horizontal and vertical compatibility independently.
+     * @param keys raster GeoKeys
+     * @param wkt WKT describing query coordinates
+     * @return comparison without transforming any coordinates
+     */
     public Comparison compare(GeoKeys keys, String wkt) {
         WktIdentity identity = identify(wkt);
         return new Comparison(compare(known(keys, keys.horizontalEpsg(), horizontalKind(keys)), identity.horizontalEpsg),
@@ -157,7 +217,12 @@ public final class CrsCatalog {
                 verticalDeclared(keys) && identity.verticalDeclared);
     }
 
-    /** Compares the independently validated horizontal and vertical identities of two GeoTIFFs. */
+    /**
+     * Checks horizontal and vertical compatibility independently.
+     * @param first source GeoKeys
+     * @param second target GeoKeys
+     * @return comparison without transforming any coordinates
+     */
     public Comparison compare(GeoKeys first, GeoKeys second) {
         return new Comparison(
                 compare(known(first, first.horizontalEpsg(), horizontalKind(first)),

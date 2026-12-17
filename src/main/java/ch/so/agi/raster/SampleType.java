@@ -6,8 +6,22 @@ import java.util.Locale;
 
 /** The TIFF sample representation, before any NoData or scale/offset interpretation. */
 public enum SampleType {
-    UInt8(1, 1), Int8(1, 2), UInt16(2, 1), Int16(2, 2),
-    UInt32(4, 1), Int32(4, 2), Float32(4, 3), Float64(8, 3);
+    /** Unsigned 8-bit integer. */
+    UInt8(1, 1),
+    /** Signed 8-bit integer. */
+    Int8(1, 2),
+    /** Unsigned 16-bit integer. */
+    UInt16(2, 1),
+    /** Signed 16-bit integer. */
+    Int16(2, 2),
+    /** Unsigned 32-bit integer. */
+    UInt32(4, 1),
+    /** Signed 32-bit integer. */
+    Int32(4, 2),
+    /** Floating-point 32-bit IEEE 754 number. */
+    Float32(4, 3),
+    /** Floating-point 64-bit IEEE 754 number. */
+    Float64(8, 3);
 
     private final int bytes;
     private final int format;
@@ -17,10 +31,12 @@ public enum SampleType {
         this.format = format;
     }
 
+    /** {@return byte width of one raw sample} */
     public int bytes() {
         return bytes;
     }
 
+    /** {@return true for Float32 or Float64} */
     public boolean floatingPoint() {
         return format == 3;
     }

@@ -1,6 +1,8 @@
 # Raster Java
 
-**Status** — R5.1 auf macOS ARM64 abgenommen.
+**Status** — R5.1 und R5.2 auf macOS ARM64 abgenommen.
+Der Snapshot ist lokal geprüft. Die [Migration](#migration-auf-die-bibliotheks-api)
+beschreibt die Änderungen für Java-Aufrufer.
 
 Schlanke Java-Bibliothek für numerische Georaster. Der Reader liest lokale
 Classic TIFFs und BigTIFFs auch über HTTP(S), mit Strips oder Tiles, beiden Byte-Reihenfolgen
@@ -35,15 +37,68 @@ Ausnahme für diesen reflektiven Zugriff steht in [AGENTS.md](AGENTS.md#architek
 Die [Snapshot-Publikation](#snapshot-publikation) ist für
 `ch.so.agi:raster-java:0.1.0-SNAPSHOT` vorbereitet.
 
-```java
-import ch.so.agi.raster.RasterReader;
-import java.nio.file.Path;
+Dieses Beispiel schreibt ein berechnetes Float64-COG mit Höhe und Anzahl
+in EPSG:2056 mit Höhenbezug EPSG:5728. Es liest einen DEM-Wert, schneidet
+das Raster aus und schreibt die Maxima beider Bänder auf ein 2-m-Grid.
+Für das Zählband ist das die höchste Anzahl pro Feinpixel innerhalb
+der Zielzelle. Die explizite Einheit `1` kennzeichnet das Zählband als
+dimensionslos. Ohne diese Angabe kann GDAL die Einheit des Höhen-CRS
+auch für dieses Band anzeigen. Speichere den Code als `HeightRaster.java` und verwende
+zwei neue Ausgabepfade, etwa `heights.tif` und `maxima.tif`.
 
-try (var raster = RasterReader.open(Path.of("input.tif"))) {
-    var metadata = raster.metadata();
-    var samples = raster.readBand(0, 100, 200, 32, 16);
-    double first = samples.value(0);
+```java
+import ch.so.agi.raster.*;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.*;
+
+public class HeightRaster {
+    public static void main(String[] args) throws IOException {
+        var keys = GeoKeys.projected(2056, OptionalInt.of(5728));
+        var grid = RasterGrid.of(70, 38, 2600000, 1200000, 1, -1, keys);
+        var bands = List.of(
+                new RasterMetadata.BandMetadata(Optional.of("height"), OptionalDouble.empty(),
+                        OptionalDouble.empty(), Optional.of("m"), Optional.empty()),
+                new RasterMetadata.BandMetadata(Optional.of("count"), OptionalDouble.empty(),
+                        OptionalDouble.empty(), Optional.of("1"), Optional.empty()));
+        var data = RasterMetadata.numeric(grid, SampleType.Float64, OptionalDouble.of(-9999), bands);
+        var cog = new RasterWriter.Options(RasterWriter.Container.AUTO, true, TiffCompression.ZSTD,
+                3, 16, 16, RasterWriter.Overview.NEAREST, false);
+        Path file = Path.of(args[0]);
+        RasterWriter.write(file, data, cog, (x, y, w, h) -> {
+            var tile = new RasterSamples(data.sampleType(), w * h * data.bandCount());
+            double[] values = tile.doubles();
+            for (int j = 0; j < h; j++) {
+                for (int i = 0; i < w; i++) {
+                    int col = x + i, row = y + j, k = 2 * (j * w + i);
+                    boolean missing = col < 2 && row < 2;
+                    values[k] = missing ? -9999 : 600.25 + col + 2 * row;
+                    values[k + 1] = missing ? -9999 : 1 + col % 4;
+                }
+            }
+            return tile;
+        });
+
+        var catalog = CrsCatalog.load();
+        try (var dem = RasterReader.open(file)) {
+            int epsg = dem.metadata().horizontalEpsg().orElseThrow();
+            double z = RasterOperations.sample(dem, 0, grid.centerX(2), grid.centerY(2)).orElseThrow();
+            if (catalog.resolve(epsg).orElseThrow().epsg() != 2056 || z != 606.25) {
+                throw new IOException("Unexpected CRS or height");
+            }
+            var clip = RasterOperations.clip(dem, new RasterGrid.Window(2, 2, 66, 34));
+            var target = RasterGrid.of(33, 17, 2600002, 1199998, 2, -2, keys);
+            var maxima = RasterOperations.align(clip, target, RasterOperations.Resampling.MAX, catalog);
+            maxima.write(Path.of(args[1]), cog);
+        }
+    }
 }
+```
+
+Mit der lokal installierten Distribution kannst du das Beispiel direkt ausführen.
+
+```sh
+java -cp 'build/install/raster/lib/*' HeightRaster.java heights.tif maxima.tif
 ```
 
 Ein Window beginnt bei der nullbasierten Spalte und Zeile oben links. Die
@@ -163,24 +218,18 @@ Für HAG liefert `sample` den Rohwert der enthaltenden Zelle als
 Unendlichkeit ist das Resultat leer. Mit einem LAS-WKT prüft die Methode
 zusätzlich die CRS-Kompatibilität.
 
-```java
-try (var dem = RasterReader.open(Path.of("dem.tif"))) {
-    var ground = RasterOperations.sample(dem, 0, x, y, CrsCatalog.load(), lasWkt);
-}
-```
+Verwende dafür die Überladung
+`RasterOperations.sample(dem, 0, x, y, catalog, lasWkt)`.
 
-Für terrainvis kann dieselbe Quelle auf ein Zielgrid ausgerichtet werden.
-Die Operation hält den Reader des Aufrufers offen und erzeugt
-unabhängig lesbare Ausgabefenster. Der Writer kann sie direkt übernehmen.
-
-```java
-try (var fine = RasterReader.open(Path.of("fine.tif"));
-     var reference = RasterReader.open(Path.of("reference.tif"))) {
-    var target = RasterGrid.from(reference.metadata());
-    var aligned = RasterOperations.align(fine, target, RasterOperations.Resampling.MAX, CrsCatalog.load());
-    aligned.write(Path.of("aligned.tif"), RasterWriter.Options.DEFAULT);
-}
-```
+`clip` und `align` erzeugen lesbare Sichten. Auch bei einer Kette wie
+im [Java-Beispiel](#bibliothek) berechnen sie nur angeforderte Windows.
+Für die Operationen ist keine Zwischen-TIFF nötig. Der COG-Writer legt
+reduzierte Stufen temporär im Zielverzeichnis ab. Halte den Quellreader
+bis zum Ende aller Lese- und Schreibzugriffe geöffnet und die Quelle
+unverändert. Überlappende Windows können parallel gelesen werden.
+Jede Rückgabe hat ein eigenes, veränderbares Array. Der Aufrufer bestimmt
+Fenstergrösse und Parallelität, damit auch die benötigten Eingabefenster
+und Ausgabepuffer in den Speicher passen.
 
 `RasterOperations.clip` übernimmt ein Pixel-Window oder eine BBOX in
 den Koordinaten des Rasters. BBOX-Clip schneidet zuerst am Rasterrand ab
@@ -220,6 +269,44 @@ expliziter Sentinel angegeben ist. Bei ungültigen Integer-Ausgabepixeln
 braucht der Aufruf einen darstellbaren Sentinel. Eine Kollision eines
 gültigen Ergebnisses mit diesem Sentinel führt zum Fehler. RGB/RGBA
 unterstützen Clip und Nearest.
+
+### Migration auf die Bibliotheks-API
+
+Kompiliere Java-Aufrufer nach dem Wechsel auf diesen Snapshot neu.
+
+- Ersetze den bisherigen `RasterMetadata`-Konstruktor mit 19 Argumenten
+  für numerische Raster durch `RasterMetadata.numeric(grid, type, noData, bands)`.
+  Ohne Georeferenzierung verwende `numeric(width, height, type, noData, bands)`.
+  Die Bandliste bestimmt `bandCount()`. Für ein Band ohne Zusatzangaben
+  genügt `List.of(RasterMetadata.BandMetadata.EMPTY)`. `GeoKeys.projected`
+  prüft den Wertebereich der EPSG-Codes. Der Aufrufer bestimmt, welche
+  Codes das horizontale Projektionssystem und den Höhenbezug bezeichnen.
+- Byte-Reihenfolge, BigTIFF, Kompressions- und Predictor-Tag,
+  Planarkonfiguration und Blocklayout liefert `reader.storage()` bzw.
+  `reader.overviewStorage(index)`. Für die Ausgabe wählt
+  `RasterWriter.Options` das Layout. Verwende `TiffCompression` direkt.
+  Tag-Kodierung und die CLI-Klasse sind intern.
+- `clip`, `align` und die Writer-Überladung für Leser akzeptieren jetzt
+  `RasterSource`. Sowohl `RasterReader` als auch `RasterOperations.Result`
+  bieten `metadata()` und `readBands(...)`. Nur der Reader wird geschlossen.
+  Verwende bei bestehender Quelle diesen Writer-Pfad oder `result.write(...)`.
+  Bei einem eigenen Tile-Callback kennt der Writer versteckte Eingabedateien
+  nicht. Deren Schutz übernimmt der Aufrufer.
+- Für GDAL-Bänder gibt es zusätzlich `unit()` und `colorInterpretation()`.
+  Der kurze Konstruktor für Beschreibung, Scale und Offset bleibt verfügbar.
+  Beziehe WKT-Identität und CRS-Vergleich über `CrsCatalog.identify` und
+  `compare`. Die Records enthalten nun auch `verticalDeclared()` bzw.
+  `bothVerticalDeclared()`, damit ein unbekannter Höhenbezug von einem
+  fehlenden unterschieden werden kann.
+
+Für `pointcloud-java` bleiben Punktzuordnung, Stützmaske, begrenztes
+Vorladen und gemeinsame Publikation mehrerer Ausgaben beim Aufrufer.
+`terrainvis` (künftig `terrain`) benötigt mindestens Java 21. Parallele
+Erzeugung und Zwischenablage teurer Tiles für wiederholte COG-Lesezugriffe
+bleiben dort. Hop Raster Type und Vector/Raster müssen die Zentrumstransformation
+in äussere Pixelecken übersetzen und pro Band die Fensterwerte bereitstellen.
+Serialisierung, Identität und Operationsketten bleiben im Plugin. Für
+Reprojektion, Rotation, JPEG und Paletten braucht es das bestehende Backend.
 
 ## CLI und Build
 

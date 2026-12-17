@@ -6,13 +6,20 @@ import java.nio.ByteBuffer;
  * Caller-owned raw samples in row-major, pixel-interleaved order. Use the
  * matching primitive-array accessor, or {@link #value(int)} for numeric access.
  * Unsigned arrays retain their bits in the same primitives as signed arrays.
+ * Array accessors expose mutable storage. Coordinate concurrent mutations
+ * externally and keep the values stable while another thread reads them.
  */
 public final class RasterSamples {
     private final SampleType type;
     private final int size;
     private final Object array;
 
-    /** Allocates a caller-owned array of samples in the requested storage type. */
+    /**
+     * Allocates zero-initialised storage.
+     * @param type raw sample type
+     * @param size total sample count across all pixels and bands
+     * @throws IllegalArgumentException for a negative size
+     */
     public RasterSamples(SampleType type, int size) {
         if (size < 0) throw new IllegalArgumentException("Negative sample count");
         this.type = type;
@@ -26,40 +33,67 @@ public final class RasterSamples {
         };
     }
 
+    /** {@return raw type of all samples in this buffer} */
     public SampleType type() {
         return type;
     }
 
+    /** {@return number of individual samples across all bands} */
     public int size() {
         return size;
     }
 
+    /**
+     * {@return the mutable backing array for Int8 or UInt8}
+     * @throws IllegalStateException for another sample type
+     */
     public byte[] bytes() {
         if (array instanceof byte[] values) return values;
         throw wrongType();
     }
 
+    /**
+     * {@return the mutable backing array for Int16 or UInt16}
+     * @throws IllegalStateException for another sample type
+     */
     public short[] shorts() {
         if (array instanceof short[] values) return values;
         throw wrongType();
     }
 
+    /**
+     * {@return the mutable backing array for Int32 or UInt32}
+     * @throws IllegalStateException for another sample type
+     */
     public int[] ints() {
         if (array instanceof int[] values) return values;
         throw wrongType();
     }
 
+    /**
+     * {@return the mutable backing array for Float32}
+     * @throws IllegalStateException for another sample type
+     */
     public float[] floats() {
         if (array instanceof float[] values) return values;
         throw wrongType();
     }
 
+    /**
+     * {@return the mutable backing array for Float64}
+     * @throws IllegalStateException for another sample type
+     */
     public double[] doubles() {
         if (array instanceof double[] values) return values;
         throw wrongType();
     }
 
-    /** A numeric sample. Every supported integer is represented exactly in a double. */
+    /**
+     * Every supported integer is represented exactly in a double.
+     * @param index zero-based sample index, counting all bands
+     * @return raw numeric value without applying scale, offset or NoData filtering
+     * @throws IndexOutOfBoundsException if the index is outside the array
+     */
     public double value(int index) {
         return switch (type) {
             case UInt8 -> Byte.toUnsignedInt(bytes()[index]);

@@ -6,13 +6,28 @@ import java.util.Objects;
  * North-up grid with outer pixel edges, positive X step and negative Y step.
  * Each axis needs enough precision to separate all centres from both adjacent edges.
  * A multi-cell axis requires at least two ULPs at the coarsest endpoint.
+ * @param width number of columns
+ * @param height number of rows
+ * @param reference outer edges and steps
+ * @param geoKeys coordinate metadata, possibly empty
  */
 public record RasterGrid(int width, int height, RasterMetadata.GeoReference reference, GeoKeys geoKeys) {
     record AxisWeights(int index, double lower, double upper) {}
 
+    /**
+     * Nonempty pixel window. Right and bottom indices are exclusive.
+     * @param column zero-based first column from the left
+     * @param row zero-based first row from the top
+     * @param width column count
+     * @param height row count
+     */
     public record Window(int column, int row, int width, int height) {
         static final int MAX_SAMPLES = Integer.MAX_VALUE - 8;
 
+        /**
+         * Checks pixel bounds independently of a source raster.
+         * @throws IllegalArgumentException for a negative origin, empty size or overflowing end index
+         */
         public Window {
             if (column < 0 || row < 0 || width <= 0 || height <= 0
                     || (long) column + width > Integer.MAX_VALUE || (long) row + height > Integer.MAX_VALUE) {
@@ -20,7 +35,9 @@ public record RasterGrid(int width, int height, RasterMetadata.GeoReference refe
             }
         }
 
+        /** {@return first column after this window} */
         public int right() { return column + width; }
+        /** {@return first row after this window} */
         public int bottom() { return row + height; }
 
         int sampleCount(int bands) {
@@ -38,7 +55,18 @@ public record RasterGrid(int width, int height, RasterMetadata.GeoReference refe
         }
     }
 
+    /**
+     * Rectangle in model coordinates.
+     * @param west minimum X
+     * @param south minimum Y
+     * @param east maximum X
+     * @param north maximum Y
+     */
     public record Bounds(double west, double south, double east, double north) {
+        /**
+         * Checks the rectangle.
+         * @throws IllegalArgumentException for nonfinite, inverted or empty bounds
+         */
         public Bounds {
             if (!Double.isFinite(west) || !Double.isFinite(south) || !Double.isFinite(east) || !Double.isFinite(north)
                     || !(west < east && south < north)) {
@@ -47,6 +75,10 @@ public record RasterGrid(int width, int height, RasterMetadata.GeoReference refe
         }
     }
 
+    /**
+     * Checks geometry and coordinate precision.
+     * @throws IllegalArgumentException for an empty, inconsistent or unrepresentable grid
+     */
     public RasterGrid {
         Objects.requireNonNull(reference);
         Objects.requireNonNull(geoKeys);
@@ -69,46 +101,90 @@ public record RasterGrid(int width, int height, RasterMetadata.GeoReference refe
         }
     }
 
+    /**
+     * Derives the other outer edges from an upper left corner and pixel steps.
+     * @param width positive column count
+     * @param height positive row count
+     * @param west outer left X
+     * @param north outer top Y
+     * @param stepX positive column step
+     * @param stepY negative row step
+     * @param geoKeys coordinate metadata, possibly empty
+     * @return a north-up grid with zero Z scale and offset
+     * @throws IllegalArgumentException for an invalid or unrepresentable grid
+     */
     public static RasterGrid of(int width, int height, double west, double north, double stepX, double stepY,
             GeoKeys geoKeys) {
         return new RasterGrid(width, height, new RasterMetadata.GeoReference(west, north,
                 Math.fma(width, stepX, west), Math.fma(height, stepY, north), stepX, stepY), geoKeys);
     }
 
+    /**
+     * Checks geometry before coordinate operations.
+     * @param metadata logical raster description
+     * @return the grid of the raster
+     * @throws IllegalArgumentException for missing, invalid or unrepresentable georeferencing
+     */
     public static RasterGrid from(RasterMetadata metadata) {
         return new RasterGrid(metadata.width(), metadata.height(), metadata.geoReference()
                 .orElseThrow(() -> new IllegalArgumentException("Raster requires georeferencing")), metadata.geoKeys());
     }
 
+    /**
+     * {@return model X at the left edge, extrapolated outside the grid}
+     * @param column zero-based column index
+     */
     public double edgeX(int column) {
         return column == width ? reference.east() : Math.fma(column, reference.stepX(), reference.west());
     }
 
+    /**
+     * {@return model Y at the top edge, extrapolated outside the grid}
+     * @param row zero-based row index
+     */
     public double edgeY(int row) {
         return row == height ? reference.south() : Math.fma(row, reference.stepY(), reference.north());
     }
 
+    /**
+     * {@return model X at the cell centre, extrapolated outside the grid}
+     * @param column zero-based column index
+     */
     public double centerX(int column) {
         return reference.centerX(column);
     }
 
+    /**
+     * {@return model Y at the cell centre, extrapolated outside the grid}
+     * @param row zero-based row index
+     */
     public double centerY(int row) {
         return reference.centerY(row);
     }
 
-    /** Returns -1 outside the half-open X extent, including nonfinite coordinates. */
+    /**
+     * {@return zero-based column, or -1 for nonfinite values or coordinates outside [west, east)}
+     * @param x model X
+     */
     public int column(double x) {
         if (!(x >= reference.west() && x < reference.east())) return -1;
         return cell(x, reference.west(), reference.east(), reference.stepX(), width);
     }
 
-    /** Returns -1 outside the half-open Y extent, including nonfinite coordinates. */
+    /**
+     * {@return zero-based row, or -1 for nonfinite values or coordinates outside (south, north]}
+     * @param y model Y
+     */
     public int row(double y) {
         if (!(y <= reference.north() && y > reference.south())) return -1;
         return cell(-y, -reference.north(), -reference.south(), -reference.stepY(), height);
     }
 
-    /** Expands to the touched pixels after intersecting bounds with this grid. */
+    /**
+     * {@return in-bounds window of all pixels with positive overlap}
+     * @param bounds rectangle in the grid CRS
+     * @throws IllegalArgumentException for an empty intersection
+     */
     public Window snapAndClip(Bounds bounds) {
         double west = Math.max(bounds.west, reference.west());
         double east = Math.min(bounds.east, reference.east());

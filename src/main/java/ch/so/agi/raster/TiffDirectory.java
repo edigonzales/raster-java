@@ -18,7 +18,7 @@ import java.util.OptionalDouble;
 import java.util.Set;
 
 final class TiffDirectory {
-    record Image(RasterMetadata metadata, Field offsets, Field byteCounts) {}
+    record Image(RasterMetadata metadata, RasterReader.Storage storage, Field offsets, Field byteCounts) {}
 
     record Images(Image main, List<Image> overviews) {}
 
@@ -240,11 +240,8 @@ final class TiffDirectory {
         }
         if (own.geoReference().isPresent()
                 && (grid.isEmpty() || !sameGrid(own.geoReference().get(), grid.get(), own.width(), own.height()))) return null;
-        var metadata = new RasterMetadata(own.width(), own.height(), own.byteOrder(), own.bigTiff(),
-                own.bandCount(), own.sampleType(), own.compression(), own.predictor(), own.planarConfiguration(),
-                own.photometricInterpretation(), own.alpha(), own.tiled(), own.blockWidth(), own.blockHeight(),
-                main.geoKeys(), main.rasterType(), grid, main.noData(), main.bands());
-        return new Image(metadata, overview.offsets, overview.byteCounts);
+        var metadata = main.withGrid(own.width(), own.height(), grid, main.sampleType(), main.noData());
+        return new Image(metadata, overview.storage, overview.offsets, overview.byteCounts);
     }
 
     private static boolean compatibleKeys(GeoKeys main, GeoKeys own) {
@@ -346,10 +343,11 @@ final class TiffDirectory {
             case 2 -> RasterMetadata.RasterType.PixelIsPoint;
             default -> throw new IOException("Unsupported GeoTIFF raster type: " + keys.shortValue(GeoKeys.RASTER).getAsInt());
         };
-        var metadata = new RasterMetadata(width, height, order, bigTiff, bands, sampleType, compression, predictor,
-                planar, photo, alpha, tiled, blockWidth, blockHeight, keys, rasterType,
+        var metadata = new RasterMetadata(width, height, sampleType, photo, alpha, keys, rasterType,
                 geoReference(width, height, rasterType), noData(sampleType), bandMetadata(bands));
-        return new Image(metadata, offsets, counts);
+        var storage = new RasterReader.Storage(order, bigTiff, compression, predictor, planar, tiled,
+                blockWidth, blockHeight);
+        return new Image(metadata, storage, offsets, counts);
     }
 
     private int uniformSampleTag(int tag, int bands) throws IOException {

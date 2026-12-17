@@ -8,7 +8,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
-import java.nio.ByteOrder;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,13 +26,8 @@ class RasterWriterTest {
 
     private static RasterMetadata metadata(int width, int height, SampleType type, OptionalDouble noData,
             GeoKeys keys, List<RasterMetadata.BandMetadata> bands) {
-        boolean point = keys.shortValue(1025).orElse(1) == 2;
-        return new RasterMetadata(width, height, ByteOrder.LITTLE_ENDIAN, false, bands.size(), type, 1, 1, 1, 1,
-                RasterMetadata.Alpha.NONE, false, width, height, keys,
-                point ? RasterMetadata.RasterType.PixelIsPoint : RasterMetadata.RasterType.PixelIsArea,
-                keys == GeoKeys.EMPTY ? Optional.empty() :
-                        Optional.of(new RasterMetadata.GeoReference(100, 200, 100 + width, 200 - height, 1, -1)),
-                noData, bands);
+        if (keys == GeoKeys.EMPTY) return RasterMetadata.numeric(width, height, type, noData, bands);
+        return RasterMetadata.numeric(RasterGrid.of(width, height, 100, 200, 1, -1, keys), type, noData, bands);
     }
 
     private static GeoKeys projected() throws IOException {
@@ -92,7 +86,7 @@ class RasterWriterTest {
             assertEquals(metadata.geoReference(), result.metadata().geoReference());
             assertEquals(metadata.bands(), result.metadata().bands());
             assertEquals(metadata.noData(), result.metadata().noData());
-            assertTrue(result.metadata().bigTiff());
+            assertTrue(result.storage().bigTiff());
             assertEquals(2, result.metadata().geoKeys().shortValue(1025).orElseThrow());
             assertArrayEquals(new int[]{7, 65530}, result.metadata().geoKeys().shorts(5000));
             assertArrayEquals(new double[]{0.125, Math.PI}, result.metadata().geoKeys().doubles(5001));
@@ -255,7 +249,7 @@ class RasterWriterTest {
             return samples;
         });
         try (var reader = RasterReader.open(path)) {
-            assertEquals(1536, reader.metadata().blockWidth());
+            assertEquals(1536, reader.storage().blockWidth());
             assertEquals(7, reader.readFloat(0, 0, 1, 1)[0]);
         }
     }

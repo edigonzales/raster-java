@@ -171,7 +171,7 @@ final class TiffLayout {
         return first + second;
     }
 
-    static void write(FileChannel file, long offset, ByteBuffer buffer) throws IOException {
+    private static void write(FileChannel file, long offset, ByteBuffer buffer) throws IOException {
         while (buffer.hasRemaining()) {
             int written = file.write(buffer, offset);
             if (written <= 0) throw new IOException("TIFF output made no progress at " + offset);

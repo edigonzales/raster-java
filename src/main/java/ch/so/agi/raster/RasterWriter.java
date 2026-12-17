@@ -14,17 +14,52 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-/** Writes tiled TIFF, BigTIFF and COG in little-endian, pixel-interleaved order. */
+/**
+ * Writes tiled TIFF, BigTIFF and COG in little-endian, pixel-interleaved order.
+ * Files are staged in the destination directory. Publication requires hard
+ * links for new files or atomic move for replacement. Independent writes to
+ * different targets may run concurrently with thread-safe input sources.
+ */
 public final class RasterWriter {
-    public enum Container { AUTO, CLASSIC, BIGTIFF }
+    /** TIFF offset format. */
+    public enum Container {
+        /** Choose using an upper bound on the encoded file size. */
+        AUTO,
+        /** Require Classic TIFF with 32-bit offsets. */
+        CLASSIC,
+        /** Use BigTIFF with 64-bit offsets. */
+        BIGTIFF
+    }
 
-    public enum Overview { NEAREST, AVERAGE }
+    /** Reduction of successive 2 by 2 groups for COG output. */
+    public enum Overview {
+        /** Take the top left pixel, including NoData. */
+        NEAREST,
+        /** Average finite non-NoData values per numeric band, rounding integers to nearest even on ties. */
+        AVERAGE
+    }
 
+    /**
+     * Immutable output settings. The writer checks compatibility with the raster.
+     * @param container offset format
+     * @param cog write a Cloud Optimized GeoTIFF with internal overviews as needed
+     * @param compression lossless tile compression
+     * @param predictor 1 for none, 2 for compressed integers, 3 for compressed floating point
+     * @param tileWidth positive multiple of 16, at most 1024 for COG
+     * @param tileHeight positive multiple of 16, equal to the width for COG
+     * @param overview reduction used for COG, RGB requires nearest
+     * @param replaceExisting allow atomic replacement of an existing target
+     */
     public record Options(Container container, boolean cog, TiffCompression compression, int predictor,
             int tileWidth, int tileHeight, Overview overview, boolean replaceExisting) {
+        /** Automatic container, ordinary TIFF, DEFLATE without prediction, 256 by 256 tiles, no replacement. */
         public static final Options DEFAULT = new Options(
                 Container.AUTO, false, TiffCompression.DEFLATE, 1, 256, 256, Overview.NEAREST, false);
 
+        /**
+         * Checks tile dimensions.
+         * @throws IllegalArgumentException for nonpositive sizes or incomplete multiples of 16
+         */
         public Options {
             Objects.requireNonNull(container);
             Objects.requireNonNull(compression);
@@ -35,29 +70,58 @@ public final class RasterWriter {
         }
     }
 
+    /**
+     * Supplies reproducible raw values for a computed raster. Requests are
+     * synchronous. Keep each returned buffer stable until the writer has
+     * consumed it. A COG with overviews requires two passes over the data.
+     */
     @FunctionalInterface
     public interface Tiles {
-        /** Supplies all bands, pixel-interleaved, for an in-bounds tile of the given actual size. */
+        /**
+         * Supplies an in-bounds tile. Border requests use the actual unpadded size.
+         * @param column zero-based first column
+         * @param row zero-based first row
+         * @param width positive column count
+         * @param height positive row count
+         * @return all bands in pixel-interleaved row order and in the declared type
+         * @throws IOException if the requested tile cannot be supplied
+         */
         RasterSamples read(int column, int row, int width, int height) throws IOException;
     }
 
     private RasterWriter() {}
 
-    /** Copies the original resolution and metadata. The caller owns the reader. */
-    public static void write(Path target, RasterReader source, Options options) throws IOException {
-        write(target, source.metadata(), options, source::readBands, source.localSource());
+    /**
+     * Streams a reader or operation result, retaining raw values and supported
+     * metadata. The original reader and its file aliases are protected from
+     * replacement. The caller keeps the reader open until this method returns.
+     * @param target output file in an existing directory
+     * @param source reader or derived view
+     * @param options output encoding and replacement policy
+     * @throws IllegalArgumentException for unsupported output settings or raster layout
+     * @throws IOException for source, encoding or atomic publication failures
+     */
+    public static void write(Path target, RasterSource source, Options options) throws IOException {
+        write(target, source.metadata(), options, source::readBands, source.reader().localSource());
     }
 
     /**
-     * Writes a tiled raster from a stable tile source. The full-resolution pass uses tile row order.
-     * COG overview generation first requests source tiles in groups of up to 2x2 tiles.
-     * The source must return every requested tile in the declared sample type and band order.
+     * Writes computed tiles in row order. For COG overviews a preliminary pass
+     * requests tiles in groups of up to 2 by 2. The caller must prevent replacement
+     * of any input files hidden inside the callback. Use the source overload when
+     * streaming a reader or operation result.
+     * @param target output file in an existing directory
+     * @param metadata logical grid and bands
+     * @param options output encoding and replacement policy
+     * @param source stable generator for all requested tiles
+     * @throws IllegalArgumentException for unsupported output settings or raster layout
+     * @throws IOException for source, encoding or atomic publication failures
      */
     public static void write(Path target, RasterMetadata metadata, Options options, Tiles source) throws IOException {
         write(target, metadata, options, source, null);
     }
 
-    static void write(Path target, RasterMetadata metadata, Options options, Tiles source,
+    private static void write(Path target, RasterMetadata metadata, Options options, Tiles source,
             LocalTiffSource input) throws IOException {
         checkInterrupted();
         Objects.requireNonNull(source);
@@ -113,10 +177,7 @@ public final class RasterWriter {
     private static int validate(RasterMetadata metadata, Options options) {
         int bands = metadata.bandCount();
         int photo = metadata.photometricInterpretation();
-        if (metadata.width() <= 0 || metadata.height() <= 0 || bands <= 0 || bands > 0xffff
-                || metadata.bands().size() != bands) {
-            throw new IllegalArgumentException("Invalid raster dimensions or band metadata");
-        }
+        if (bands > 0xffff) throw new IllegalArgumentException("Too many TIFF bands");
         boolean rgb = photo == 2;
         if ((photo != 0 && photo != 1 && !rgb)
                 || (rgb && (metadata.sampleType() != SampleType.UInt8 || bands < 3 || bands > 4))
@@ -207,7 +268,7 @@ public final class RasterWriter {
         return position;
     }
 
-    static RasterSamples tile(Tiles source, RasterMetadata metadata, int x, int y, int width, int height)
+    private static RasterSamples tile(Tiles source, RasterMetadata metadata, int x, int y, int width, int height)
             throws IOException {
         var samples = source.read(x, y, width, height);
         if (samples == null || samples.type() != metadata.sampleType()

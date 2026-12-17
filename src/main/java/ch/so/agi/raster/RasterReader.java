@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,7 +24,21 @@ import java.util.zip.InflaterInputStream;
  * Independent window reads can run concurrently. Call close after all reads have completed.
  * Immutable metadata remains available after close.
  */
-public final class RasterReader implements AutoCloseable {
+public final class RasterReader extends RasterSource implements AutoCloseable {
+    /**
+     * Original TIFF layout of one image directory.
+     * @param byteOrder byte order of the file
+     * @param bigTiff true for a BigTIFF container
+     * @param compression original tag, including both DEFLATE variants
+     * @param predictor TIFF predictor (1, 2 or 3)
+     * @param planarConfiguration 1 for interleaved samples, 2 for separate planes
+     * @param tiled true for tiles, false for strips
+     * @param blockWidth nominal tile or strip width in pixels
+     * @param blockHeight nominal tile or strip height in pixels
+     */
+    public record Storage(ByteOrder byteOrder, boolean bigTiff, int compression, int predictor,
+            int planarConfiguration, boolean tiled, int blockWidth, int blockHeight) {}
+
     private static final int BUFFER_BYTES = 64 * 1024;
     // RFC 1951: a match produces at most 258 bytes from at least two bits.
     private static final int MAX_DEFLATE_EXPANSION = 258 * Byte.SIZE / 2;
@@ -36,6 +51,12 @@ public final class RasterReader implements AutoCloseable {
         this.images = images;
     }
 
+    /**
+     * Opens a local TIFF or BigTIFF. Keep the file unchanged until close.
+     * @param path regular file
+     * @return an open reader owned by the caller
+     * @throws IOException if the source cannot be opened or its TIFF structure is invalid or unsupported
+     */
     public static RasterReader open(Path path) throws IOException {
         path = path.toAbsolutePath();
         var attributes = Files.readAttributes(path, BasicFileAttributes.class);
@@ -46,15 +67,39 @@ public final class RasterReader implements AutoCloseable {
                 path, attributes.fileKey()));
     }
 
+    @Override
+    RasterReader reader() {
+        return this;
+    }
+
+    void checkOpen() throws IOException {
+        file.size();
+    }
+
     LocalTiffSource localSource() {
         return file instanceof LocalTiffSource local ? local : null;
     }
 
+    /**
+     * Opens an HTTP(S) TIFF with a 15 second deadline per request attempt.
+     * @param uri public HTTP(S) URL without credentials or fragment
+     * @return an open reader owned by the caller
+     * @throws IllegalArgumentException for an invalid URL
+     * @throws IOException if the source cannot be opened or its TIFF structure is invalid or unsupported
+     */
     public static RasterReader open(URI uri) throws IOException {
         return open(uri, Duration.ofSeconds(15));
     }
 
-    /** Opens a public HTTP(S) TIFF with a deadline per range request. */
+    /**
+     * Requires unencoded byte ranges and rejects redirects. Callers accepting
+     * untrusted URLs must restrict destinations before opening a reader.
+     * @param uri public HTTP(S) URL without credentials or fragment
+     * @param timeout positive deadline per range request attempt, at most one day
+     * @return an open reader owned by the caller
+     * @throws IllegalArgumentException for an invalid URL or timeout
+     * @throws IOException if the source cannot be opened or its TIFF structure is invalid or unsupported
+     */
     public static RasterReader open(URI uri, Duration timeout) throws IOException {
         return open(HttpRangeSource.open(uri, timeout));
     }
@@ -72,11 +117,35 @@ public final class RasterReader implements AutoCloseable {
         }
     }
 
+    /** {@return physical storage of the full-resolution image} */
+    public Storage storage() {
+        return images.main().storage();
+    }
+
+    /**
+     * {@return physical storage of this overview}
+     * @param index zero-based index in {@link #overviews()}
+     * @throws IllegalArgumentException for an unknown index
+     */
+    public Storage overviewStorage(int index) {
+        return overview(index).storage();
+    }
+
+    @Override
     public RasterMetadata metadata() {
         return images.main().metadata();
     }
 
-    /** Reads a window from the first band of a Float32 raster, in row-major order. */
+    /**
+     * Reads raw Float32 values from band zero.
+     * @param column zero-based first column
+     * @param row zero-based first row
+     * @param width positive column count
+     * @param height positive row count
+     * @return a fresh row-major array, including NoData
+     * @throws IllegalArgumentException for other types or an invalid or oversized window
+     * @throws IOException for unreadable data, source changes detected over HTTP or a closed reader
+     */
     public float[] readFloat(int column, int row, int width, int height) throws IOException {
         if (metadata().sampleType() != SampleType.Float32) {
             throw new IllegalArgumentException("readFloat requires Float32 samples");
@@ -84,33 +153,68 @@ public final class RasterReader implements AutoCloseable {
         return readBand(0, column, row, width, height).floats();
     }
 
-    /** Reads raw values from one zero-based band in a nonempty, in-bounds window. */
+    /**
+     * Reads a single full-resolution band.
+     * @param band zero-based band index
+     * @param column zero-based first column
+     * @param row zero-based first row
+     * @param width positive column count
+     * @param height positive row count
+     * @return fresh row-major raw samples, including NoData
+     * @throws IllegalArgumentException for an invalid band or invalid or oversized window
+     * @throws IOException for unreadable data, source changes detected over HTTP or a closed reader
+     */
     public RasterSamples readBand(int band, int column, int row, int width, int height) throws IOException {
         return readBand(images.main(), band, column, row, width, height);
     }
 
-    /**
-     * Reads all bands in a nonempty, in-bounds window. Results are row-major,
-     * with the original band order within each pixel. The window origin is zero-based.
-     */
+    @Override
     public RasterSamples readBands(int column, int row, int width, int height) throws IOException {
         return readWindow(images.main(), 0, metadata().bandCount(), column, row, width, height);
     }
 
-    /** Compatible internal overviews, largest first. Indices are zero-based. */
+    /** {@return immutable list of compatible internal overview descriptions, largest first} */
     public List<RasterMetadata> overviews() {
         return images.overviews().stream().map(TiffDirectory.Image::metadata).toList();
     }
 
+    /**
+     * {@return metadata of the selected overview}
+     * @param index zero-based index in {@link #overviews()}
+     * @throws IllegalArgumentException for an unknown index
+     */
     public RasterMetadata overviewMetadata(int index) {
         return overview(index).metadata();
     }
 
+    /**
+     * Reads all bands in pixel coordinates of the selected overview.
+     * @param index zero-based index in {@link #overviews()}
+     * @param column zero-based first column
+     * @param row zero-based first row
+     * @param width positive column count
+     * @param height positive row count
+     * @return fresh raw samples including NoData, in row-major order with bands interleaved per pixel
+     * @throws IllegalArgumentException for an invalid index or invalid or oversized window
+     * @throws IOException for unreadable data, source changes detected over HTTP or a closed reader
+     */
     public RasterSamples readOverview(int index, int column, int row, int width, int height) throws IOException {
         TiffDirectory.Image image = overview(index);
         return readWindow(image, 0, image.metadata().bandCount(), column, row, width, height);
     }
 
+    /**
+     * Reads one band in pixel coordinates of the selected overview.
+     * @param index zero-based index in {@link #overviews()}
+     * @param band zero-based band index
+     * @param column zero-based first column
+     * @param row zero-based first row
+     * @param width positive column count
+     * @param height positive row count
+     * @return fresh raw samples including NoData, in row-major order
+     * @throws IllegalArgumentException for an invalid index or invalid or oversized window
+     * @throws IOException for unreadable data, source changes detected over HTTP or a closed reader
+     */
     public RasterSamples readOverviewBand(int index, int band, int column, int row, int width, int height)
             throws IOException {
         return readBand(overview(index), band, column, row, width, height);
@@ -140,7 +244,7 @@ public final class RasterReader implements AutoCloseable {
         long fileSize = file.size();
         readBlocks(image, window, band, bands, fileSize, null, null);
         var output = new RasterSamples(metadata.sampleType(), count);
-        var compression = TiffCompression.fromTag(metadata.compression());
+        var compression = TiffCompression.fromTag(image.storage().compression());
         try (var decoder = compression == TiffCompression.NONE ? null : new BlockDecoder(compression)) {
             readBlocks(image, window, band, bands, fileSize, output, decoder);
         }
@@ -151,26 +255,27 @@ public final class RasterReader implements AutoCloseable {
     private void readBlocks(TiffDirectory.Image image, Window window, int band, int bands,
             long fileSize, RasterSamples output, BlockDecoder decoder) throws IOException {
         RasterMetadata metadata = image.metadata();
-        var compression = TiffCompression.fromTag(metadata.compression());
-        int predictor = metadata.predictor();
-        boolean separate = metadata.planarConfiguration() == 2;
+        var storage = image.storage();
+        var compression = TiffCompression.fromTag(storage.compression());
+        int predictor = storage.predictor();
+        boolean separate = storage.planarConfiguration() == 2;
         int sourceBands = separate ? 1 : metadata.bandCount();
         int sampleBytes = metadata.sampleType().bytes();
-        int blockWidth = metadata.blockWidth();
-        int blockHeight = metadata.blockHeight();
+        int blockWidth = storage.blockWidth();
+        int blockHeight = storage.blockHeight();
         int across = 1 + (metadata.width() - 1) / blockWidth;
         long planeSize = (long) across * (1 + (metadata.height() - 1) / blockHeight);
         long rowSamples = (long) blockWidth * sourceBands;
         long rowBytes = rowSamples * sampleBytes;
-        var buffer = output == null ? null : ByteBuffer.allocate(BUFFER_BYTES).order(metadata.byteOrder());
+        var buffer = output == null ? null : ByteBuffer.allocate(BUFFER_BYTES).order(storage.byteOrder());
         int[] previous = output != null && predictor != 1 ? new int[sourceBands] : null;
-        var tableValue = ByteBuffer.allocate(Long.BYTES).order(metadata.byteOrder());
+        var tableValue = ByteBuffer.allocate(Long.BYTES).order(storage.byteOrder());
 
         for (int plane = 0; plane < (separate ? bands : 1); plane++) {
             long planeOffset = separate ? (band + plane) * planeSize : 0;
             for (int blockRow = window.row() / blockHeight; blockRow <= (window.bottom() - 1) / blockHeight; blockRow++) {
                 int top = blockRow * blockHeight;
-                int storedRows = metadata.tiled() ? blockHeight : Math.min(blockHeight, metadata.height() - top);
+                int storedRows = storage.tiled() ? blockHeight : Math.min(blockHeight, metadata.height() - top);
                 long expected = rowBytes * storedRows;
                 for (int blockCol = window.column() / blockWidth;
                         blockCol <= (window.right() - 1) / blockWidth; blockCol++) {
@@ -178,7 +283,7 @@ public final class RasterReader implements AutoCloseable {
                     long index = planeOffset + (long) blockRow * across + blockCol;
                     long offset = image.offsets().unsigned(file, tableValue, index);
                     long bytes = image.byteCounts().unsigned(file, tableValue, index);
-                    TiffDirectory.checkRange(fileSize, metadata.bigTiff(), offset, bytes, "raster block " + index);
+                    TiffDirectory.checkRange(fileSize, storage.bigTiff(), offset, bytes, "raster block " + index);
                     validateByteCount(compression, bytes, expected, index);
                     if (output == null) continue;
 
@@ -413,6 +518,10 @@ public final class RasterReader implements AutoCloseable {
         }
     }
 
+    /**
+     * Releases the local channel or HTTP client. Finish all dependent operations first.
+     * @throws IOException if closing the channel fails
+     */
     @Override
     public void close() throws IOException {
         file.close();

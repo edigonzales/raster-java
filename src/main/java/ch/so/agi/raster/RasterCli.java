@@ -13,7 +13,7 @@ import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.TreeMap;
 
-public final class RasterCli {
+final class RasterCli {
     private static final String USAGE = """
             Usage:
               raster info <file-or-url> [--overview <index>]
@@ -62,9 +62,9 @@ public final class RasterCli {
                 var selection = selection(args, 2, false);
                 try (var reader = open(args[1])) {
                     if (selection.overview >= 0) {
-                        yield info(reader.overviewMetadata(selection.overview));
+                        yield info(reader.overviewMetadata(selection.overview), reader.overviewStorage(selection.overview));
                     }
-                    var result = new StringBuilder(info(reader.metadata()));
+                    var result = new StringBuilder(info(reader.metadata(), reader.storage()));
                     var overviews = reader.overviews();
                     result.append("\noverviewCount=").append(overviews.size());
                     for (int i = 0; i < overviews.size(); i++) {
@@ -273,20 +273,20 @@ public final class RasterCli {
         return new Selection(overview, Math.max(0, band));
     }
 
-    private static String info(RasterMetadata metadata) {
+    private static String info(RasterMetadata metadata, RasterReader.Storage storage) {
         var info = new StringBuilder();
         info.append("size=").append(metadata.width()).append(',').append(metadata.height()).append('\n');
         info.append("bands=").append(metadata.bandCount()).append('\n');
         info.append("sampleType=").append(metadata.sampleType()).append('\n');
-        info.append("byteOrder=").append(metadata.byteOrder()).append('\n');
-        info.append("container=").append(metadata.bigTiff() ? "BigTIFF" : "Classic TIFF").append('\n');
-        info.append("compression=").append(metadata.compression()).append('\n');
-        info.append("predictor=").append(metadata.predictor()).append('\n');
-        info.append("planarConfiguration=").append(metadata.planarConfiguration()).append('\n');
+        info.append("byteOrder=").append(storage.byteOrder()).append('\n');
+        info.append("container=").append(storage.bigTiff() ? "BigTIFF" : "Classic TIFF").append('\n');
+        info.append("compression=").append(storage.compression()).append('\n');
+        info.append("predictor=").append(storage.predictor()).append('\n');
+        info.append("planarConfiguration=").append(storage.planarConfiguration()).append('\n');
         info.append("photometricInterpretation=").append(metadata.photometricInterpretation()).append('\n');
         info.append("alpha=").append(metadata.alpha()).append('\n');
-        info.append("layout=").append(metadata.tiled() ? "tiles" : "strips").append('\n');
-        info.append("block=").append(metadata.blockWidth()).append(',').append(metadata.blockHeight()).append('\n');
+        info.append("layout=").append(storage.tiled() ? "tiles" : "strips").append('\n');
+        info.append("block=").append(storage.blockWidth()).append(',').append(storage.blockHeight()).append('\n');
         info.append("epsg=").append(code(metadata.horizontalEpsg())).append('\n');
         info.append("baseEpsg=").append(code(metadata.geoKeys().baseEpsg())).append('\n');
         info.append("verticalEpsg=").append(code(metadata.geoKeys().verticalEpsg())).append('\n');

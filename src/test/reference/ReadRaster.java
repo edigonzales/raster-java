@@ -1,5 +1,4 @@
 import ch.so.agi.raster.CrsCatalog;
-import ch.so.agi.raster.GeoKeys;
 import ch.so.agi.raster.RasterGrid;
 import ch.so.agi.raster.RasterMetadata;
 import ch.so.agi.raster.RasterOperations;
@@ -11,11 +10,9 @@ import ch.so.agi.raster.TiffCompression;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.URI;
-import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Optional;
 import java.util.OptionalDouble;
 
 /** Standalone consumer of the distributable JAR, run with Java 21. */
@@ -112,10 +109,8 @@ class ReadRaster {
 
     private static void writeLarge(Path target, RasterWriter.Container container) throws IOException {
         int width = 65536, height = 65537, tile = 1024;
-        var empty = new RasterMetadata.BandMetadata(Optional.empty(), OptionalDouble.empty(), OptionalDouble.empty());
-        var metadata = new RasterMetadata(width, height, ByteOrder.LITTLE_ENDIAN, false, 1, SampleType.UInt8,
-                1, 1, 1, 1, RasterMetadata.Alpha.NONE, true, tile, tile, GeoKeys.EMPTY,
-                RasterMetadata.RasterType.PixelIsArea, Optional.empty(), OptionalDouble.empty(), List.of(empty));
+        var metadata = RasterMetadata.numeric(width, height, SampleType.UInt8, OptionalDouble.empty(),
+                List.of(RasterMetadata.BandMetadata.EMPTY));
         var regular = new RasterSamples(SampleType.UInt8, tile * tile);
         var last = new RasterSamples(SampleType.UInt8, tile);
         last.bytes()[tile - 1] = (byte) 231;

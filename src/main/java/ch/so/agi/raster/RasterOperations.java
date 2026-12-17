@@ -7,7 +7,6 @@ import ch.so.agi.raster.RasterGrid.AxisWeights;
 import ch.so.agi.raster.RasterGrid.Bounds;
 import ch.so.agi.raster.RasterGrid.Window;
 import java.io.IOException;
-import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.BitSet;
 import java.util.Objects;
@@ -17,40 +16,71 @@ import java.util.function.IntToDoubleFunction;
 
 /** Window-based operations on north-up rasters. Coordinates are in the raster CRS. */
 public final class RasterOperations {
-    public enum Resampling { NEAREST, BILINEAR, MAX }
+    /** Methods operating on raw samples, without scale or offset. */
+    public enum Resampling {
+        /** Take the source pixel containing the target centre. */
+        NEAREST,
+        /** Interpolate valid neighbours at pixel centres, renormalising positive weights. */
+        BILINEAR,
+        /** Take the largest valid sample on nested grids with integral step ratios. */
+        MAX
+    }
 
     private static final int READ_SIDE = 256;
 
     private RasterOperations() {}
 
     /** A read-only result backed by the caller's open source reader. */
-    public static final class Result {
+    public static final class Result extends RasterSource {
         private final RasterMetadata metadata;
         private final RasterReader source;
         private final RasterWriter.Tiles tiles;
 
-        private Result(RasterMetadata metadata, RasterReader source, RasterWriter.Tiles tiles) {
+        private Result(RasterMetadata metadata, RasterSource source, RasterWriter.Tiles tiles) {
             this.metadata = metadata;
-            this.source = source;
+            this.source = source.reader();
             this.tiles = tiles;
         }
 
+        @Override
+        RasterReader reader() {
+            return source;
+        }
+
+        @Override
         public RasterMetadata metadata() {
             return metadata;
         }
 
+        @Override
         public RasterSamples readBands(int column, int row, int width, int height) throws IOException {
             new Window(column, row, width, height).checkInside(metadata.width(), metadata.height());
+            source.checkOpen();
             return tiles.read(column, row, width, height);
         }
 
-        /** Streams this result to the TIFF writer and protects the backing source from replacement. */
+        /**
+         * Streams this view with source protection via {@link RasterWriter#write(java.nio.file.Path, RasterSource, RasterWriter.Options)}.
+         * @param target output file in an existing directory
+         * @param options output encoding and replacement policy
+         * @throws IllegalArgumentException for unsupported output settings or raster layout
+         * @throws IOException for source, encoding or atomic publication failures
+         */
         public void write(Path target, RasterWriter.Options options) throws IOException {
-            RasterWriter.write(target, metadata, options, tiles, source.localSource());
+            RasterWriter.write(target, this, options);
         }
     }
 
-    /** Reads the containing pixel in the source CRS, returning empty for out-of-bounds or invalid data. */
+    /**
+     * Samples one band at a point in the source CRS.
+     * @param source open reader with a north-up grid
+     * @param band zero-based band index
+     * @param x model X
+     * @param y model Y
+     * @return raw value of the containing cell, empty outside or for nonfinite or NoData samples
+     * @throws IllegalArgumentException for an invalid grid or band
+     * @throws IOException if reading the sample fails
+     */
     public static OptionalDouble sample(RasterReader source, int band, double x, double y) throws IOException {
         var metadata = source.metadata();
         if (band < 0 || band >= metadata.bandCount()) {
@@ -64,8 +94,17 @@ public final class RasterOperations {
     }
 
     /**
-     * Confirm coordinate CRS compatibility before sampling, for example with a LAS WKT.
-     * A missing height CRS is allowed. When both inputs declare it, a positive match is required.
+     * Checks the horizontal CRS and any mutually declared vertical CRS before
+     * sampling. A missing vertical CRS on either side is allowed.
+     * @param source open reader with a north-up grid
+     * @param band zero-based band index
+     * @param x model X
+     * @param y model Y
+     * @param catalog CRS definitions used for comparison
+     * @param coordinateWkt WKT of the query coordinates, for example from LAS
+     * @return raw value of the containing cell, empty outside or for nonfinite or NoData samples
+     * @throws IllegalArgumentException for incompatible or unresolved required CRS, invalid grid or band
+     * @throws IOException if reading the sample fails
      */
     public static OptionalDouble sample(RasterReader source, int band, double x, double y,
             CrsCatalog catalog, String coordinateWkt) throws IOException {
@@ -73,12 +112,25 @@ public final class RasterOperations {
         return sample(source, band, x, y);
     }
 
-    public static Result clip(RasterReader source, Bounds bounds) {
+    /**
+     * Includes all pixels with positive overlap in the source CRS.
+     * @param source open reader or lazy result
+     * @param bounds model bounds to intersect with the raster
+     * @return a lazy view preserving raw samples and band metadata
+     * @throws IllegalArgumentException for missing or invalid georeferencing or empty overlap
+     */
+    public static Result clip(RasterSource source, Bounds bounds) {
         return clip(source, RasterGrid.from(source.metadata()).snapAndClip(bounds));
     }
 
-    /** Selects raw samples and preserves band metadata, including for ungeoreferenced rasters. */
-    public static Result clip(RasterReader source, Window window) {
+    /**
+     * Selects a pixel rectangle even without georeferencing.
+     * @param source open reader or lazy result
+     * @param window nonempty in-bounds window
+     * @return a lazy view preserving raw samples and band metadata
+     * @throws IllegalArgumentException for out-of-bounds pixels or unrepresentable outer edges
+     */
+    public static Result clip(RasterSource source, Window window) {
         var input = source.metadata();
         window.checkInside(input.width(), input.height());
         var reference = input.geoReference().map(geo -> {
@@ -92,22 +144,43 @@ public final class RasterOperations {
             return new RasterMetadata.GeoReference(west, north, east, south,
                     geo.stepX(), geo.stepY(), geo.scaleZ(), geo.offsetZ());
         });
-        var output = withGrid(input, window.width(), window.height(), reference, input.sampleType(), input.noData());
+        var output = input.withGrid(window.width(), window.height(), reference, input.sampleType(), input.noData());
         return new Result(output, source,
                 (x, y, w, h) -> source.readBands(window.column() + x, window.row() + y, w, h));
     }
 
-    public static Result align(RasterReader source, RasterGrid target, Resampling method, CrsCatalog catalog)
+    /**
+     * Aligns using the source sentinel or, if absent, NaN for floating point.
+     * Nearest retains the raw bits of invalid source samples. Integer gaps
+     * require a sentinel when read.
+     * @param source open reader or lazy result
+     * @param target north-up grid with matching horizontal CRS and compatible heights
+     * @param method resampling method, nearest only for RGB and RGBA
+     * @param catalog CRS definitions used for comparison
+     * @return a lazy view using Float64 for bilinear and the source type otherwise
+     * @throws IllegalArgumentException for incompatible grids, CRS, method or lossy sentinel
+     * @throws IOException if the sentinel cannot be parsed in the output type
+     */
+    public static Result align(RasterSource source, RasterGrid target, Resampling method, CrsCatalog catalog)
             throws IOException {
         return align(source, target, method, catalog, OptionalDouble.empty());
     }
 
     /**
-     * Aligns raw samples to an explicit compatible target grid.
-     * Bilinear returns Float64. Nearest and max retain the source type.
-     * An empty outputNoData uses the source sentinel, or NaN for floating point.
+     * Aligns without reprojection. Source keys and band properties are preserved.
+     * Both declared vertical systems must match. An explicit sentinel replaces
+     * invalid nearest samples too. Missing integer sentinels and collisions of
+     * valid results with NoData fail with IOException during reads.
+     * @param source open reader or lazy result
+     * @param target north-up grid with matching horizontal CRS and compatible heights
+     * @param method resampling method, nearest only for RGB and RGBA
+     * @param catalog CRS definitions used for comparison
+     * @param outputNoData exact output sentinel, empty to use the default policy
+     * @return a lazy view using Float64 for bilinear and the source type otherwise
+     * @throws IllegalArgumentException for incompatible grids, CRS, method or lossy sentinel
+     * @throws IOException if the sentinel cannot be parsed in the output type
      */
-    public static Result align(RasterReader source, RasterGrid target, Resampling method, CrsCatalog catalog,
+    public static Result align(RasterSource source, RasterGrid target, Resampling method, CrsCatalog catalog,
             OptionalDouble outputNoData) throws IOException {
         Objects.requireNonNull(method);
         var input = source.metadata();
@@ -127,7 +200,7 @@ public final class RasterOperations {
         var ref = target.reference();
         var geo = new RasterMetadata.GeoReference(ref.west(), ref.north(), ref.east(), ref.south(),
                 ref.stepX(), ref.stepY(), grid.reference().scaleZ(), grid.reference().offsetZ());
-        var output = withGrid(input, target.width(), target.height(), Optional.of(geo), type, sentinel);
+        var output = input.withGrid(target.width(), target.height(), Optional.of(geo), type, sentinel);
         if (method == Resampling.MAX) {
             var mapping = MaxMapping.between(grid, target);
             return new Result(output, source,
@@ -150,14 +223,6 @@ public final class RasterOperations {
         }
     }
 
-    private static RasterMetadata withGrid(RasterMetadata input, int width, int height,
-            Optional<RasterMetadata.GeoReference> grid, SampleType type, OptionalDouble noData) {
-        return new RasterMetadata(width, height, ByteOrder.LITTLE_ENDIAN, false, input.bandCount(), type,
-                1, 1, 1, input.photometricInterpretation(),
-                input.alpha(), false, width, height, input.geoKeys(),
-                input.rasterType(), grid, noData, input.bands());
-    }
-
     private static RasterSamples samples(RasterMetadata metadata, Window window) {
         return new RasterSamples(metadata.sampleType(), window.sampleCount(metadata.bandCount()));
     }
@@ -177,7 +242,7 @@ public final class RasterOperations {
         return Math.min(READ_SIDE, (int) Math.sqrt(Window.MAX_SAMPLES / bands));
     }
 
-    private record Interpolation(RasterReader source, RasterGrid input, RasterGrid target, RasterMetadata metadata,
+    private record Interpolation(RasterSource source, RasterGrid input, RasterGrid target, RasterMetadata metadata,
             boolean bilinear, boolean replaceNoData) {
         RasterSamples read(Window requested) throws IOException {
             var output = samples(metadata, requested);
@@ -356,7 +421,7 @@ public final class RasterOperations {
         }
     }
 
-    private static RasterSamples maximum(RasterReader source, RasterMetadata metadata, MaxMapping map,
+    private static RasterSamples maximum(RasterSource source, RasterMetadata metadata, MaxMapping map,
             Window target) throws IOException {
         var output = samples(metadata, target);
         var seen = new BitSet(output.size());

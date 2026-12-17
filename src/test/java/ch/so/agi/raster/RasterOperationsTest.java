@@ -12,14 +12,82 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class RasterOperationsTest {
     @TempDir Path dir;
+
+    @Test
+    void chainsConcurrentWindowsAndWritesBothCogPassesWhileReaderIsOpen() throws Exception {
+        var keys = GeoKeys.projected(2056, OptionalInt.of(5728));
+        var grid = RasterGrid.of(70, 38, 100, 200, 1, -1, keys);
+        var metadata = RasterMetadata.numeric(grid, SampleType.Float64, OptionalDouble.of(-9999),
+                List.of(RasterMetadata.BandMetadata.EMPTY, RasterMetadata.BandMetadata.EMPTY));
+        var options = new RasterWriter.Options(RasterWriter.Container.AUTO, true, TiffCompression.ZSTD, 3,
+                16, 16, RasterWriter.Overview.NEAREST, true);
+        var path = dir.resolve("computed.tif");
+        RasterWriter.write(path, metadata, options, (x, y, w, h) -> {
+            var pixels = new RasterSamples(SampleType.Float64, w * h * 2);
+            for (int j = 0; j < h; j++) {
+                for (int i = 0; i < w; i++) {
+                    int index = 2 * (j * w + i);
+                    pixels.doubles()[index] = 100 * (y + j) + x + i + 0.25;
+                    pixels.doubles()[index + 1] = 1;
+                }
+            }
+            return pixels;
+        });
+        var output = dir.resolve("result.tif");
+        RasterOperations.Result result;
+        try (var reader = RasterReader.open(path)) {
+            var clipped = RasterOperations.clip(reader, new RasterGrid.Window(2, 2, 66, 34));
+            var target = RasterGrid.of(33, 17, 102, 198, 2, -2, keys);
+            result = RasterOperations.align(clipped, target, MAX, CrsCatalog.load());
+            assertThrows(IllegalArgumentException.class, () -> result.readBands(32, 16, 2, 1));
+            try (var pool = Executors.newFixedThreadPool(2)) {
+                var first = pool.submit(() -> result.readBands(0, 0, 2, 1));
+                var second = pool.submit(() -> result.readBands(1, 0, 2, 1));
+                assertArrayEquals(new double[]{303.25, 1, 305.25, 1}, first.get().doubles());
+                assertArrayEquals(new double[]{305.25, 1, 307.25, 1}, second.get().doubles());
+            }
+            for (var alias : List.of(path, Files.createLink(dir.resolve("hard"), path),
+                    Files.createSymbolicLink(dir.resolve("soft"), path))) {
+                assertThrows(IOException.class, () -> result.write(alias, options));
+            }
+            result.write(output, options);
+            assertEquals(0.25, reader.readBand(0, 0, 0, 1, 1).value(0));
+        }
+        assertEquals(33, result.metadata().width());
+        assertThrows(IOException.class, () -> result.readBands(0, 0, 1, 1));
+        assertThrows(IOException.class, () -> result.write(output, options));
+        try (var reader = RasterReader.open(output)) {
+            assertEquals(5728, reader.metadata().geoKeys().verticalEpsg().orElseThrow());
+            assertEquals(50000, reader.overviewStorage(0).compression());
+            assertEquals(2, reader.overviews().size());
+            assertArrayEquals(new double[]{3567.25, 1}, reader.readBands(32, 16, 1, 1).doubles());
+            assertArrayEquals(new double[]{3567.25, 1}, reader.readOverview(0, 16, 8, 1, 1).doubles());
+            assertArrayEquals(new double[]{3567.25, 1}, reader.readOverview(1, 8, 4, 1, 1).doubles());
+        }
+    }
+
+    @Test
+    void validatesComputedGridKeysAndBandCount() throws IOException {
+        var keys = GeoKeys.projected(2056, OptionalInt.empty());
+        assertEquals(2056, keys.horizontalEpsg().orElseThrow());
+        assertTrue(keys.verticalEpsg().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> GeoKeys.projected(32767, OptionalInt.empty()));
+        assertThrows(IllegalArgumentException.class, () -> GeoKeys.projected(2056, OptionalInt.of(0)));
+        assertThrows(IllegalArgumentException.class,
+                () -> RasterMetadata.numeric(1, 1, SampleType.UInt8, OptionalDouble.empty(), List.of()));
+    }
 
     @Test
     void mapsHalfOpenEdgesAndSnapsPointRasterBoundsOutwards() throws IOException {

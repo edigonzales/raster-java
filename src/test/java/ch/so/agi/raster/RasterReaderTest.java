@@ -122,12 +122,12 @@ class RasterReaderTest {
             assertEquals(3, m.height());
             assertEquals(1, m.bandCount());
             assertEquals(SampleType.Float32, m.sampleType());
-            assertEquals(ByteOrder.LITTLE_ENDIAN, m.byteOrder());
-            assertEquals(1, m.compression());
-            assertEquals(1, m.predictor());
-            assertFalse(m.tiled());
-            assertEquals(3, m.blockWidth());
-            assertEquals(2, m.blockHeight());
+            assertEquals(ByteOrder.LITTLE_ENDIAN, reader.storage().byteOrder());
+            assertEquals(1, reader.storage().compression());
+            assertEquals(1, reader.storage().predictor());
+            assertFalse(reader.storage().tiled());
+            assertEquals(3, reader.storage().blockWidth());
+            assertEquals(2, reader.storage().blockHeight());
             assertTrue(m.geoReference().isEmpty());
             assertTrue(m.horizontalEpsg().isEmpty());
             assertEquals(-9999, m.noData().orElseThrow());
@@ -158,11 +158,11 @@ class RasterReaderTest {
                 .write(dir.resolve("tiles.tif"));
         try (var reader = RasterReader.open(file)) {
             RasterMetadata m = reader.metadata();
-            assertEquals(ByteOrder.BIG_ENDIAN, m.byteOrder());
-            assertEquals(8, m.compression());
-            assertTrue(m.tiled());
-            assertEquals(16, m.blockWidth());
-            assertEquals(32, m.blockHeight());
+            assertEquals(ByteOrder.BIG_ENDIAN, reader.storage().byteOrder());
+            assertEquals(8, reader.storage().compression());
+            assertTrue(reader.storage().tiled());
+            assertEquals(16, reader.storage().blockWidth());
+            assertEquals(32, reader.storage().blockHeight());
             assertTrue(Double.isNaN(m.noData().orElseThrow()));
             assertArrayEquals(new float[]{2915, 2916, 2917, 3015, 3016, 3017, 3115, 3116, 3117},
                     reader.readFloat(15, 30, 3, 3));
@@ -183,7 +183,7 @@ class RasterReaderTest {
         Path file = tiff.strips(height, deflate(tiff.floats(samples))).shorts(259, 32946)
                 .write(dir.resolve("legacy-deflate.tif"));
         try (var reader = RasterReader.open(file)) {
-            assertEquals(32946, reader.metadata().compression());
+            assertEquals(32946, reader.storage().compression());
             assertTrue(reader.metadata().noData().isEmpty());
             assertArrayEquals(samples, reader.readFloat(0, 0, width, height));
             assertArrayEquals(new float[]{samples[94 * width + 125], samples[94 * width + 126],
@@ -299,7 +299,7 @@ class RasterReaderTest {
         try (var reader = RasterReader.open(file)) {
             assertEquals(SampleType.UInt32, reader.metadata().sampleType());
             assertEquals(0xc020_0000L, reader.readBand(0, 0, 0, 1, 1).value(0));
-            assertEquals(1, reader.metadata().planarConfiguration());
+            assertEquals(1, reader.storage().planarConfiguration());
             assertThrows(IllegalArgumentException.class, () -> reader.readBand(1, 0, 0, 1, 1));
             assertThrows(IllegalArgumentException.class, () -> reader.readFloat(0, 0, 1, 1));
         }
