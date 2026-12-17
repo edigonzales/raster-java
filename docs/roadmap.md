@@ -1,138 +1,228 @@
 # Raster Java – Produktumfang und Etappen
 
-Dieser Plan definiert die Etappen und ihre Reihenfolge. Die Implementierung
-beginnt mit R0 nach ausdrücklichem Auftrag.
-
-**Stand** — R5 ist auf macOS ARM64 abgenommen. Die Nachweise stehen im
-[Etappenprotokoll](implementation-log.md).
+**Stand** — R5 ist auf macOS ARM64 abgenommen. Die
+[Nachweise einschliesslich Linux-CI](implementation-log.md) bleiben erhalten.
+R5.1 und R5.2 sind geplante Arbeiten aus dem Audit von `6f6418d`.
+Jede Umsetzung benötigt einen Auftrag.
 
 ## Ziel und Grenzen
 
-Eine eigenständige, kleine, speicherbeschränkte Java-Rasterbibliothek für
-GeoTIFF, BigTIFF und COG. Primäre Verbraucher: `pointcloud-java` und
-`terrainvis`. Hop ist ein späterer Verbraucher, dessen bestehende Verträge
-nicht ohne separate Abnahme verändert werden.
+Das Hauptprodukt ist eine kleine Java-Bibliothek für numerische Georaster.
+Die [README](../README.md) beschreibt die Nutzung. Für Architektur,
+Abhängigkeiten, Pflichtprüfungen und Abschluss gilt [AGENTS.md](../AGENTS.md).
+JAR und JVM-CLI benötigen Java 21, Build und Native Image verwenden JDK 25
+bzw. GraalVM 25. Aircompressor 2.0.3 für ZSTD ist die einzige externe
+Runtime-Dependency.
 
-- Bibliothek als JAR; kleine CLI als Beispiel, Diagnose und Abnahme für JVM
-  und Native Image. Kein eigenes Anwendungsframework.
-- JDK 25 für den Build und GraalVM 25 für Native Image. Java 21 ist das
-  angestrebte Library-Release-Level mit Blick auf Hop. R0 prüft es auf einer
-  Java-21-JVM. [Apache Hop – Java-Voraussetzungen](https://hop.apache.org/manual/latest/getting-started/hop-download-install.html)
-- JDK als Basis, optional nur eine begründete ZSTD-Dependency im ersten
-  Produktumfang (Aircompressor Pure Java, kompatible Version in R1 ermitteln).
-- numerische Datentypen ohne stillen Präzisionsverlust, Multiband und
-  verlustfreie RGB/RGBA; Tiles/Strips, Window-Reads, Overviews, lokales/HTTP-I/O.
-- Codecs V1: NONE, DEFLATE (zlib, `Compression` 8 und 32946), LZW, ZSTD.
-  Predictor 1, 2, 3 in den jeweils gültigen Kombinationen. JPEG, PackBits,
-  LERC, WebP, JPEG 2000, CCITT und weitere Codecs bleiben ausserhalb von V1.
-- GeoKeys als eigenständige Metadaten; kleiner optional erweiterbarer
-  textbasierter CRS-Katalog. Kein SQL-Datenbankzwang; keine vollständige
-  Projektionsengine. WKT/GeoKey-Interoperabilität im beauftragten Umfang.
-- Kein `java.desktop`, GeoTools, ImageIO-Ext, ImageN oder nativer
-  Dritt-Codec im Kern. Kein generisches GIS- oder Image-Framework.
-- Reprojektion, komplexe Farbräume, Paletten, JPEG und weitergehende
-  Hop-Anforderungen sind getrennte spätere Entscheidungen. Kein Rückbau
-  bestehender Hop-Funktionalität, nur weil die neue Bibliothek sie noch nicht hat.
+- GeoTIFF, BigTIFF und COG mit Strips oder Tiles, lokalen und HTTP(S)-Quellen,
+  expliziten Overviews und speicherbegrenzten Windows. Numerische Bänder
+  ohne stillen Präzisionsverlust sowie verlustfreies UInt8-RGB und RGBA.
+- NONE, DEFLATE (8 und 32946), LZW und ZSTD mit den jeweils zulässigen
+  Prädiktoren. JPEG, PackBits, LERC, WebP, JPEG 2000 und CCITT liegen ausserhalb
+  des aktuellen Umfangs.
+- GeoKeys als eigenständige Metadaten und kleiner, optional erweiterbarer
+  CRS-Katalog. Keine allgemeine Projektionsengine. Reprojektion, Paletten
+  und komplexe Farbräume verbleiben bei den bisherigen Verbrauchern.
 
 ## Reihenfolge
 
-| Etappe | Lieferumfang |
+| Etappe | Ergebnis oder geplanter Lieferumfang |
 |---|---|
-| B0 | [Projektvorbereitung und Abnahme](#b0--vorbereitung). |
-| R0 | Kleiner lokaler, numerischer TIFF-/GeoTIFF-Reader, CLI und echtes Native Binary. |
-| R1 | Reader: BigTIFF, weitere numerische Typen, Multiband und verlustfreies RGB/RGBA, LZW/ZSTD, Predictor 2/3. |
-| R2 | Vollständigeres GeoTIFF-Metadatenmodell über die Grundmetadaten aus R0 hinaus, GeoKeys, CRS-Katalog, NoData-Semantik, PixelIsPoint und relevante WKT-Semantik. |
-| R3 | Remote-COG, Overviews, begrenzter Cache, HTTP Range und parallele Window-Reads. |
-| R4 | Eigener TIFF-/BigTIFF-/COG-Writer auf Basis des vorhandenen Hop-Codes; gemeinsame Codecs/Tagdefinitionen. |
-| R5 | Benötigte Rasteroperationen: Sampling, Clip, Nearest/Bilinear/Max, Grid-Alignment, NoData-Verträge. |
-| R6 | pointcloud-java: Integration und unabhängige PDAL/GDAL-Abnahme. |
-| R7 | terrainvis: Integration und Regression grosser/paralleler Raster-Workloads. |
-| R8 | Apache Hop: separates Integrationsaudit, bestehende Reprojektion/JPEG/Paletten bei Bedarf im bisherigen Backend erhalten. |
+| B0 | Projektanweisungen, fünf gemeinsame Skills und Dokumentation. |
+| R0 | Lokaler Float32-Reader, CLI, Java-21-JAR und Native Image. |
+| R1 | BigTIFF, weitere Sample-Typen, Multiband, RGB/RGBA, LZW, ZSTD und Predictor 2/3. |
+| R2 | GeoKeys, CRS-Katalog, WKT, NoData, Bandmetadaten und PixelIsPoint. |
+| R3 | HTTP Range, begrenzter Cache, Overviews und parallele Window-Reads. |
+| R4 | TIFF-, BigTIFF- und COG-Writer mit gemeinsamen Codecs und Tagdefinitionen. |
+| R5 | Sampling, Clip, Alignment mit Nearest, Bilinear und Max. |
+| [R5.1](#r51--korrektheit-und-regressionstests) | Fehler aus dem Audit reproduzieren, beheben und mit unabhängigen Referenzen absichern. |
+| [R5.2](#r52--bibliotheks-api-und-distribution) | Java-API vereinfachen, Artefakte bereitstellen und externe Nutzung nachweisen. |
+| R6 | `pointcloud-java` integrieren und gegen PDAL und GDAL prüfen. |
+| R7 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
+| R8 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
-Der genaue Umfang und die Abnahme von R1 bis R8 werden vor Beauftragung
-der jeweiligen Etappe konkretisiert.
+Umfang und Abnahme von R6 bis R8 werden vor dem jeweiligen Auftrag
+konkretisiert. Änderungen an den Verbraucherprojekten benötigen einen
+ausdrücklichen Auftrag.
 
-## B0 – Vorbereitung
+## R5.1 – Korrektheit und Regressionstests
 
-B0 umfasst die Projektanweisungen, die fünf gemeinsamen Repository-Skills,
-den Etappenplan, das Etappenprotokoll und den README-Einstieg. Prüfe für die
-Abnahme den vollständigen Dokumentationsstand und Dateibaum.
+Zuerst die fachlichen Fehler beheben. Die folgenden Fälle beschreiben
+Sollverhalten und Abnahme. Für jeden Fehler zuerst das bisherige Verhalten
+mit einem kleinen Regressionstest belegen. Nutze die vorhandenen JUnit-Tests
+und die [GDAL-Referenzprüfung](../src/test/reference/verify.py).
 
-- Prüfe Umfang, Abhängigkeiten und Abnahmekriterien der Etappen sowie die
-  Konsistenz der Vorgaben in Plan, AGENTS.md und Skills.
-- Prüfe UTF-8, lokale Markdown-Links, die Skill-Verweise, Frontmatter und
-  Übereinstimmung von Skill-Namen und Verzeichnissen. Prüfe den Git-Diff auf
-  Whitespace-Fehler und den Dateibaum auf Einhaltung des B0-Umfangs.
-- Gleiche Erkennung von `AGENTS.md` und `.agents/skills/` sowie unabhängige
-  Delegation mit der offiziellen Dokumentation beider Werkzeuge ab. Halte fest,
-  welche Funktionen lokal belegt sind. [Herstellerdokumentation](../README.md#einstieg-mit-codex-oder-opencode)
+### P0 – NoData in COG-Overviews
 
-B0 enthält keine Implementierung, Build-Konfiguration oder CI. Für Reviews,
-Protokoll und Commit gilt der [Etappenabschluss](../AGENTS.md#verbindlicher-abschluss-jeder-etappe).
+Bei R5 kann der eigene Reader NoData vom Hauptbild erben, obwohl GDAL die
+Pixel der Overview als gültig wertet. Schreibe bei deklariertem NoData
+`GDAL_NODATA` in jedes veröffentlichte Bild-IFD. Ohne Deklaration bleibt
+der Tag abwesend.
 
-## R0 – verbindlich kleiner Reader-Prototyp
+- Erzeuge ein Int16-Raster mit EPSG:2056, 513×511 Pixeln, 128×128-Tiles,
+  einem 32×32-Feld links oben mit NoData `-9999` und sonst überall `800`.
+  Prüfe Nearest und Average, Classic TIFF und BigTIFF einschliesslich ZSTD.
+- Öffne das Hauptbild und jede von Raster Java geschriebene Stufe direkt mit
+  GDAL. Nach Aufrundung ergeben sich 257×256, 129×128 und 65×64 Pixel.
+  Prüfe die Rohwerte,
+  `GetNoDataValue() == -9999`, Maskenwerte 0 im Loch und 255 auf gültigen
+  Pixeln sowie `ComputeRasterMinMax(False) == (800, 800)`. Ergänze Fälle
+  mit explizitem NaN in Float32 und ohne NoData-Deklaration. Die vollständige
+  COG-Strukturprüfung muss weiterhin bestehen.
 
-Ein Gradle-Groovy-Projekt mit Wrapper, Library und minimaler CLI ohne
-zusätzliche Runtime-Dependencies. Der Reader öffnet das Hauptbild aus dem
-ersten IFD eines lokalen Classic TIFF (Magic 42) in beiden Byte-Reihenfolgen.
-Unterstützt werden ein numerisches IEEE-Float32-Band, Strips und Tiles,
-`Compression` 1 (NONE), 8 und 32946 (DEFLATE) und Predictor 1. Window-Reads
-laden nur die überlappenden Rasterblöcke und liefern die angeforderten
-Float32-Werte zeilenweise von links oben im Window. Leere oder ausserhalb
-des Rasters liegende Windows werden mit einem eindeutigen Fehler abgelehnt.
+### P1 – Höhenbezug, Bandsemantik und Grid
 
-Die Grundmetadaten umfassen Dimensionen, Datentyp, Kompression, Blockgrösse,
-einfache GeoKeys inklusive explizit hinterlegtem horizontalem EPSG-Code und
-`GDAL_NODATA`. NoData bleibt Metadatum, der Window-Read liefert die gespeicherten
-Werte. Unterstützt wird die nordorientierte Georeferenzierung für PixelIsArea
-mit `ModelPixelScaleTag` und `ModelTiepointTag`. Die Transformation bezieht
-sich auf die Pixelecken und berücksichtigt die Rasterkoordinaten des Tiepoints.
-TIFF ohne Georeferenzierung ist als Pixelraster lesbar. R0 lehnt Dateien mit
-PixelIsPoint, `ModelTransformationTag` oder einer anderen Georeferenzierung
-ausserhalb des unterstützten Umfangs mit einem eindeutigen Fehler ab.
-Es gibt keine CRS-Defaults, CRS-Datenbank oder allgemeines WKT-Parsing.
-BigTIFF, weitere Sample-Typen, Predictor 2/3, LZW/ZSTD, HTTP, automatische
-Overview-Auswahl, Writer und Reprojektion sind ausdrücklich ausserhalb R0.
+- **Höhenbezug.** Verwende dieselbe Kompatibilitätsregel für HAG-Sampling
+  mit WKT und Alignment. Horizontal ist `MATCH` nötig. Bei zwei deklarierten
+  vertikalen CRS ist ebenfalls `MATCH` nötig. Bei fehlender vertikaler Angabe
+  bleibt der Vergleich unbekannt und die Operation zulässig. Prüfe ein DEM
+  mit EPSG:2056 + 5728 gegen WKT1 und WKT2 sowie entsprechende GeoKeys.
+  Für eine Testzelle mit Rohwert 400 muss das Sampling mit 5728 den Wert 400
+  liefern. 5729 (`DIFFERENT`) und das im Standardkatalog unaufgelöste
+  5773 (`UNKNOWN`) müssen vor der Wertausgabe scheitern. Ein reines
+  EPSG:2056 bleibt zulässig.
+- **Bandsemantik.** Prüfe mit GDAL ein Höhenband mit Beschreibung, Einheit
+  `ft`, Scale 2 und Offset 10, auch mit deklariertem Höhen-CRS. Prüfe ein
+  numerisches MINISBLACK-Raster mit expliziten Farbrollen Blau, Grün, Rot
+  sowie die bisherigen RGB-/RGBA-Fälle. Erhalte bei Kopie, Clip und zulässigem
+  Alignment die unterstützten Rollen, Einheiten und Bandreihenfolge.
+  Keine stillschweigende Umdeutung zu Metern oder Grauwerten. Lehne nicht
+  darstellbare Kombinationen vor Publikation klar ab. Vergleiche die erneut
+  geöffneten Bänder mit GDAL und dokumentiere die Grenzen.
+- **Pixelzentren.** Reproduziere die Kollision eines Zentrums mit einer
+  Kante bei 8×1 Pixeln, `west = 2600000`, `dx = 1.1 * Math.ulp(west)`
+  und Werten 20 bis 27. Prüfe die Y-Achse analog. Lehne mehrdeutige Grids
+  für zentrumsabhängige Operationen ab. Bei akzeptierten Grids müssen alle
+  Zentren wieder ihre Spalte bzw. Zeile ergeben. Identisches Nearest ohne
+  Sentinel-Wechsel erhält die Rohwerte bitgenau. Bewahre den Pixel-Clip
+  bei darstellbaren Aussenecken auch ohne darstellbare Zentren.
 
-Kleine API für Öffnen, Metadaten, Window-Read und Schliessen. CLI etwa
-`info`, `sample`, `stats` (definitive API und Syntax erst in R0). Keine
-Factories, Provider oder unabhängige Codec-/I/O-Frameworks auf Vorrat.
+### P2 – Rundung, Interoperabilität und gemeinsame Prüfungen
 
-Prüfe mit JUnit und kleinen, unabhängig erzeugten Fixtures echte Werte,
-NoData, die unterstützte Georeferenzierung sowie beide Byte-Reihenfolgen,
-beide DEFLATE-Werte, Strips, Tiles und Randblöcke. Teste Window-Reads über
-Blockgrenzen, den blockweisen Zugriff bei einem kleinen Window einer grossen
-Datei, ungültige Windows, fehlerhafte Offsets und Grössen, abgeschnittene oder
-defekte Streams, nicht unterstützte Formate und Ressourcenschluss. Prüfe die
-Ablehnung an Fixtures mit PixelIsPoint und `ModelTransformationTag`.
-Dokumentiere den unabhängigen GDAL-Referenzvergleich und erste
-JVM-/Native-Messungen.
+- **Overview-Grids.** Für ein 33×33-Raster ab `(-33, 33)` mit Schritten
+  `(1, -1)` und 16×16-Tiles muss `RasterGrid.from(reader.overviewMetadata(i))` für
+  17×17 und 9×9 gelingen. Die Aussengrenzen bleiben gleich. Berücksichtige
+  den Rundungsfehler des gesamten Rechenausdrucks nahe null. Prüfe mit
+  einer Gegenprobe, dass widersprüchliche Grenzen weiter scheitern.
+- **CLI-Statistik.** Konsolidiere die Mittelwertberechnung für Float32 und
+  Float64. Prüfe Auslöschung mit `[1e16, 1, -1e16]` in Float64 (Mittel 1/3)
+  und `[2⁶⁰, 3, −2⁶⁰]` in Float32 (Mittel 1). Prüfe auch Überlauf der
+  Zwischensumme, NaN, Unendlichkeiten und numerische NoData-Sentinels
+  gemäss dem dokumentierten Vertrag von `stats`.
+- **CRS-Varianten.** Vergleiche GDAL-GeoTIFF 1.0 und 1.1 für EPSG:4326
+  einschliesslich der Ellipsoid-Keys 2057 und 2059. Prüfe die im Audit
+  abweichenden WKT-Formen aus GeoTools 35.1 für 21781, 4326, 3857 und 25832
+  anhand kleiner Referenzdaten. Akzeptiere nur belegte semantische Gleichheit.
+  Teste abweichende Achsen, Einheiten und Parameter als Gegenproben.
+  Dokumentiere verbleibende `UNKNOWN`-Fälle. Kein GeoTools im Kern.
+- **Windows.** Konsolidiere doppelte Geometrie- und Arraygrössenprüfungen
+  in Reader und Operationen, soweit die Verträge übereinstimmen. Teste
+  leere und überstehende Windows, Überlauf und Multiband-Grenzen. Bewahre
+  die Blockprüfung vor der Allokation und die getrennte Bandauswahl.
 
-Führe die [Gradle- und Native-Pflichtprüfungen](../AGENTS.md#korrektheit-build-und-tests)
-aus und prüfe das Library-JAR separat mit einem externen Verbraucher auf
-einer Java-21-JVM. Halte die verwendete GraalVM-25-Version fest und führe die
-verbindliche R0-Native-Abnahme auf macOS ARM64 aus. R0 richtet Standard-CI
-für Linux x86_64 ein. Linux x86_64, Linux ARM64 und Windows x86_64 sind
-weitere Zielplattformen. Eine Plattformfreigabe setzt dort ausgeführte
-Native-Tests voraus.
+**Abnahme.** Vollständige [Produktprüfung](../AGENTS.md#korrektheit-build-und-tests)
+mit Java-21-Verbraucher, JVM-CLI und Native Binary. Belege die betroffenen
+Erfolgs- und Fehlerfälle an jedem verfügbaren Produktpfad. Bei Schreibfehlern
+bleibt das Ziel unverändert. Aktualisiere README und API-Verträge für die
+korrigierte Semantik. Halte GDAL-/PROJ-Versionen und begründete Toleranzen
+fest. Der öffentliche COG-Test bleibt ein separater Lauf. Protokolliere
+externe HTTP-Fehler und einen allfälligen Ersatzvergleich getrennt von den
+reproduzierbaren lokalen HTTP(S)-Tests.
+
+## R5.2 – Bibliotheks-API und Distribution
+
+Voraussetzung ist die abgenommene R5.1. Ziel ist ein aus Maven und Gradle
+nutzbares JAR mit nachvollziehbaren API-Verträgen. Die Verbraucherprojekte
+bleiben in dieser Etappe unverändert.
+
+### API und Dokumentation
+
+- Ermögliche berechnete numerische Raster ohne den bisherigen Konstruktor
+  mit 19 Argumenten. Eine direkte Methode wie `RasterMetadata.numeric(...)`
+  ist eine Option. Trenne Grid, Sample-Typ, Bänder, GeoKeys und NoData von
+  Dateilayout und Writer-Optionen. Aufrufer und `RasterOperations` sollen
+  keine Byte-Reihenfolge, TIFF-Variante oder Blockgrössen erfinden müssen.
+- Belege am Beispiel `clip → align → write` den Bedarf für verkettete
+  Window-Operationen ohne Zwischen-TIFF und vollständige Materialisierung.
+  Prüfe zunächst vorhandene Typen. Begründe eine gemeinsame Schnittstelle
+  für Metadaten und `readBands` durch tatsächliche Aufrufer. Erhalte die
+  Lebensdauer des Quellreaders, parallele Reads, den Schutz vor Überschreiben
+  der Quelle samt Aliasen und reproduzierbare Werte in beiden COG-Durchläufen.
+- Prüfe Sichtbarkeit und Nutzen der öffentlichen API und interner Helfer.
+  Dokumentiere Eigentum an Arrays und Ressourcen, Thread-Sicherheit,
+  Bandindizes, Koordinaten, NoData, Fehler und Formatgrenzen in Javadocs.
+  Behebe fehlende öffentliche API-Dokumentation und prüfe verbleibende
+  Javadoc-Warnungen auf ihre Ursache. Kompiliere und teste die
+  README-Beispiele gegen das gelieferte JAR. Beschreibe API-Änderungen
+  und die Migration der bekannten Aufrufer.
+
+### Artefakte und Abnahme
+
+- Erzeuge mit Gradle eine versionierte Maven-Publikation in einem isolierten
+  lokalen Test-Repository. Vorgeschlagene Koordinaten sind
+  `ch.so.agi:raster-java:0.1.0-SNAPSHOT`. Prüfe POM, JAR, Sources,
+  Javadocs, CRS-Ressourcen, MIT-Lizenz und erforderliche Drittanbietertexte
+  einschliesslich der CLI-Distribution. Aircompressor 2.0.3 muss transitiv
+  zur Laufzeit verfügbar sein. Kein externes Publishing oder Release.
+- Führe die vollständige Produktprüfung aus. Passe bei geänderten
+  Artefaktpfaden CLI-Distribution, Referenzaufrufe, README und CI gemeinsam an.
+  Löse die Bibliothek in kleinen externen Maven- und Gradle-Projekten aus
+  dem Test-Repository auf und führe die Beispiele mit Java 21 aus.
+  Baue und starte zusätzlich den [externen Native-Verbraucher](../.agents/skills/native-image/SKILL.md)
+  ohne Konfiguration aus der Raster-CLI.
+- Prüfe die folgenden Anwendungsfälle mit kleinen externen Beispielen.
+  Halte Referenzstände, Wertevergleiche, Abweichungen und offene Aufgaben
+  je Verbraucher fest. Die vollständigen Integrationen folgen in R6 bis R8.
+
+| Verbraucher | Nachweis in R5.2 | Grenze der späteren Integration |
+|---|---|---|
+| `pointcloud-java` | Berechnetes Float64-COG mit Höhe und Anzahl, NoData und Höhenbezug mit GDAL prüfen. DEM-Abfragen gegen bekannte Werte und Randfälle vergleichen. | Punktzuordnung, begrenztes Vorladen, Stützmaske und gemeinsame Publikation mehrerer Ausgaben bleiben beim Verbraucher. |
+| `terrainvis` / `terrain` | Überlappende Windows parallel lesen. Clip, Max und Bilinear mit Referenzwerten und einer geschriebenen Ausgabe vergleichen. | Java 17 genügt für das JAR nicht. Wechsel auf mindestens Java 21 einplanen. Parallele Tile-Erzeugung und nötige Zwischenablage für wiederholte COG-Reads erhalten. |
+| Hop Raster Type und Vector/Raster | An gemeinsamen Grid-, Window- und Tile-Typen den Übergang von Zentrum zu Ecke, Bandreihenfolge, NoData und wiederholtes Öffnen prüfen. | Serialisierung, Identität und Operationsketten erhalten. Bestehendes Backend für Reprojektion, Rotation, JPEG, Paletten und weitere nicht abgedeckte Funktionen beibehalten. |
+
+## Historische Abnahmekriterien
+
+### B0 – Vorbereitung
+
+B0 umfasste den gesamten damaligen Dateibaum einschliesslich README,
+AGENTS.md, Skills, Etappenplan und Protokoll. Geprüft wurden Umfang,
+Konsistenz, UTF-8, Links, Skill-Namen und Frontmatter, Whitespace sowie
+Erkennung und unabhängige Delegation in Codex und OpenCode anhand der
+Herstellerdokumentation und lokaler Nachweise. B0 hatte keinen Produktbuild.
+
+### R0 – verbindlich kleiner Reader-Prototyp
+
+R0 umfasste ein Gradle-Projekt ohne externe Runtime-Dependencies, einen
+lokalen Classic-TIFF-Reader für ein Float32-Band, Metadaten, Window-Reads,
+Ressourcenschluss und die CLI mit `info`, `sample` und `stats`.
+
+- Beide Byte-Reihenfolgen, Strips, Tiles, NONE und beide DEFLATE-Tags mit
+  Predictor 1, Randblöcke und blockübergreifende Windows. Zeilenweise
+  Rohwerte einschliesslich NoData und begrenzter Zugriff bei kleinen Windows.
+- PixelIsArea, PixelScale und Tiepoint einschliesslich Rasterkoordinaten,
+  expliziter horizontaler EPSG-Code und Pixelraster ohne Georeferenzierung.
+  PixelIsPoint und Modellmatrix lagen damals ausserhalb des Umfangs.
+- JUnit- und GDAL-Vergleiche, Fehlerfälle für unzulässige Windows, Offsets,
+  Grössen, defekte Streams und nicht unterstützte Eingaben. Externer
+  Java-21-Verbraucher, JVM- und Native-Messungen, GraalVM 25 auf macOS ARM64
+  und Einrichtung der Linux-x86_64-CI.
+
+Den [ursprünglichen Etappenplan](https://github.com/edigonzales/raster-java/blob/6f6418d0b8c5e99fbf0075dd5caa1578cb5a34cc/docs/roadmap.md)
+und die [Abnahmen von B0 bis R5](implementation-log.md) bei historischen
+Fragen heranziehen. Linux ARM64 und Windows x86_64 bleiben weitere
+Zielplattformen. Eine Freigabe erfordert dort ausgeführte Native-Tests.
 
 ## Quellen für Code-Wiederverwendung
 
-| Repository | Prioritär prüfen |
+| Repository | Referenzen |
 |---|---|
-| [hop-raster-type-plugin](https://github.com/edigonzales/hop-raster-type-plugin) | `CogTiff`, `CogOutput`, `CogBlockStore`, `OverviewPyramid`, `CogTileCodec`, `StrictHttpRangeReader`; `CogWriteTest`, `CogJpegTest`, `RemoteCogTest`; backendneutrale Metadaten/Windows aus `hop-raster-core`. |
-| [hop-vector-raster-plugin](https://github.com/edigonzales/hop-vector-raster-plugin) | `scripts/check-cog-output.py`, COG- und Rasterbeispiele; Integrationstests. |
-| [pointcloud-java](https://github.com/edigonzales/pointcloud-java) | `GeoTiffOutput`, `HagDem`, `GroundGridTest`, PDAL/GDAL-Abnahme; GeoKeys in LAS, Float64, NoData, vertikales CRS, atomare Ausgabe. |
+| [hop-raster-type-plugin](https://github.com/edigonzales/hop-raster-type-plugin) | `CogTiff`, `CogOutput`, `CogBlockStore`, `OverviewPyramid`, `CogTileCodec`, `StrictHttpRangeReader`, `CogWriteTest`, `CogJpegTest`, `RemoteCogTest`, backendneutrale Metadaten/Windows aus `hop-raster-core`. |
+| [hop-vector-raster-plugin](https://github.com/edigonzales/hop-vector-raster-plugin) | `scripts/check-cog-output.py`, COG- und Rasterbeispiele, Integrationstests. |
+| [pointcloud-java](https://github.com/edigonzales/pointcloud-java) | `GeoTiffOutput`, `HagDem`, `GroundGridTest`, PDAL/GDAL-Abnahme, GeoKeys in LAS, Float64, NoData, vertikales CRS, atomare Ausgabe. |
 | [terrainvis](https://github.com/edigonzales/terrainvis) | `RasterSource`, `RasterMetadata`, `RasterBlock`, `GridAlignment`, Tile-/Window-Logik, diskbasierte Ausgabe und Remote-Range-Tests. |
 
-Der vorhandene Hop-Writer ist keine dependencyfreie Komplettlösung: sein
-binärer TIFF-/BigTIFF-Container ist eigenständig, nutzt aber TIFFField/Tag
-von ImageIO-Ext; Metadaten/Codec-Integration hängen an GeoTools/ImageIO-Ext.
-Der bestehende Reader nutzt GeoTools. Den Code in der jeweiligen Etappe
-auf das notwendige Minimum reduzieren; nicht die gesamte Hop-Architektur
-kopieren. Keine Änderung der Quellrepositories durch B0/R0.
-
-Externe Codecs/Parser bei Bedarf zuerst recherchieren und Lizenz des
-konkreten Quellcodes prüfen. Für übernommene/portierte Drittimplementierungen
-Quelle, Revision, Lizenz und erforderliche Notices dokumentieren. Die MIT-
-Lizenz des eigenen Repositories deckt nicht automatisch Drittcode ab.
+Prüfe zuerst die bereits vorhandenen Implementierungen in Raster Java.
+Die genannten Projekte dienen als Referenz für Verhalten und Integration.
+Prüfe bei externen Codecs, Parsern oder Portierungen die konkrete Revision
+und dokumentiere Herkunft, Lizenz und erforderliche Notices. Die MIT-Lizenz
+dieses Projekts deckt fremden Code nicht automatisch ab.

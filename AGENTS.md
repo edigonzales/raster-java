@@ -1,144 +1,153 @@
 # Repository-Anweisungen
 
-Raster Java ist eine schlanke Java-Bibliothek für numerische Georaster und
-GeoTIFF, BigTIFF und Cloud Optimized GeoTIFF (COG). Der
-[Etappenplan](docs/roadmap.md) definiert Umfang und Abnahme. Der erste
-Konsument ist `pointcloud-java`, danach `terrainvis` und später Apache Hop.
+Das Hauptprodukt von Raster Java ist die öffentliche Java-API für numerische
+Georaster, GeoTIFF, BigTIFF und Cloud Optimized GeoTIFF (COG). Die CLI nutzt
+diese API für die Arbeit mit Rasterdaten, Diagnose und Abnahme.
+Der [Etappenplan](docs/roadmap.md) bestimmt Umfang und Reihenfolge.
 
 ## Arbeitsweise
 
-- Prüfe Branch, Ausgangscommit, Index, Arbeitsbaum, betroffenen Code und Tests.
-  Bewahre fremde Änderungen und arbeite auf einem eigenen Branch. Bei einem
-  noch leeren Git-Repository dokumentiere den fehlenden Ausgangscommit und
-  prüfe alle neuen Dateien; kein künstlicher Basiscommit. Push, Merge, Release
-  und Änderungen an anderen Repositories benötigen einen ausdrücklichen Auftrag.
-- Bearbeite nur beauftragte Etappen in ihrer Reihenfolge. Bei mehreren
-  beauftragten Etappen arbeite autonom und ohne Zwischenfreigaben des Benutzers.
-  Bei einer objektiv unauflösbaren Pflichtvoraussetzung dokumentiere den
-  Blocker und halte an. Keine stillschweigend ausgelassenen Prüfungen oder
-  vorgezogenen Features.
-- Halte tatsächlich ausgeführte Befehle, Resultate, Abweichungen und offene
-  Punkte knapp im [Etappenprotokoll](docs/implementation-log.md) fest. Keine
-  zusätzlichen Statusdateien oder selbst gebauten Abnahme-Gates.
+- Prüfe Auftrag, Branch, Ausgangscommit, Index, Arbeitsbaum, betroffenen Code
+  und Tests. Bewahre fremde Änderungen. Arbeite bei Änderungen auf einem
+  eigenen Branch. Push, Merge, Release und Änderungen an anderen Repositories
+  benötigen einen ausdrücklichen Auftrag.
+- Bearbeite ausschliesslich beauftragte Etappen in ihrer Reihenfolge. Führe
+  mehrere beauftragte Etappen autonom ohne Zwischenfreigaben aus. Bei einer
+  unauflösbaren Pflichtvoraussetzung dokumentiere den Blocker und halte an.
+  Keine stillschweigend ausgelassenen Prüfungen oder vorgezogenen Features.
+- Dokumentiere tatsächlich ausgeführte Befehle, Resultate, Abweichungen und
+  offene Punkte knapp im [Etappenprotokoll](docs/implementation-log.md).
+  Verwende Standardberichte. Keine zusätzlichen Statusdateien oder eigenen
+  Abnahme-Gates. Für reine Audits gilt die Ausnahme in der Tabelle.
+
+## Prüfungen nach Auftrag
+
+| Auftrag | Umfang |
+|---|---|
+| Implementierungsetappe | Vollständige [Produktprüfung](#korrektheit-build-und-tests), etappenspezifische Abnahme und beide Reviews. |
+| Eigenständige fachliche Fehlerkorrektur | Fehler reproduzieren, Regressionstest ergänzen, JVM und Native samt gebauten CLIs testen, betroffene Referenzfälle und beide Reviews durchführen. |
+| Reine Dokumentationsänderung | Fachliche Aussagen mit Code und Tests abgleichen. Betroffene Beispiele, UTF-8, lokale Links samt Ankern, Skill-Verweise und Frontmatter sowie den Diff auf Whitespace prüfen. Unabhängiger fachlicher Review und Vereinfachungsreview. |
+| Bestandsaudit ohne Änderungen | Vereinbarten Stand und Umfang unabhängig prüfen. Befunde, Belege und Prüflücken im vereinbarten Bericht festhalten. Kein Branch, Protokolleintrag oder Commit. |
+| Performance-Experiment | Korrektheit und reproduzierbaren Vergleich gemäss `raster-performance` belegen. Für die Übernahme gelten die Prüfungen der jeweiligen Änderung. |
+
+Bei gemischten Änderungen gilt der Prüfumfang der Produktänderung einschliesslich
+der zugehörigen Dokumentation. Eine als Etappe geplante Fehlerkorrektur
+durchläuft die vollständige Etappenabnahme.
 
 ## Verbindlicher Abschluss jeder Etappe
 
-1. Bearbeite ausschliesslich den beauftragten Umfang. Fachliche und
-   prozessuale Änderungen an der Dokumentation gehören zum Prüfstand.
-2. Führe die gezielten Tests und die Pflichtprüfungen der Etappe aus.
-   Für [B0](docs/roadmap.md#b0--vorbereitung) sind das Dokumentations- und
-   Strukturprüfungen, ab R0 gehört die Native-Image-Abnahme dazu.
-3. Beauftrage einen unabhängigen Review gemäss `review-change` in einem
-   separaten Agentenkontext. Warte auf den vollständigen Befund.
-4. Führe anschliessend das Vereinfachungsreview gemäss `simplify-change` aus.
-   Beide Reviews beurteilen denselben unveränderten Arbeitsstand.
-5. Bei relevanten Beanstandungen oder fehlgeschlagenen Pflichtprüfungen:
-   korrigieren und vereinfachen, dann zurück zu Schritt 2. Wiederhole Tests
-   und beide Reviews am korrigierten Stand. Eine Selbstprüfung ersetzt
-   keinen unabhängigen Review; ist dieser nicht möglich, bleibt die Etappe offen.
-6. Erst wenn alle Pflichtprüfungen erfolgreich und alle relevanten Befunde
-   behoben oder nachvollziehbar widerlegt sind, ergänze den Abschluss im
-   Etappenprotokoll und aktualisiere allfällige Statusangaben in der Dokumentation.
-7. Committe die abgeschlossene Etappe eigenständig.
-8. Beginne erst danach die nächste bereits beauftragte Etappe, ohne erneut
-   eine Benutzerfreigabe einzuholen.
+Der Ablauf gilt auch für eigenständige Korrekturen und Dokumentationsänderungen
+mit den jeweils oben genannten Prüfungen.
 
-Nutze die vorhandenen Skills und Standardwerkzeuge für die Abnahme.
+1. Prüfe den beauftragten Stand einschliesslich fachlicher und prozessualer
+   Dokumentation. Führe die zugehörigen Tests und Pflichtprüfungen aus.
+2. Beauftrage einen unabhängigen Review gemäss `review-change` in einem
+   separaten Agentenkontext. Warte auf den vollständigen Befund.
+3. Führe anschliessend `simplify-change` am selben unveränderten Stand aus.
+4. Bei relevanten Beanstandungen oder fehlgeschlagenen Pflichtprüfungen
+   korrigiere und vereinfache. Wiederhole die Prüfungen und beide Reviews
+   ab Schritt 1. Eine Selbstprüfung ersetzt keinen unabhängigen Review.
+   Ist dieser nicht möglich, bleibt der Abschluss offen.
+5. Erst wenn alle Pflichtprüfungen bestanden und alle relevanten Befunde
+   behoben oder nachvollziehbar widerlegt sind, ergänze den Abschluss im
+   Etappenprotokoll und aktualisiere betroffene Statusangaben.
+6. Committe die abgeschlossene Arbeit eigenständig. Beginne erst danach
+   die nächste bereits beauftragte Etappe.
 
 ## Architektur
 
-- KISS und Ockham's Razor: Suche zuerst nach vorhandenem Code. Jede neue Klasse,
-  Schnittstelle, Dependency, Modulgrenze und Buildaufgabe benötigt einen
-  heutigen Verbraucher oder eine konkret notwendige Grenze. Bevorzuge direkte
-  Implementierungen, Standard-JDK-APIs und Standardwerkzeuge. Keine Factory-,
-  Provider-, Registry-, SPI- oder Plugin-Architektur auf Vorrat.
-- Ein Gradle-Projekt mit Groovy DSL. Build- und Native-Image-Referenz: JDK 25.
-  Angestrebtes Library-Release-Level: Java 21 wegen Apache Hop; prüfe es in R0
-  mit einer echten Java-21-JVM. Keine Behauptung der Kompatibilität ohne Test.
-  Ändere die Mindestversion nur als begründete, explizite Projektentscheidung.
-- R0 hat keine externen Runtime-Dependencies. Für ZSTD ist Aircompressor in
-  einer nachweislich passenden Pure-Java-Variante vorgesehen. Keine weiteren
-  Dependencies ohne konkrete Begründung. Kein GeoTools, ImageIO-Ext, ImageN,
-  JTS, HSQLDB, SQLite, GDAL oder `java.desktop` im Raster-Core. Keine JNI/JNA
-  oder zusätzlich zu installierenden nativen Drittbibliotheken.
-- Native Image ist ein Produktvertrag ab R0. Keine Reflection oder dynamische
-  Service-/Codec-Erkennung für den regulären Produktpfad. Falls Ressourcen oder
-  Reachability-Metadaten nötig sind, besitzt die Bibliothek ihre Konfiguration;
-  Verbraucher müssen sie nicht nachpflegen. Teste das tatsächlich erzeugte Binary.
-  Die ausdrücklich genehmigte Ausnahme gilt für den internen reflektiven
-  Zugriff auf `sun.misc.Unsafe` bei der Initialisierung des direkt
-  aufgerufenen Pure-Java-ZSTD-Codecs aus `io.airlift:aircompressor:2.0.3`.
-  Java 21 bleibt die Mindestversion. Die Ausnahme ist an diese Version und
-  diesen Codec gebunden. Die normale Native-Abnahme gilt auch für ZSTD.
-- Primitive Arrays, explizite Sample-Typen, Pixel-Windows, positionsbasierte
-  I/O-Zugriffe und begrenzter Speicher. Keine stillschweigende Konvertierung
-  von Float64/UInt32 nach Float32; keine Bild-/Coverage-Abstraktion auf Vorrat.
-  Kein vollständiges Laden eines Rasters für kleine Ausschnitte.
-- GeoKeys, Georeferenzierung und numerische Daten sind getrennt von der
-  CRS-Auflösung. Kein obligatorischer EPSG-Gesamtkatalog; unbekannte CRS nicht
-  erfinden. Reprojektion ist vorerst ausserhalb des Kernumfangs.
-- Wiederverwenden statt neu erfinden: vor allem den eigenen COG-Writer und
-  HTTP-Range-Code aus `hop-raster-type-plugin`, sowie bewährte Rasterlogik aus
-  `terrainvis` und `pointcloud-java`. Referenzcode nicht unbesehen übernehmen.
-  Prüfe Ursprung und Lizenz jeder kopierten oder portierten Implementierung;
-  bewahre erforderliche Copyright-/NOTICE-/Lizenztexte. Details im Etappenplan.
+- KISS und Ockham's Razor gelten auch für den Aufwand der Aufrufer. Suche
+  zuerst in `raster-java` nach vorhandenem Code. Jede neue Klasse, Schnittstelle,
+  Dependency, Modulgrenze und Buildaufgabe braucht einen heutigen Verbraucher
+  oder eine konkret notwendige Grenze. Bevorzuge direkte Implementierungen
+  und Standard-JDK-APIs. Keine Factory-, Provider-, Registry-, SPI- oder
+  Plugin-Architektur auf Vorrat.
+- Prüfe API-Änderungen aus einem externen Java-Projekt. Berechnete
+  Raster sollen ohne Kenntnis des TIFF-Layouts entstehen. Ermögliche bei
+  konkretem Bedarf verkettete Operationen auf Windows ohne Zwischendatei.
+  Dokumentiere Lebensdauer, Thread-Sicherheit, Speicherverantwortung und
+  Fehlerverhalten. Halte öffentliche Javadocs, README und Verhalten konsistent.
+- Vor dem ersten stabilen Release sind begründete API- und Modelländerungen
+  zur Vereinfachung erwünscht. Prüfe Auswirkungen auf aktive Verbraucher,
+  passe sie im erlaubten Umfang an und benenne verbleibende Migrationen.
+  Keine Legacy-Pfade auf Vorrat.
+- Fachlogik bleibt bei `pointcloud-java`, `terrainvis` (künftig `terrain`) und
+  den Apache-Hop-Plugins Raster Type und Vector/Raster. Prüfe vor einer
+  Übernahme von [Referenzcode](docs/roadmap.md#quellen-für-code-wiederverwendung)
+  Ursprung, Revision und Lizenz. Bewahre erforderliche Copyright-, NOTICE-
+  und Lizenztexte.
+- Nutze primitive Arrays, explizite Sample-Typen, Pixel-Windows,
+  positionsbasierte I/O und begrenzten Speicher. Kein vollständiges Laden
+  für kleine Ausschnitte, keine stille Konvertierung von Float64 oder UInt32
+  nach Float32, keine Bild- oder Coverage-Abstraktion auf Vorrat.
+- Erhalte unterstützte Metadaten verlustfrei nach ihrer dokumentierten
+  Semantik. Benenne Einschränkungen und lehne verlustbehaftete Ausgaben
+  eindeutig ab. Trenne GeoKeys, Georeferenzierung und numerische Werte von
+  der CRS-Auflösung. Keine erfundenen CRS, kein obligatorischer EPSG-
+  Gesamtkatalog und keine Reprojektion im Kern.
+- Ein Gradle-Projekt mit Groovy DSL. Java 21 ist die Mindestversion für JAR
+  und JVM-CLI. JDK 25 und GraalVM 25 sind die Build- und Native-Referenz.
+  Eine Änderung der Mindestversion erfordert einen expliziten Projektentscheid.
+- Die einzige genehmigte externe Runtime-Dependency ist
+  `io.airlift:aircompressor:2.0.3` für Pure-Java-ZSTD. Begründe jede weitere
+  Dependency konkret. Kein GeoTools, ImageIO-Ext, ImageN, JTS, HSQLDB,
+  SQLite, GDAL oder `java.desktop` im Raster-Core. Keine JNI/JNA oder
+  zusätzlich zu installierenden nativen Drittbibliotheken.
+- Native Image ist ein Produktvertrag. Keine Reflection oder dynamische
+  Service-/Codec-Erkennung im regulären Produktpfad. Nur für die genannte
+  Version und den direkt aufgerufenen ZSTD-Codec ist der interne reflektive
+  Zugriff auf `sun.misc.Unsafe` bei der Initialisierung genehmigt. Die normale
+  Native-Abnahme gilt auch dafür. Nötige Ressourcen und Reachability-Metadaten
+  liefert die Bibliothek mit.
 
 ## Korrektheit, Build und Tests
 
-Ab R0 ist der Gradle Wrapper der kanonische Buildpfad: `./gradlew clean check`,
-`./gradlew installDist`, `./gradlew nativeCompile` und `./gradlew nativeTest`.
-Führe zusätzlich die CLI aus dem tatsächlich erzeugten Native Binary auf den
-betroffenen Fixtures aus. Die konkreten Aufrufe und Voraussetzungen werden in
-R0 dokumentiert. In der Vorbereitungsphase existiert noch kein Build.
+Verwende den Gradle Wrapper mit `./gradlew clean check`, `./gradlew installDist`,
+`./gradlew nativeCompile` und `./gradlew nativeTest`. Führe die
+[Referenzabnahme](README.md#referenzabnahme) mit dem gebauten JAR auf einer
+echten Java-21-JVM, der installierten JVM-CLI und dem erzeugten Native Binary
+gegen GDAL aus. Prüfe die betroffenen Fälle direkt an den Produkten.
+Für Plattformen und externe Native-Verbraucher gilt `native-image`.
 
-Prüfe das Produkt direkt mit JUnit, kleinen unabhängigen Fixtures und GDAL als
-externer Referenz (nur Entwicklung/Test). Vergleiche Rasterwerte, Georeferenzierung,
-Bandsemantik, NoData und echte Datei-/HTTP-Ausgaben. Teste Fehlerpfade und
-Ressourcenschluss. Keine Tests von Tests, keine duplizierten Prüfmechanismen,
-keine Fingerprints/Hashes ohne einen konkreten von vorhandenen Mechanismen
-nicht abgedeckten Fehler. Verwende Standardberichte und Gradle-Testselektion.
+Nutze JUnit, Gradle-Testselektion, kleine unabhängige Fixtures und GDAL
+ausschliesslich für Entwicklung und Test. Vergleiche Rasterwerte, Grid,
+Bandsemantik, NoData und echte Datei- und HTTP-Ausgaben. Prüfe Fehlerpfade
+und Ressourcenschluss. Keine Tests von Tests, doppelten Prüfmechanismen
+oder Fingerprints ohne konkret belegte Prüflücke. Keine grossen
+Realdatendownloads im Standardlauf.
 
-Keine Teilausgaben veröffentlichen. Leere/ungültige Daten, nicht unterstützte
-Formate und I/O-Fehler eindeutig behandeln. Prüfe Grössen und Offsets vor
-Allokation und Zugriff. Keine grossen Realdatendownloads im Standardtestlauf.
-Keine künstlichen Speicherbudgets pro Algorithmus; nutze begrenzte Puffer,
-Cache- und Parallelitätsgrenzen dort, wo sie einen konkreten Zweck erfüllen.
-
-Vor der ersten stabilen Veröffentlichung dürfen interne APIs und Modelle bei
-nachgewiesenem Vereinfachungsgewinn geändert werden. Passe alle aktiven
-Verbraucher im erlaubten Umfang an; keine Legacy-Pfade auf Vorrat.
+Veröffentliche keine Teilausgaben. Behandle leere oder ungültige Daten,
+nicht unterstützte Formate und I/O-Fehler eindeutig. Prüfe Grössen und
+Offsets vor Allokation und Zugriff. Begrenze Puffer, Caches und Parallelität
+nach konkretem Bedarf. Keine künstlichen Speicherbudgets pro Algorithmus.
 
 ## Codex und OpenCode
 
 Diese AGENTS.md und `.agents/skills/<name>/SKILL.md` sind die gemeinsame
-Quelle der Repository-Anweisungen und Skills für beide Werkzeuge. Starte
-Codex oder OpenCode im Repository-Stamm. Verwende die native Skill-Funktion,
-wenn sie die Definition aus diesem Repository anbietet. Bei fehlender
-Erkennung oder bei Namenskonflikten gilt die verlinkte `SKILL.md` des
-Repositories. Lies sie direkt, soweit die Berechtigungen das zulassen.
-Die Auslöser gelten unabhängig von der automatischen Erkennung.
+Quelle für beide Werkzeuge. Starte im Repository-Stamm. Nutze die native
+Skill-Funktion, wenn sie die Definition aus diesem Repository anbietet.
+Bei fehlender Erkennung oder Namenskonflikten lies die verlinkte Datei
+direkt, soweit die Berechtigungen das zulassen. Die Auslöser gelten
+unabhängig von der automatischen Erkennung.
 
-Für unabhängige Reviews nutze die native Subagent-/Delegationsfunktion des
-jeweiligen Werkzeugs in einem eigenen Kontext. Übermittle Auftrag,
-Ausgangsstand, aktuellen Arbeitsstand und die Pfade zu AGENTS.md sowie
-review-change; der Reviewer muss den tatsächlichen Diff einschliesslich
-neuer Dateien sehen und einschlägige Prüfungen ausführen können. Keine
-fest verdrahteten Modelle, externen Review-Dienste oder rekursiven Reviews.
-Bei fehlender unabhängiger Review-Möglichkeit gilt der Blocker aus dem
-Etappenabschluss. Globale Berechtigungen, Sandbox und Benutzerfreigaben
-nicht verändern oder umgehen. Keine tool-spezifischen Kopien der Skills.
+Für unabhängige Reviews nutze die native Delegation in einem eigenen
+Agentenkontext. Übermittle Auftrag, Ausgangsstand, aktuellen Prüfstand und
+die Pfade zu AGENTS.md und `review-change`. Der Reviewer muss den relevanten
+Dateibaum samt neuen Dateien sehen und einschlägige Prüfungen ausführen
+können. Keine fest verdrahteten Modelle, externen Review-Dienste oder
+rekursiven Reviews. Globale Berechtigungen, Sandbox und Benutzerfreigaben
+nicht verändern oder umgehen. Keine werkzeugspezifischen Skill-Kopien.
 
 ## Skills
 
-Lies und nutze die passenden Repository-Skills bei ihrem jeweiligen Auslöser:
-
-- [simplify-change](.agents/skills/simplify-change/SKILL.md): vor neuen
-  Abstraktionen, grösseren Entwürfen und jeder Etappenabnahme.
-- [review-change](.agents/skills/review-change/SKILL.md): vor Abschluss jeder
-  Etappe (inkl. B0); unabhängige Prüfung gegen den Ausgangsstand.
-- [raster-correctness](.agents/skills/raster-correctness/SKILL.md): bei TIFF,
-  GeoKeys, Kompression, Rasteroperationen, HTTP, Writer und Fehlerpfaden.
-- [native-image](.agents/skills/native-image/SKILL.md): ab R0 bei jeder Etappe
-  sowie bei JDK-, Dependency-, Ressourcen- und Buildänderungen.
-- [raster-performance](.agents/skills/raster-performance/SKILL.md): bei
+- [simplify-change](.agents/skills/simplify-change/SKILL.md) vor neuen
+  Abstraktionen und grösseren Entwürfen sowie beim Abschluss nach dem Review.
+- [review-change](.agents/skills/review-change/SKILL.md) für unabhängige
+  Änderungsreviews und Bestandsaudits.
+- [raster-correctness](.agents/skills/raster-correctness/SKILL.md) bei TIFF,
+  GeoKeys, CRS, Kompression, Rasteroperationen, HTTP, Writer und Fehlerpfaden.
+- [native-image](.agents/skills/native-image/SKILL.md) bei Implementierung,
+  fachlichen Korrekturen und Änderungen an API, JDK, Dependencies, Ressourcen,
+  Build oder Distribution.
+- [raster-performance](.agents/skills/raster-performance/SKILL.md) bei
   Performance-, Speicher-, Parallelitäts-, I/O-, SIMD- und Native-Versuchen.

@@ -1,32 +1,39 @@
 ---
 name: review-change
-description: Independently review a raster-java change for correctness, regressions, interoperability, resource safety, and test coverage against the stated base.
+description: Independently review a raster-java change against its base or audit a complete snapshot, including library usability, consumers, documentation and test evidence.
 ---
 
 # Unabhängiger Review
 
-Lies Auftrag, AGENTS.md, Etappenplan und relevante Skills. Prüfe den tatsächlichen
-Diff gegen den Ausgangscommit der Etappe. Berücksichtige gestagte, ungestagte
-und zum Auftrag gehörende neue Dateien (auch untracked). Prüfe in B0 den
-vollständigen Dateibaum und den gesamten Dokumentationsstand, auch wenn schon
-ein Ausgangscommit vorliegt. Verfolge ab R0 verändertes Verhalten über die
-betroffenen Aufrufer und die öffentliche API/CLI bis zu den Rasterwerten und
-Ausgaben. Prüfe bei übernommenem Code Lizenz und entfernte Dependencies.
+Lies Auftrag, [AGENTS.md](../../../AGENTS.md), [Etappenplan](../../../docs/roadmap.md)
+und relevante Skills. Prüfe im separaten Agentenkontext selbst. Starte keinen
+weiteren Reviewer. Lasse die geprüften Dateien unverändert.
 
-Lasse Produktdateien unverändert. Führe gezielte vorhandene Prüfungen für
-konkrete Risiken aus. Nutze einen unabhängigen GDAL-Gegencheck, wenn ein
-konkreter Verdacht ihn erfordert. Prüfe ab R0 die Native-Image-Abnahme.
-Die Reihenfolge der Reviews und Wiederholungen regelt der
+- **Änderungsreview** — Prüfe den tatsächlichen Diff gegen den Ausgangscommit
+  einschliesslich gestagter, ungestagter und neuer, auch unversionierter Dateien.
+  Verfolge geändertes Verhalten über Aufrufer, API und CLI bis zu Rasterwerten,
+  Metadaten und Ausgaben. Prüfe bei Übernahmen Herkunft, Lizenz und Dependencies.
+- **Bestandsaudit** — Prüfe den vereinbarten Dateibaum auch ohne Diff. Benenne
+  Revision und lokale Abweichungen je untersuchtem Repository. Gleiche
+  Produktcode, Tests, Build, Distribution und Dokumentation ab. Suche nach
+  Altlasten, ungenutztem Code, Doppelungen und unnötigen Abhängigkeiten.
+  Unterscheide nachgewiesene Integration, kleine externe Versuche und Annahmen.
+- **Dokumentation** — Kontrolliere Aussagen und Beispiele am tatsächlichen
+  Produkt. Trenne historische Abnahme, heutigen Vertrag und geplante Änderungen.
+  Prüfe Prozessregeln samt Auslösern und Verweisen auf Widersprüche.
+
+Beurteile öffentliche APIs aus Sicht der betroffenen Verbraucher. Welche
+TIFF-Kenntnisse, Kopien, Konvertierungen oder Zwischendateien setzt der Aufruf
+voraus? Sind Lebensdauer, Parallelität, Speicherbedarf und Fehler eindeutig?
+Benenne Brüche und den nötigen Migrationsaufwand je Verbraucher.
+
+Prüfe die [auftragsbezogenen Nachweise](../../../AGENTS.md#prüfungen-nach-auftrag)
+einschliesslich anwendbarer Native-Abnahme. Führe gezielte Prüfungen für
+konkrete Risiken und bei fachlichem Verdacht einen unabhängigen GDAL-Vergleich
+aus. Berichte in Markdown über Stand, Umfang, priorisierte Befunde mit
+Fundstelle, Auslöser, Auswirkung und Korrekturvorschlag, tatsächlich ausgeführte
+und ausgelassene Prüfungen, Restrisiken und Gesamturteil. Bei Integrationsaudits
+gib ein Urteil je Verbraucher ab. Keine Freigabe bei fehlender Pflichtprüfung.
+
+Reihenfolge und Wiederholungen regelt der
 [Etappenabschluss](../../../AGENTS.md#verbindlicher-abschluss-jeder-etappe).
-
-Berichte in Markdown über Ausgangs- und Review-Stand (Commit plus
-Arbeitsbaum/Diff, soweit vorhanden), Umfang, priorisierte Befunde
-(Datei/Abschnitt oder Methode, Auslöser, Auswirkung, notwendige Korrektur),
-tatsächlich ausgeführte Prüfungen, ausgelassene wesentliche Prüfungen,
-Restrisiken und Gesamtbeurteilung. Keine Befunde erfinden. Keine falsche
-Freigabe bei fehlender Pflichtprüfung.
-
-Der Implementierer beauftragt den Review in einem separaten Agentenkontext
-über die native Delegation von Codex oder OpenCode gemäss AGENTS.md. Der
-beauftragte Reviewer führt die Prüfung selbst durch und startet keinen
-weiteren Reviewer.

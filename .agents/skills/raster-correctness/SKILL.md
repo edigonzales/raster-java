@@ -1,46 +1,64 @@
 ---
 name: raster-correctness
-description: Verify actual TIFF, BigTIFF, GeoTIFF and COG raster semantics, codecs, georeferencing, CRS, transport, writer and failure behavior.
+description: Verify raster values, GeoTIFF and COG metadata, codecs, grids, CRS, resampling, statistics, transport, writer and failure behavior against independent references.
 ---
 
 # Raster-Korrektheit
 
-Bestimme den betroffenen Vertrag und wähle die kleinste geeignete Fixture.
-Prüfe nur relevante, unterstützte Varianten; für nicht unterstützte Varianten
-muss ein klarer Fehler oder ein explizit dokumentierter Teilumfang vorliegen.
-Bei nicht unterstützter Georeferenzierung kann etwa der Zugriff im Pixelraum
-verfügbar bleiben. Erweiterung des Umfangs ist kein impliziter Auftrag.
+Bestimme den betroffenen Vertrag. Wähle kleine deterministische Fixtures
+und unabhängige Erwartungen für die relevanten Varianten. Nutze GDAL zur
+Erzeugung und zum Gegencheck, wo es die Variante abdeckt. Begründe bei
+abweichender Semantik die analytischen Sollwerte. Dokumentiere den
+unterstützten Teilumfang und prüfe die Ablehnung unzulässiger Eingaben.
 
-- TIFF/BigTIFF: beide Byte-Reihenfolgen, Inline-/Offset-IFD-Werte, unsigned
-  Offsets und Counts, Grenzen, Zyklen/ungültige Verweise, Tiles/Strips,
-  Randblöcke und Fenster über Blockgrenzen. Prüfe integer overflow vor
-  Multiplikationen, Casts, Allokation und Zugriff. Trenne EOF von Formatfehlern.
-- Samples/Codec: vergleiche rohe Werte im tatsächlichen Datentyp (Float32,
-  Float64 und unsigned Typen ohne Präzisionsverlust), Bandreihenfolge,
-  PlanarConfiguration, gültige Predictor-/Codec-Kombinationen, NoData
-  (inkl. NaN), gegebenenfalls Scale/Offset, Alpha, Masken und Bandnamen.
-  Keine stille Umwandlung von Datenfehlern in NoData. Begrenze die erwartete
-  dekomprimierte Blockgrösse; fehlerhafte oder abgeschnittene Blöcke ablehnen.
-- GeoTIFF: PixelIsArea/PixelIsPoint, Ecke vs. Zentrum, Achsen, negative
-  Y-Richtung, affine Transformation und GeoKeys getrennt von CRS-Auflösung
-  prüfen. Horizontales und vertikales CRS unterscheiden. Unbekannte gültige
-  GeoKeys bei unterstütztem Metadaten-Roundtrip erhalten; unbekannte CRS
-  nicht annehmen. Keine Gleichheit anhand blossen Namens oder ungeprüfter
-  WKT-EPSG-ID behaupten. Für HAG vertikale Kompatibilität nicht verschweigen.
-- Rasteroperationen: Randkonvention, gültige Nachbarn, NoData, Rundung,
-  Resampling und Overviews anhand bekannter Werte prüfen. Originalauflösung
-  darf nicht unbemerkt durch eine Overview ersetzt werden.
-- HTTP/COG: `206`, Content-Range, tatsächliche Länge und Identität der Quelle
-  (verfügbare Validatoren) prüfen; kein stiller Full-Download-Fallback.
-  Tests mit lokalem Range-Server, relevanten Requests, Retry/Abbruch und
-  begrenzten Bytes. COG-Ausgabe mit externem Validator und GDAL öffnen;
-  IFD-Anordnung, Overview-Pyramide, Tile-Offsets und Pixel kontrollieren.
-- Writer: vollständige Metadaten und Werte vergleichen, einschliesslich
-  Randblöcken; Fehler oder Abbruch dürfen keine Teil-Zieldatei publizieren.
-  Temporäre Dateien und Ressourcen zuverlässig entfernen. Keine Tests, die
-  nur die eigene Implementierung gegen sich selbst prüfen.
+## Dateien und Metadaten
 
-Verwende kleine deterministische Fixtures und unabhängige Erwartungen. Nutze
-GDAL zur Fixture-Erzeugung und zum Referenzvergleich, wo es die Variante
-abdeckt. GDAL bleibt ein Entwicklungs- und Testwerkzeug. Dokumentiere tatsächlich
-verglichene Werte, Toleranzen und Formatgrenzen im Etappenprotokoll.
+- Prüfe bei TIFF und BigTIFF beide Byte-Reihenfolgen, Inline- und Offset-Werte
+  der IFDs, unsigned Offsets und Counts, Zyklen, ungültige Verweise, Tiles,
+  Strips, Randblöcke und blockübergreifende Windows. Prüfe Überläufe vor
+  Multiplikation, Cast, Allokation und Zugriff. Trenne EOF von Formatfehlern.
+- Vergleiche Rohwerte im gespeicherten Typ einschliesslich Float32, Float64
+  und unsigned Werten, Bandreihenfolge, PlanarConfiguration und zulässige
+  Predictor-/Codec-Paare. Begrenze die dekomprimierte Blockgrösse. Defekte
+  oder abgeschnittene Blöcke müssen scheitern. Datenfehler sind kein NoData.
+- Unterscheide fehlendes NoData, explizites NaN und numerische Sentinels.
+  Vergleiche pro Band Beschreibung, Einheit, Scale, Offset, Farbbedeutung,
+  Alpha und effektive Maske vor und nach der Operation. Eine CRS-Einheit
+  ersetzt keine explizite Bandeinheit. Prüfe bei nicht darstellbarer
+  Semantik die Fehlermeldung und den unveränderten Zielzustand.
+- Öffne geschriebene COGs mit dem externen Validator und GDAL. Kontrolliere
+  IFD-Reihenfolge, Tile-Offsets und Pyramide. Prüfe am Hauptbild und direkt
+  an **jeder Overview** Abmessungen, Rohwerte, `GetNoDataValue()`,
+  `GetMaskBand()` und gültige Extremwerte. Verwende gültige Pixel sowie
+  vollständig und teilweise ungültige Gruppen. Die Vererbung im eigenen
+  Reader kann fehlende Tags verdecken.
+
+## Georeferenzierung und Operationen
+
+- Prüfe PixelIsArea und PixelIsPoint, Ecke und Zentrum, negative Y-Richtung,
+  affine Transformation und GeoKeys getrennt von der CRS-Auflösung. Erhalte
+  unbekannte gültige GeoKeys beim unterstützten Roundtrip.
+- Prüfe horizontale und vertikale CRS separat. Unterscheide fehlende,
+  deklarierte unaufgelöste, widersprüchliche und übereinstimmende Angaben.
+  Bei HAG mit WKT und beim Alignment müssen zwei deklarierte Höhenbezüge
+  nachweislich übereinstimmen. Prüfe auch den zulässigen Fall eines fehlenden
+  Höhenbezugs. Name oder WKT-EPSG-ID allein belegen keine Gleichheit.
+- Prüfe halboffene Grenzen und beide Seiten einer inneren Kante. Für gültige
+  Grids gilt `column(centerX(i)) == i` und `row(centerY(j)) == j`. Nearest auf
+  demselben Grid ohne Sentinel-Wechsel erhält die Rohwerte. Teste grosse
+  Ursprünge, kleine Schritte, Grenzen nahe null und ungerade Overview-Grössen
+  mit nicht ganzzahligen Schrittverhältnissen. Pixel-Clip braucht keine Zentren.
+- Prüfe Resampling mit bekannten Nachbarn, Gewichten, Rundung und
+  Sentinel-Kollisionen. Originalauflösung und explizite Overview-Auswahl
+  getrennt prüfen. Teste Aggregationen auf Auslöschung, Überlauf und die
+  jeweilige Behandlung von NoData, NaN und Unendlichkeiten.
+
+## Transport und Publikation
+
+- Prüfe HTTP `206`, Content-Range, Länge und Identität anhand verfügbarer
+  Validatoren. Teste mit lokalem Range-Server Requests, übertragene Bytes,
+  Retry, Abbruch und Quellenwechsel. Kein stiller vollständiger Download.
+- Vergleiche beim Writer die fertige Datei einschliesslich der Randblöcke.
+  Prüfe Alias-Schutz, atomare Publikation, Fehler, Abbruch, Ressourcenschluss
+  und Entfernung temporärer Dateien. Halte verglichene Werte, Toleranzen und
+  Formatgrenzen gemäss [Auftrag](../../../AGENTS.md#prüfungen-nach-auftrag) fest.

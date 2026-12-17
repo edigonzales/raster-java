@@ -1,37 +1,38 @@
 ---
 name: native-image
-description: Maintain GraalVM Native Image compatibility as a product contract; use for every implementation stage and changes to dependencies, codecs, resources, JDK or build.
+description: Verify raster-java on Java 21 and GraalVM 25 for implementation stages, fixes and changes to the public API, dependencies, codecs, resources, JDK, build or distribution.
 ---
 
 # Native Image
 
-Prüfe zuerst, ob die Änderung neue dynamische Mechanismen, JVM-spezifische
-Annahmen, Ressourcen, FFM/JNI, AWT/ImageIO, native Drittbibliotheken oder
-transitive Dependencies einführt. Bevorzuge direkte, statisch erreichbare
-JDK-Pfade und explizite Pure-Java-Codecs. Kein `java.desktop` im Core.
-Vermeide Build-time-Initialisierung von I/O-, TLS-, Cache- oder
-umgebungsabhängigen Zuständen. Ressourcenzugriffe möglichst über konstante
-Pfade; nötige Reachability-Metadaten gehören zur Bibliothek und nicht zur
-Konfiguration des Konsumenten.
+Prüfe dynamische Mechanismen, JVM-Annahmen, Ressourcen, FFM/JNI, AWT/ImageIO,
+native Bibliotheken und transitive Dependencies. Bevorzuge direkte, statisch
+erreichbare JDK-Pfade, explizite Pure-Java-Codecs und konstante Ressourcenpfade.
+Keine Build-time-Initialisierung von I/O-, TLS-, Cache- oder umgebungsabhängigen
+Zuständen. Beachte die [versionsgebundene ZSTD-Ausnahme](../../../AGENTS.md#architektur).
 
-1. Dokumentiere konkrete JDK-/GraalVM-Version, Plattform/Architektur und
-   tatsächlich aufgelöste Runtime-Dependencies. Führe die Pflichtbefehle aus
-   [AGENTS.md](../../../AGENTS.md#korrektheit-build-und-tests) aus.
-2. Führe das erzeugte CLI-Binary selbst aus (kein JVM-Fallback). Prüfe positive
-   und negative Fälle für den beauftragten Funktionsumfang gegen dieselben
-   unabhängigen Fixtures wie unter HotSpot. Vergleiche echte numerische Werte,
-   Metadaten, Fehler und erzeugte Dateien; nicht nur Build-Erfolg oder Exit 0.
-3. Decke die betroffenen unterstützten Varianten ab. Dazu gehören je nach
-   Etappe Codecs, beide Byte-Reihenfolgen, BigTIFF, lokale und HTTP(S)-Quellen,
-   CRS-Ressourcen und COG-Ausgabe. Prüfe bei HTTP(S)-Änderungen HTTPS inkl.
-   Zertifikatsvalidierung im geeigneten Integrationstest. Führe Tests ohne
-   installierte GIS- oder Codec-Laufzeitbibliotheken durch.
-4. Prüfe die Java-21-Bibliothekskompatibilität separat mit einer echten JVM,
-   falls das Release-Level 21 verwendet wird. Java 25 bleibt Build-/Native-
-   Referenz. Keine Plattformfreigabe ohne tatsächlichen Test auf der Plattform.
+1. Dokumentiere JDK-, GraalVM-Version, Plattform, Architektur und tatsächlich
+   aufgelöste Runtime-Dependencies. Führe die
+   [Pflichtprüfungen](../../../AGENTS.md#korrektheit-build-und-tests) im
+   [beauftragten Umfang](../../../AGENTS.md#prüfungen-nach-auftrag) aus.
+   Teste das Library-JAR separat auf einer echten Java-21-JVM.
+2. Starte das erzeugte Native Binary selbst. Prüfe positive und negative
+   Fälle gegen dieselben unabhängigen Fixtures wie unter HotSpot. Vergleiche
+   Zahlenwerte, Metadaten, Fehler und erzeugte Dateien. Prüfe die Laufzeit
+   ohne Abhängigkeit von installierten GIS- oder Codec-Bibliotheken.
+3. Decke betroffene Codecs, Byte-Reihenfolgen, BigTIFF, lokale und
+   HTTP(S)-Quellen, CRS-Ressourcen und COG-Ausgabe ab. Prüfe bei HTTP(S)-
+   Änderungen auch HTTPS und Zertifikatsvalidierung.
+4. Bei Änderungen an öffentlicher API, Dependencies, Ressourcen oder
+   Distribution baue zusätzlich einen kleinen externen Java-Verbraucher
+   aus dem gelieferten JAR und dessen Runtime-Dependencies als Native Image.
+   Verwende weder die CLI-Buildkonfiguration noch zusätzliche Reachability-
+   Metadaten beim Verbraucher. Starte das Binary, lade den eingebetteten
+   CRS-Katalog, prüfe EPSG:2056, einen ZSTD-Roundtrip mit bekannten Werten
+   und den geänderten API-Pfad. Die Bibliothek liefert nötige Konfiguration mit.
 
-Halte Befehle, Resultate, Versionsangaben und Plattformlücken im
-Etappenprotokoll fest. Ein erfolgreiches `nativeCompile` allein ist keine
-Abnahme. Fehlgeschlagene Pflichtprüfungen beheben oder als Blocker dokumentieren.
-Performanceuntersuchungen erfolgen nach raster-performance; keine Beschleunigung
-unterstellen, bloss weil Native Image funktioniert.
+macOS ARM64 ist Pflichtplattform für die Native-Abnahme. Die CI prüft zusätzlich
+Linux x86_64. Halte Befehle, Ergebnisse und Plattformlücken im vereinbarten
+Bericht oder Etappenprotokoll fest. Keine Plattformfreigabe ohne dort
+ausgeführte Tests. Für Leistungsbehauptungen gilt
+[raster-performance](../raster-performance/SKILL.md).

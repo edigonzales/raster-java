@@ -925,3 +925,16 @@ Classpath- und Link-Prüfung sowie der vollständige Vergleich mit GDAL 3.8.4
 bestanden. Der Vergleich verwendete Java 21 und die beiden gebauten CLIs.
 Der [PR-Lauf](https://github.com/edigonzales/raster-java/actions/runs/46228489523)
 wurde nach HTTP 429 von Maven Central mit `gh run rerun --failed` neu gestartet.
+
+## Auditregeln und Planung von R5.1 und R5.2 (17.12.2026)
+
+Ausgangsstand `6f6418d`, Index und Arbeitsbaum sauber. Auf
+`codex/audit-roadmap` wurden AGENTS.md, die fünf Skills und der Etappenplan
+mit Code, Tests, README, Build und CI abgeglichen. `git diff --check HEAD`,
+ein Python-Aufruf für zehn UTF-8-Markdown-Dateien mit 38 lokalen Links
+und fünf Skill-Verweisen sowie `ruby -rpsych` für alle Skill-Header bestanden.
+GDAL 3.13.3 bestätigte mit `BuildOverviews` auf einer eigenen Int16-Referenz
+bei Nearest und Average die geplanten Masken und Extremwerte auf allen drei
+Stufen. Die unabhängige Prüfung und der anschliessende Vereinfachungsreview
+bestanden am selben Stand. Die Dokumentationsarbeit umfasst keine
+Produktabnahme von R5.1 oder R5.2.
