@@ -1,7 +1,11 @@
 plugins {
     id 'application'
+    id 'maven-publish'
     id 'org.graalvm.buildtools.native' version '1.1.20'
 }
+
+group = 'ch.so.agi'
+version = '0.1.0-SNAPSHOT'
 
 repositories {
     mavenCentral()
@@ -11,6 +15,8 @@ java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)
     }
+    withSourcesJar()
+    withJavadocJar()
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -31,6 +37,40 @@ test {
 application {
     applicationName = 'raster'
     mainClass = 'ch.so.agi.raster.RasterCli'
+}
+
+tasks.withType(Jar).configureEach {
+    from('LICENSE') { into 'META-INF' }
+}
+
+distributions.main.contents.from('LICENSE')
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            from components.java
+            pom {
+                name = 'Raster Java'
+                description = 'Java library for numeric rasters, GeoTIFF, BigTIFF and Cloud Optimized GeoTIFF'
+                url = 'https://github.com/edigonzales/raster-java'
+                licenses {
+                    license {
+                        name = 'MIT License'
+                        url = 'https://opensource.org/license/mit'
+                    }
+                }
+            }
+        }
+    }
+    repositories {
+        if (project.version.toString().endsWith('-SNAPSHOT')) {
+            maven {
+                name = 'sogeoSnapshots'
+                url = uri('https://jars.sogeo.services/snapshots')
+                credentials(PasswordCredentials)
+            }
+        }
+    }
 }
 
 graalvmNative {

@@ -3,6 +3,8 @@
 **Stand** — R5 ist auf macOS ARM64 abgenommen. Die
 [Nachweise einschliesslich Linux-CI](implementation-log.md) bleiben erhalten.
 R5.1 und R5.2 sind geplante Arbeiten aus dem Audit von `6f6418d`.
+Die [Snapshot-Publikation](../README.md#snapshot-publikation) ist separat
+vorbereitet. Die fachliche Abnahme beider Etappen steht aus.
 Jede Umsetzung benötigt einen Auftrag.
 
 ## Ziel und Grenzen
@@ -86,6 +88,8 @@ der Tag abwesend.
   numerisches MINISBLACK-Raster mit expliziten Farbrollen Blau, Grün, Rot
   sowie die bisherigen RGB-/RGBA-Fälle. Erhalte bei Kopie, Clip und zulässigem
   Alignment die unterstützten Rollen, Einheiten und Bandreihenfolge.
+  Öffne die Referenzdatei vor dem Vergleich erneut und prüfe ihre tatsächlichen
+  Angaben. Verwende für den kombinierten Höhenfall GeoTIFF 1.1.
   Keine stillschweigende Umdeutung zu Metern oder Grauwerten. Lehne nicht
   darstellbare Kombinationen vor Publikation klar ab. Vergleiche die erneut
   geöffneten Bänder mit GDAL und dokumentiere die Grenzen.
@@ -158,12 +162,14 @@ bleiben in dieser Etappe unverändert.
 
 ### Artefakte und Abnahme
 
-- Erzeuge mit Gradle eine versionierte Maven-Publikation in einem isolierten
-  lokalen Test-Repository. Vorgeschlagene Koordinaten sind
-  `ch.so.agi:raster-java:0.1.0-SNAPSHOT`. Prüfe POM, JAR, Sources,
+- Nutze die vorbereitete Maven-Publikation für
+  `ch.so.agi:raster-java:0.1.0-SNAPSHOT` in einem isolierten lokalen
+  Test-Repository. Prüfe POM, Gradle-Modulmetadaten, JAR, Sources,
   Javadocs, CRS-Ressourcen, MIT-Lizenz und erforderliche Drittanbietertexte
   einschliesslich der CLI-Distribution. Aircompressor 2.0.3 muss transitiv
-  zur Laufzeit verfügbar sein. Kein externes Publishing oder Release.
+  zur Laufzeit verfügbar sein. Ein Upload ins
+  [SOGEO-Snapshot-Repository](https://jars.sogeo.services/snapshots)
+  erfordert einen separaten Auftrag.
 - Führe die vollständige Produktprüfung aus. Passe bei geänderten
   Artefaktpfaden CLI-Distribution, Referenzaufrufe, README und CI gemeinsam an.
   Löse die Bibliothek in kleinen externen Maven- und Gradle-Projekten aus

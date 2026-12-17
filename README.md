@@ -26,11 +26,14 @@ interne Masken werden abgelehnt.
 ## Bibliothek
 
 Bibliothek und JVM-CLI benötigen Java 21 oder neuer. Das JAR entsteht unter
-`build/libs/raster-java.jar`. Die einzige externe Runtime-Dependency ist
+`build/libs/raster-java-0.1.0-SNAPSHOT.jar`. Die einzige externe Runtime-Dependency ist
 `io.airlift:aircompressor:2.0.3` (Apache-2.0), die `installDist`
 mitsamt Lizenz und Notices ausliefert. Aircompressor initialisiert seinen direkt aufgerufenen
 Pure-Java-ZSTD-Codec intern über `sun.misc.Unsafe`. Die versionsgebundene
 Ausnahme für diesen reflektiven Zugriff steht in [AGENTS.md](AGENTS.md#architektur).
+
+Die [Snapshot-Publikation](#snapshot-publikation) ist für
+`ch.so.agi:raster-java:0.1.0-SNAPSHOT` vorbereitet.
 
 ```java
 import ch.so.agi.raster.RasterReader;
@@ -271,6 +274,29 @@ Zeilen mit `#` sind Kommentare. Jeder zusätzliche Code muss eindeutig
 sein. Der eingebettete Katalog enthält Daten aus dem EPSG Geodetic
 Parameter Dataset (Eigentümer IOGP), Version 12.029. [EPSG-Nutzungsbedingungen](https://epsg.org/terms-of-use.html)
 
+## Snapshot-Publikation
+
+Gradle erzeugt das Bibliotheks-JAR, Sources, Javadocs, POM und
+Gradle-Modulmetadaten. Die Maven-Koordinaten sind
+`ch.so.agi:raster-java:0.1.0-SNAPSHOT`. Aircompressor wird als
+Laufzeitabhängigkeit aufgelöst. Für eine lokale Prüfung ohne Zugangsdaten
+kannst du ein separates Maven-Repository unter `build/` verwenden.
+
+```sh
+./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/test-repository"
+```
+
+Das externe Ziel ist das [SOGEO-Snapshot-Repository](https://jars.sogeo.services/snapshots).
+Für den Upload erwartet Gradle die Properties `sogeoSnapshotsUsername` und
+`sogeoSnapshotsPassword`. Hinterlege sie ausserhalb des Projekts in
+`~/.gradle/gradle.properties` oder über die Umgebungsvariablen
+`ORG_GRADLE_PROJECT_sogeoSnapshotsUsername` und
+`ORG_GRADLE_PROJECT_sogeoSnapshotsPassword`.
+
+Nur für einen ausdrücklich beauftragten Upload einer `-SNAPSHOT`-Version
+verwende `./gradlew publishMavenJavaPublicationToSogeoSnapshotsRepository`.
+Der normale Build und die CI laden keine Artefakte hoch.
+
 ## Referenzabnahme
 
 Setze `JAVA21` auf den Pfad zu `bin/java` eines JDK 21. Für die
@@ -285,7 +311,7 @@ einem tatsächlichen Tile-Offset über 4 GiB und löscht sie wieder.
 
 ```sh
 python3 src/test/reference/verify.py \
-  --java21 "$JAVA21" --jar build/libs/raster-java.jar \
+  --java21 "$JAVA21" --jar build/install/raster/lib/raster-java-*.jar \
   --runtime-lib-dir build/install/raster/lib \
   --cli build/install/raster/bin/raster --cli build/native/nativeCompile/raster
 ```

@@ -938,3 +938,38 @@ bei Nearest und Average die geplanten Masken und Extremwerte auf allen drei
 Stufen. Die unabhängige Prüfung und der anschliessende Vereinfachungsreview
 bestanden am selben Stand. Die Dokumentationsarbeit umfasst keine
 Produktabnahme von R5.1 oder R5.2.
+
+## Snapshot-Publikation vorbereiten (17.12.2026)
+
+Ausgangsstand `f7b05ec`, Index und Arbeitsbaum sauber. Gradle bereitet
+`ch.so.agi:raster-java:0.1.0-SNAPSHOT` für SOGEO vor. CI und Referenzprüfung
+verwenden das versionierte JAR der installierten Distribution. Ein Hinweis
+aus dem Dokumentationsreview präzisiert die GeoTIFF-1.1-Referenz für R5.1.
+
+- macOS 27.0.1 ARM64, GraalVM 25.4.4.1.1, Temurin 21.0.10, Gradle 9.9.3.
+  `./gradlew clean check`, `./gradlew installDist`, `./gradlew nativeCompile`
+  und `./gradlew nativeTest` bestanden mit je 79 JVM- und Native-Tests.
+  `src/test/reference/verify.py` bestand gemäss README mit GDAL 3.13.3,
+  Java-21-JAR und beiden CLIs einschliesslich lokalem HTTPS und BigTIFF
+  über 4 GiB. `./gradlew dependencies --configuration runtimeClasspath`,
+  `jdeps` und `otool -L` bestätigten Aircompressor 2.0.3 als einzige externe
+  Runtime-Dependency und die bisherigen Module und Systembibliotheken.
+- `./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/test-repository"`
+  und eine zeitgestempelte Publikation in ein temporäres Datei-Repository
+  bestanden. Geprüft wurden POM, Gradle-Metadaten, Java-21-Bytecode, Sources,
+  Javadocs, Lizenzen und CRS-Ressourcen. Der Javadoc-Lauf meldete 100
+  Warnungen zur API-Dokumentation. Die Ergänzung bleibt in R5.2.
+- Externe Projekte mit Maven 3.9.16 (`compiler:compile`,
+  `dependency:build-classpath`) und Gradle (`installDist`) lösten den
+  Snapshot samt Aircompressor auf. Beide Java-21-Läufe und ein mit
+  `native-image` aus dem Maven-Classpath gebauter Verbraucher ohne zusätzliche
+  Metadaten bestätigten EPSG:2056, ZSTD und den Überschreibschutz. GDAL
+  bestätigte Rohwerte, Grid, CRS und NoData aller drei Dateien. Die bekannte
+  Unsafe-Warnung des Codecs bleibt bestehen.
+- `./gradlew --offline --dry-run publishMavenJavaPublicationToSogeoSnapshotsRepository`
+  verlangte ohne Zugangsdaten die dokumentierten Properties und bestand mit
+  Testwerten. Eine lokale Buildkopie mit Release-Version bot kein SOGEO-Ziel.
+  Kein externer Upload, keine Serveranmeldung und kein Linux-CI-Lauf.
+- `git diff --check HEAD`, CI-YAML, UTF-8, 40 lokale Links samt Ankern,
+  Skill-Verweise und Frontmatter bestanden. Unabhängiger Review und
+  anschliessendes Vereinfachungsreview bestanden am selben Stand.

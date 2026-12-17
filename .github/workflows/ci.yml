@@ -39,11 +39,11 @@ jobs:
         run: |
           ./gradlew dependencies --configuration runtimeClasspath
           jdeps --ignore-missing-deps --recursive --class-path 'build/install/raster/lib/*' \
-            --print-module-deps build/libs/raster-java.jar
+            --print-module-deps build/install/raster/lib/raster-java-*.jar
           ldd build/native/nativeCompile/raster
       - name: Compare JAR, JVM CLI and Native CLI with GDAL
         run: |
           /usr/bin/python3 src/test/reference/verify.py \
-            --java21 "$JAVA21" --jar build/libs/raster-java.jar \
+            --java21 "$JAVA21" --jar build/install/raster/lib/raster-java-*.jar \
             --runtime-lib-dir build/install/raster/lib \
             --cli build/install/raster/bin/raster --cli build/native/nativeCompile/raster
