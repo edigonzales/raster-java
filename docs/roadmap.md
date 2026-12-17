@@ -1,11 +1,9 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R5 ist auf macOS ARM64 abgenommen. Die
-[Nachweise einschliesslich Linux-CI](implementation-log.md) bleiben erhalten.
-R5.1 und R5.2 sind geplante Arbeiten aus dem Audit von `6f6418d`.
-Die [Snapshot-Publikation](../README.md#snapshot-publikation) ist separat
-vorbereitet. Die fachliche Abnahme beider Etappen steht aus.
-Jede Umsetzung benötigt einen Auftrag.
+**Stand** — R5.1 ist auf macOS ARM64 abgenommen. Die
+[Nachweise](implementation-log.md) trennen die lokalen Prüfungen von
+der Linux-CI für R5. R5.2 ist offen. Die [Snapshot-Publikation](../README.md#snapshot-publikation)
+ist vorbereitet. R5.1 und R5.2 basieren auf dem Audit von `6f6418d`.
 
 ## Ziel und Grenzen
 

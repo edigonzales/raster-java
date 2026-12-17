@@ -123,6 +123,20 @@ public final class RasterWriter {
                 || (metadata.alpha() != RasterMetadata.Alpha.NONE && (!rgb || bands != 4))) {
             throw new IllegalArgumentException("Unsupported TIFF photometric interpretation or alpha layout");
         }
+        for (int i = 0; i < bands; i++) {
+            var band = metadata.bands().get(i);
+            if (band.colorInterpretation().isEmpty()) continue;
+            String role = band.colorInterpretation().get();
+            boolean supported = switch (role) {
+                case "Red" -> !rgb || i == 0;
+                case "Green" -> !rgb || i == 1;
+                case "Blue" -> !rgb || i == 2;
+                case "Gray", "Undefined" -> !rgb;
+                case "Alpha" -> i == 3 && metadata.alpha() != RasterMetadata.Alpha.NONE;
+                default -> false;
+            };
+            if (!supported) throw new IllegalArgumentException("Unsupported color interpretation for band " + i + ": " + role);
+        }
         if (rgb && options.cog && options.overview == Overview.AVERAGE) {
             throw new IllegalArgumentException("RGB and RGBA require nearest-neighbor overviews");
         }

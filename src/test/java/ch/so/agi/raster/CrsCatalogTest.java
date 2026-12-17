@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test;
 
 class CrsCatalogTest {
     // GeoTools WKT1 for the LV95 case used by pointcloud-java's HAG consumer.
-    private static final String LV95 = """
+    static final String LV95 = """
             PROJCS["CH1903+ / LV95",
               GEOGCS["CH1903+",
                 DATUM["CH1903+",
@@ -24,6 +24,27 @@ class CrsCatalogTest {
               PARAMETER["rectified_grid_angle",90],UNIT["m",1],
               AXIS["Easting",EAST],AXIS["Northing",NORTH],AUTHORITY["EPSG","2056"]]
             """;
+
+    @Test
+    void checksGeoToolsProjectedParametersAndLongitudeFirstAxes() throws IOException {
+        // GeoTools 35.1 CRS.decode(..., true) with display labels and optional IDs omitted.
+        var catalog = CrsCatalog.load();
+        String lonLat = """
+                GEOGCS["WGS 84",DATUM["World Geodetic System 1984",SPHEROID["WGS 84",6378137,298.257223563]],
+                PRIMEM["Greenwich",0],UNIT["degree",0.017453292519943295],AXIS["Longitude",EAST],AXIS["Latitude",NORTH],
+                AUTHORITY["EPSG","4326"]]""";
+        assertTrue(catalog.identify(lonLat).horizontalEpsg().isEmpty());
+        String mercator = "PROJCS[\"Pseudo-Mercator\"," + lonLat + """
+                ,PROJECTION["Popular Visualisation Pseudo Mercator"],PARAMETER["semi_minor",6378137],
+                PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",0],PARAMETER["scale_factor",1],
+                PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["m",1],
+                AXIS["Easting",EAST],AXIS["Northing",NORTH],AUTHORITY["EPSG","3857"]]""";
+        assertEquals(3857, catalog.identify(mercator).horizontalEpsg().orElseThrow());
+        for (String changed : new String[]{mercator.replace("6378137", "6378138"),
+                mercator.replace("EAST", "WEST"), mercator.replace("\"m\",1", "\"m\",0.3048")}) {
+            assertTrue(catalog.identify(changed).horizontalEpsg().isEmpty());
+        }
+    }
 
     @Test
     void checksProjectionAxisAndDatumSemanticsBeforeAcceptingLv95() throws IOException {
@@ -92,6 +113,20 @@ class CrsCatalogTest {
                 new GeoKeys(header, new double[]{674.374, 15.056, 405.346}, ""), LV95).horizontal());
         assertEquals(CrsCatalog.Compatibility.UNKNOWN, catalog.compare(
                 new GeoKeys(header, new double[]{674.374, 15.056, 400.}, ""), LV95).horizontal());
+    }
+
+    @Test
+    void validatesExplicitWgs84EllipsoidParameters() throws IOException {
+        var catalog = CrsCatalog.load();
+        short[] keys = {1, 1, 0, 4, 1024, 0, 1, 2, 2048, 0, 1, 4326,
+                2057, (short) GeoKeys.DOUBLES, 1, 0, 2059, (short) GeoKeys.DOUBLES, 1, 1};
+        var reference = GeoKeys.of(new short[]{1, 1, 1, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326}, new double[0], "");
+        assertEquals(CrsCatalog.Compatibility.MATCH, catalog.compare(reference,
+                GeoKeys.of(keys, new double[]{6378137, 298.257223563}, "")).horizontal());
+        for (double[] params : new double[][]{{6378136, 298.257223563}, {6378137, 298.257222101}}) {
+            assertEquals(CrsCatalog.Compatibility.UNKNOWN,
+                    catalog.compare(reference, GeoKeys.of(keys, params, "")).horizontal());
+        }
     }
 
     private static GeoKeys keys(int model, int base, int projected, int unit) throws IOException {

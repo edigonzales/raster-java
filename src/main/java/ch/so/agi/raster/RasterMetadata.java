@@ -38,8 +38,18 @@ public record RasterMetadata(
 
     public enum RasterType { PixelIsArea, PixelIsPoint }
 
-    /** Optional values from the GDAL metadata tag. */
-    public record BandMetadata(Optional<String> description, OptionalDouble scale, OptionalDouble offset) {}
+    /** Explicit GDAL band metadata. Units describe band values, independently of the CRS.
+     * Color interpretation is an optional GDAL override of the TIFF photometric layout.
+     */
+    public record BandMetadata(Optional<String> description, OptionalDouble scale, OptionalDouble offset,
+                               Optional<String> unit, Optional<String> colorInterpretation) {
+        public static final BandMetadata EMPTY = new BandMetadata(Optional.empty(), OptionalDouble.empty(),
+                OptionalDouble.empty(), Optional.empty(), Optional.empty());
+
+        public BandMetadata(Optional<String> description, OptionalDouble scale, OptionalDouble offset) {
+            this(description, scale, offset, Optional.empty(), Optional.empty());
+        }
+    }
 
     /** For RGB, a declared alpha sample is the fourth band (index 3). */
     public enum Alpha {

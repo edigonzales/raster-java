@@ -63,12 +63,86 @@ class RasterOperationsTest {
     }
 
     @Test
+    void rejectsAmbiguousCentresAndPreservesIdenticalNearestSamples() throws IOException {
+        var keys = keys(2056, 0, 0);
+        double west = 2600000;
+        double delta = 1.1 * Math.ulp(west);
+        double[] values = {20, 21, 22, 23, 24, 25, 26, 27};
+        try (var reader = RasterReader.open(doubles("ambiguous.tif", 8, 1, west, 1, delta, -1, 0, -1, values))) {
+            assertArrayEquals(values, reader.readBands(0, 0, 8, 1).doubles());
+            assertThrows(IllegalArgumentException.class, () -> RasterGrid.from(reader.metadata()));
+        }
+        assertThrows(IllegalArgumentException.class, () -> RasterGrid.of(1, 8, 0, west, 1, -delta, keys));
+        assertThrows(IllegalArgumentException.class, () -> RasterGrid.of(4, 1, 1e16, 1, 3, -1, keys));
+        double step = 2 * Math.ulp(west);
+        try (var reader = RasterReader.open(doubles("precise.tif", 4, 2, west, west, step, -step, 0, -1, values))) {
+            var grid = RasterGrid.from(reader.metadata());
+            for (int x = 0; x < 4; x++) assertEquals(x, grid.column(grid.centerX(x)));
+            for (int y = 0; y < 2; y++) assertEquals(y, grid.row(grid.centerY(y)));
+            var result = RasterOperations.align(reader, grid, NEAREST, CrsCatalog.load());
+            assertArrayEquals(values, result.readBands(0, 0, 4, 2).doubles());
+        }
+    }
+
+    @Test
+    void retainsOddOverviewExtentsAtZeroWithoutAcceptingInconsistentBounds() throws IOException {
+        Path cog = dir.resolve("odd.cog.tif");
+        try (var input = RasterReader.open(doubles("odd.tif", 33, 33, -33, 33, 1, -1, 0, -1, new double[33 * 33]))) {
+            RasterWriter.write(cog, input, new RasterWriter.Options(RasterWriter.Container.AUTO, true,
+                    TiffCompression.DEFLATE, 1, 16, 16, RasterWriter.Overview.NEAREST, false));
+        }
+        try (var reader = RasterReader.open(cog)) {
+            for (int i = 0; i < 2; i++) {
+                var grid = RasterGrid.from(reader.overviewMetadata(i));
+                assertEquals(i == 0 ? 17 : 9, grid.width());
+                assertEquals(grid.width(), grid.height());
+                assertEquals(0, grid.edgeX(grid.width()));
+                assertEquals(0, grid.edgeY(grid.height()));
+                var aligned = RasterOperations.align(reader, grid, NEAREST, CrsCatalog.load());
+                Path output = dir.resolve("level-" + i + ".tif");
+                aligned.write(output, RasterWriter.Options.DEFAULT);
+                try (var result = RasterReader.open(output)) {
+                    var stored = RasterGrid.from(result.metadata());
+                    assertEquals(grid.width(), stored.width());
+                    assertEquals(grid.height(), stored.height());
+                    assertEquals(0, stored.edgeX(stored.width()), Math.ulp(33.0));
+                    assertEquals(0, stored.edgeY(stored.height()), Math.ulp(33.0));
+                    assertEquals(0, result.readBand(0, 0, 0, 1, 1).value(0));
+                }
+                var bad = new RasterMetadata.GeoReference(-33, 33, 1e-6, 0,
+                        grid.reference().stepX(), grid.reference().stepY());
+                assertThrows(IllegalArgumentException.class,
+                        () -> new RasterGrid(grid.width(), grid.height(), bad, grid.geoKeys()));
+            }
+        }
+    }
+
+    @Test
+    void rejectsUnresolvedHeightDeclaredOnBothSides() throws IOException {
+        var catalog = CrsCatalog.load();
+        try (var dem = RasterReader.open(doubles("dem.tif", 1, 1, 0, 1, 1, -1, 5728, -1, 400))) {
+            assertEquals(400, RasterOperations.sample(dem, 0, .5, .5, catalog, CrsCatalogTest.LV95).orElseThrow());
+            for (String vertical : new String[]{"VERT_CS[\"Unknown\",AUTHORITY[\"EPSG\",\"5773\"]]",
+                    "VERTCRS[\"Unsupported\",CS[vertical,2]]",
+                    "BOUNDCRS[SOURCECRS[VERTCRS[\"Unresolved\",CS[vertical,1]]]]"}) {
+                String wkt = "COMPD_CS[\"Compound\"," + CrsCatalogTest.LV95 + "," + vertical + "]";
+                assertThrows(IllegalArgumentException.class,
+                        () -> RasterOperations.sample(dem, 0, .5, .5, catalog, wkt));
+            }
+            for (int code : new int[]{5773, 32767}) {
+                var target = RasterGrid.of(1, 1, 0, 1, 1, -1, keys(2056, code, 0));
+                assertThrows(IllegalArgumentException.class, () -> RasterOperations.align(dem, target, NEAREST, catalog));
+            }
+        }
+    }
+
+    @Test
     void handlesVeryLargeCoordinatesAndKeepsIdenticalGridCentres() throws IOException {
         var overflow = RasterGrid.of(2, 1, -1e308, 1, 1e308, -1, keys(2056, 0, 0));
         assertEquals(1, overflow.column(8e307));
         assertEquals(1, overflow.column(0));
         assertEquals(0, overflow.column(-Double.MIN_VALUE));
-        Path path = doubles("precise.tif", 4, 2, 1e16, 1e16 + 100, 3, -8, 0,
+        Path path = doubles("precise.tif", 4, 2, 1e16, 1e16 + 100, 5, -8, 0,
                 Double.NaN, 1, 2, 3, 4, 5, 6, 7, 8);
         try (var source = RasterReader.open(path)) {
             var grid = RasterGrid.from(source.metadata());

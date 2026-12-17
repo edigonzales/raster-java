@@ -1,6 +1,8 @@
 package ch.so.agi.raster;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -314,6 +316,8 @@ public final class RasterCli {
             var values = metadata.bands().get(band);
             String prefix = "\nband." + band;
             values.description().ifPresent(value -> info.append(prefix).append(".description=").append(line(value)));
+            values.unit().ifPresent(value -> info.append(prefix).append(".unit=").append(line(value)));
+            values.colorInterpretation().ifPresent(value -> info.append(prefix).append(".colorInterpretation=").append(line(value)));
             values.scale().ifPresent(value -> info.append(prefix).append(".scale=").append(value));
             values.offset().ifPresent(value -> info.append(prefix).append(".offset=").append(value));
         }
@@ -335,53 +339,33 @@ public final class RasterCli {
     }
 
     private static String stats(RasterSamples values) {
-        if (values.type() == SampleType.Float32) {
-            return stats(values.floats());
-        }
         int count = 0;
-        double sum = 0;
+        double sum = 0, correction = 0;
         double min = Double.POSITIVE_INFINITY;
         double max = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < values.size(); i++) {
             double value = values.value(i);
-            if (!Double.isNaN(value)) {
-                count++;
-                sum += value;
-                min = Math.min(min, value);
-                max = Math.max(max, value);
-            }
+            if (Double.isNaN(value)) continue;
+            count++;
+            min = Math.min(min, value);
+            max = Math.max(max, value);
+            double next = sum + value;
+            correction += Math.abs(sum) >= Math.abs(value) ? (sum - next) + value : (value - next) + sum;
+            sum = next;
         }
-        double mean = count == 0 ? Double.NaN : sum / count;
-        if (min == Double.NEGATIVE_INFINITY) {
-            mean = max == Double.POSITIVE_INFINITY ? Double.NaN : Double.NEGATIVE_INFINITY;
-        } else if (max == Double.POSITIVE_INFINITY) {
-            mean = Double.POSITIVE_INFINITY;
-        } else if (!Double.isFinite(sum)) {
-            double scale = Math.max(Math.abs(min), Math.abs(max));
-            double scaledSum = 0;
+        double mean = (sum + correction) / count;
+        if (count == 0) mean = Double.NaN;
+        else if (min == Double.NEGATIVE_INFINITY || max == Double.POSITIVE_INFINITY) mean = min + max;
+        else if (!Double.isFinite(mean)) {
+            // A finite mean can have an overflowing intermediate sum. Retain small residuals too.
+            BigDecimal exact = BigDecimal.ZERO;
             for (int i = 0; i < values.size(); i++) {
                 double value = values.value(i);
-                if (!Double.isNaN(value)) scaledSum += value / scale;
+                if (!Double.isNaN(value)) exact = exact.add(new BigDecimal(value));
             }
-            mean = (scaledSum / count) * scale;
+            mean = exact.divide(BigDecimal.valueOf(count), MathContext.DECIMAL128).doubleValue();
         }
         return statsResult(values.type(), values.size(), count, min, max, mean);
-    }
-
-    private static String stats(float[] values) {
-        int count = 0;
-        double sum = 0;
-        float min = Float.POSITIVE_INFINITY;
-        float max = Float.NEGATIVE_INFINITY;
-        for (float value : values) {
-            if (!Float.isNaN(value)) {
-                count++;
-                sum += value;
-                min = Math.min(min, value);
-                max = Math.max(max, value);
-            }
-        }
-        return statsResult(SampleType.Float32, values.length, count, min, max, sum / count);
     }
 
     private static String statsResult(SampleType type, int size, int count, double min, double max, double mean) {

@@ -634,6 +634,17 @@ class RasterReaderTest {
             assertThrows(IllegalArgumentException.class, () -> reader.readFloat(100_000, 0, 1, 1));
         }
 
+        Path multiband = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 40000, 30000)
+                .shorts(277, 2).shorts(258, 32, 32).shorts(339, 3, 3).shorts(259, 8)
+                .longs(273, 120).longs(279, 1).write(dir.resolve("multiband.tif"));
+        try (var reader = RasterReader.open(multiband)) {
+            assertThrows(IllegalArgumentException.class, () -> reader.readBands(0, 0, 40000, 30000));
+            var clipped = RasterOperations.clip(reader, new RasterGrid.Window(0, 0, 40000, 30000));
+            assertThrows(IllegalArgumentException.class, () -> clipped.readBands(0, 0, 40000, 30000));
+            assertThrows(IllegalArgumentException.class, () -> clipped.readBands(0, 0, 40001, 1));
+            assertThrows(IllegalArgumentException.class, () -> clipped.readBands(0, 0, 0, 1));
+        }
+
         var reader = RasterReader.open(pixel().write(dir.resolve("closed.tif")));
         reader.close();
         reader.close();

@@ -646,6 +646,7 @@ def compare_copy(source, output):
         assert expected.DataType == actual.DataType
         assert expected.GetColorInterpretation() == actual.GetColorInterpretation()
         assert expected.GetDescription() == actual.GetDescription()
+        assert expected.GetUnitType() == actual.GetUnitType()
         assert expected.GetScale() == actual.GetScale() and expected.GetOffset() == actual.GetOffset()
         no_data = expected.GetNoDataValue()
         if no_data is not None and math.isnan(no_data):
@@ -762,6 +763,181 @@ def verify_writer(root, cli_paths, java21, classpath):
     band = actual = None
     output.unlink()
     print(f"Java 21 Writer AUTO: {byte_size} bytes, last tile at {offset}, value 231 in GDAL and both CLIs; Classic refused")
+
+
+def verify_overview_validity(root, producers):
+    for label, dtype, nodata in (("sentinel", gdal.GDT_Int16, -9999), ("nan", gdal.GDT_Float32, math.nan),
+                                  ("absent", gdal.GDT_Float32, None)):
+        path = root / f"void-{label}.tif"
+        with gdal.GetDriverByName("GTiff").Create(str(path), 513, 511, 1, dtype) as ds:
+            ds.SetGeoTransform((2600000, 1, 0, 1200000, 0, -1))
+            ds.SetSpatialRef(crs(2056))
+            band = ds.GetRasterBand(1)
+            band.Fill(800)
+            if nodata is not None:
+                band.SetNoDataValue(nodata)
+                band.WriteRaster(0, 0, 32, 32, struct.pack("=1024d", *([nodata] * 1024)), buf_type=gdal.GDT_Float64)
+        for number, producer in enumerate(producers):
+            for average in (False, True):
+                output = root / f"void-{label}-{number}-{average}.tif"
+                write_copy(output, path, producer, "ZSTD" if average else "DEFLATE", 1,
+                           "BIGTIFF" if average else "CLASSIC", (128, 128), cog=True, average=average)
+                warnings, errors, _ = validate_cog(str(output), check_tiled=True, full_check=True)
+                assert not warnings and not errors, (output, warnings, errors)
+                with gdal.Open(str(output)) as result:
+                    main = result.GetRasterBand(1)
+                    assert main.GetOverviewCount() == 3
+                    for level, size in enumerate(((513, 511), (257, 256), (129, 128), (65, 64))):
+                        b = main if level == 0 else main.GetOverview(level - 1)
+                        assert (b.XSize, b.YSize) == size
+                        actual = b.GetNoDataValue()
+                        assert (math.isnan(actual) if label == "nan" else actual == nodata), (output, level, actual)
+                        mask = b.GetMaskBand()
+                        edge = 32 >> level
+                        for x, y, valid in ((0, 0, nodata is None), (edge - 1, edge - 1, nodata is None),
+                                            (edge, 0, True), (size[0] - 1, size[1] - 1, True)):
+                            assert mask.ReadRaster(x, y, 1, 1) == bytes([255 if valid else 0])
+                            value, = struct.unpack("=d", b.ReadRaster(x, y, 1, 1, buf_type=gdal.GDT_Float64))
+                            expected = 800 if valid else nodata
+                            assert math.isnan(value) if math.isnan(expected) else value == expected
+                        assert b.ComputeRasterMinMax(False) == (800, 800)
+    print("COG main image and every overview: numeric, NaN and absent NoData, effective masks and valid extrema")
+
+
+def verify_stats(root, cli_paths):
+    largest = sys.float_info.max
+    for i, (dtype, values, expected) in enumerate((
+            (gdal.GDT_Float32, [2**60, 3, -2**60], 1),
+            (gdal.GDT_Float64, [1e16, 1, -1e16], 1/3),
+            (gdal.GDT_Float64, [largest, largest, 5, -largest, -largest], 1),
+            (gdal.GDT_Float32, [-9999, math.nan, 3], -4998),
+            (gdal.GDT_Float64, [1, math.inf, math.nan], math.inf),
+            (gdal.GDT_Float32, [-math.inf, math.inf], math.nan),
+            (gdal.GDT_Float64, [math.nan], math.nan))):
+        path = root / f"stats-{i}.tif"
+        n = len(values)
+        with gdal.GetDriverByName("GTiff").Create(str(path), n, 1, 1, dtype) as ds:
+            band = ds.GetRasterBand(1)
+            band.SetNoDataValue(-9999)
+            band.WriteRaster(0, 0, n, 1, struct.pack(f"={n}d", *values), buf_type=gdal.GDT_Float64)
+        for cli in cli_paths:
+            stats = properties(run(cli, "stats", path, "--window", f"0,0,{n},1"))
+            assert int(stats["nan"]) == sum(map(math.isnan, values))
+            mean = float(stats["mean"])
+            assert math.isnan(mean) if math.isnan(expected) else mean == expected, (values, stats)
+
+
+def operation_command(producer, action, source, output, argument=None, grid=None, method=None, sentinel=None):
+    if isinstance(producer, list):
+        if action in ("window", "bounds"):
+            return [*producer, "--clip-" + action, source, output, *map(str, argument)]
+        return [*producer, "--align", source, grid, output, method.upper(), *([] if sentinel is None else [str(sentinel)])]
+    cog = ["--cog", "--tile", "16,16"]
+    if action in ("window", "bounds"):
+        return [producer, "clip", source, output, "--" + action, ",".join(map(str, argument)), *cog]
+    options = [] if sentinel is None else ["--nodata", str(sentinel)]
+    return [producer, "align", source, grid, output, method, *options, *cog]
+
+
+def verify_vertical(root, producers):
+    for code in (5728, 5729, 5773, None):
+        ref = crs(2056)
+        if code:
+            ref = osr.SpatialReference()
+            ref.SetCompoundCS("LV95 + height", crs(2056), crs(code))
+        path = root / f"height-{code}.tif"
+        with gdal.GetDriverByName("GTiff").Create(str(path), 4, 4, 1, gdal.GDT_Float32,
+                                                  options=["GEOTIFF_VERSION=1.1"]) as ds:
+            ds.SetGeoTransform((2600000, 1, 0, 1200000, 0, -1))
+            ds.SetSpatialRef(ref)
+            band = ds.GetRasterBand(1)
+            band.Fill(400)
+            band.SetNoDataValue(-9999)
+            band.SetDescription("height")
+            band.SetUnitType("ft")
+            band.SetScale(2)
+            band.SetOffset(10)
+        with gdal.Open(str(path)) as ds:
+            b = ds.GetRasterBand(1)
+            assert (b.GetUnitType(), b.GetScale(), b.GetOffset()) == ("ft", 2, 10)
+        source = root / "height-5728.tif"
+        forms = {fmt: ref.ExportToWkt(["FORMAT=" + fmt]) for fmt in ("WKT1_GDAL", "WKT2_2019")}
+        if code == 5773:
+            # A bound vertical component declares a height CRS even if its transform is unsupported.
+            horizontal = crs(2056).ExportToWkt(["FORMAT=WKT2_2019"])
+            vertical = crs(5773).ExportToWkt(["FORMAT=WKT2_2019"])
+            target = crs(4979).ExportToWkt(["FORMAT=WKT2_2019"])
+            forms["BOUND"] = (f'COMPOUNDCRS["LV95 + EGM96",{horizontal},BOUNDCRS[SOURCECRS[{vertical}],'
+                              f'TARGETCRS[{target}],ABRIDGEDTRANSFORMATION["EGM96",METHOD["GravityRelatedHeight to '
+                              'Geographic3D"],PARAMETERFILE["Geoid (height correction) model file","egm96_15.gtx"]]]]')
+        for fmt, definition in forms.items():
+            wkt = root / f"height-{code}-{fmt}.wkt"
+            wkt.write_text(definition, encoding="utf-8")
+            for number, producer in enumerate(producers):
+                out = root / f"height-align-{code}-{number}.tif"
+                if isinstance(producer, list):
+                    sample = [*producer, "--sample-world", source, "2600000.5", "1199999.5", wkt]
+                else:
+                    sample = [producer, "sample-world", source, "--xy", "2600000.5,1199999.5", "--wkt", wkt]
+                    comparison = properties(run(producer, "compare-crs", source, "--wkt", wkt))
+                    assert comparison["vertical"] == {5728: "MATCH", 5729: "DIFFERENT"}.get(code, "UNKNOWN")
+                align = operation_command(producer, "align", source, out, grid=path, method="nearest")
+                if code in (5729, 5773):
+                    for command in ([sample, align] if fmt == "WKT1_GDAL" else [sample]):
+                        failed = subprocess.run(command, capture_output=True, text=True)
+                        assert failed.returncode and "vertical" in failed.stderr.lower() and not failed.stdout, failed
+                    assert not out.exists()
+                else:
+                    assert float(subprocess.check_output(sample)) == 400
+                    if fmt == "WKT1_GDAL":
+                        subprocess.run(align, check=True, capture_output=True)
+                        compare_copy(source, out).Close()
+    print("Declared and absent height CRS: WKT1, WKT2 and GeoKeys")
+
+
+def verify_band_roles(root, producers):
+    path = root / "bgr.tif"
+    roles = (gdal.GCI_BlueBand, gdal.GCI_GreenBand, gdal.GCI_RedBand)
+    with gdal.GetDriverByName("GTiff").Create(str(path), 4, 4, 3, gdal.GDT_UInt16,
+                                              options=["PHOTOMETRIC=MINISBLACK"]) as ds:
+        ds.SetSpatialRef(crs(2056))
+        ds.SetGeoTransform((2600000, 1, 0, 1200000, 0, -1))
+        for i, role in enumerate(roles, 1):
+            band = ds.GetRasterBand(i)
+            band.Fill(100 * i)
+            band.SetColorInterpretation(role)
+    with gdal.Open(str(path)) as ds:
+        assert tuple(ds.GetRasterBand(i).GetColorInterpretation() for i in range(1, 4)) == roles
+    for source in (path, root / "height-5728.tif", root / "height-None.tif"):
+        for number, producer in enumerate(producers):
+            output = root / f"roles-{source.stem}-{number}.tif"
+            write_copy(output, source, producer, "DEFLATE", 1, "CLASSIC", (16, 16))
+            compare_copy(source, output).Close()
+            clip = root / f"clip-{output.name}"
+            subprocess.run(operation_command(producer, "window", source, clip, (0, 0, 4, 4)),
+                           check=True, capture_output=True)
+            compare_copy(source, clip).Close()
+            if source == path:
+                aligned = root / f"aligned-{output.name}"
+                subprocess.run(operation_command(producer, "align", path, aligned, grid=path, method="nearest"),
+                               check=True, capture_output=True)
+                compare_copy(path, aligned).Close()
+    print("GDAL units, scales, offsets and BGR roles survive copy, clip and alignment")
+
+
+def verify_geographic(root, producers):
+    for version in ("1.0", "1.1"):
+        path = root / f"wgs84-{version}.tif"
+        with gdal.GetDriverByName("GTiff").Create(str(path), 4, 4, 1, gdal.GDT_UInt16,
+                                                  options=["GEOTIFF_VERSION=" + version]) as ds:
+            ds.SetGeoTransform((7.5, 0.01, 0, 47.1, 0, -0.01))
+            ds.SetSpatialRef(crs(4326))
+            ds.GetRasterBand(1).Fill(42)
+        for number, producer in enumerate(producers):
+            out = root / f"4326-{version}-{number}.tif"
+            subprocess.run(operation_command(producer, "align", path, out, grid=path, method="nearest"),
+                           check=True, capture_output=True)
+            compare_copy(path, out).Close()
 
 
 def verify_written_cog(root, port, outputs, cli_paths):
@@ -957,20 +1133,6 @@ def verify_operations(root, cli_paths, java21, classpath):
     wrong_wkt = root / "coordinates-other.wkt"
     wrong_wkt.write_text(crs(3857).ExportToWkt(["FORMAT=WKT2_2019"]), encoding="utf-8")
 
-    def execute(producer, action, source_location, output, argument=None, grid=None, method=None, sentinel=None):
-        if isinstance(producer, list):
-            if action in ("window", "bounds"):
-                args = [f"--clip-{action}", source_location, output, *map(str, argument)]
-            else:
-                args = ["--align", source_location, grid, output, method.upper(), *([] if sentinel is None else [str(sentinel)])]
-            subprocess.run([*producer, *args], check=True, capture_output=True)
-        elif action in ("window", "bounds"):
-            run(producer, "clip", source_location, output, f"--{action}", ",".join(map(str, argument)),
-                "--cog", "--tile", "16,16")
-        else:
-            options = [] if sentinel is None else ["--nodata", sentinel]
-            run(producer, "align", source_location, grid, output, method, *options, "--cog", "--tile", "16,16")
-
     operations = (
         ("window", numeric, source, (1, 1, 3, 2), None, None, None,
          (w + 3, 1, 0, n - 1, 0, -1), 3, 2, source.ReadRaster(1, 1, 3, 2), gdal.GDT_Float64, -9999),
@@ -1006,7 +1168,8 @@ def verify_operations(root, cli_paths, java21, classpath):
             for index, (action, path, original, argument, grid, method, sentinel, geometry,
                         width, height, raw, dtype, no_data) in enumerate(operations):
                 output = root / f"operation-{number}-{index}.tif"
-                execute(producer, action, url(path), output, argument, grid, method, sentinel)
+                command = operation_command(producer, action, url(path), output, argument, grid, method, sentinel)
+                subprocess.run(command, check=True, capture_output=True)
                 check_operation(output, original, geometry, width, height, raw, dtype, no_data)
             print(f"R5 producer {number}: georeferenced sampling and eight HTTP-to-COG operations match GDAL/analytic values")
 
@@ -1020,6 +1183,15 @@ def verify_operations(root, cli_paths, java21, classpath):
             reject(cli, "overlap", "clip", url(numeric), failed, "--bounds", "0,0,1,1")
             reject(cli, "same file", "align", url(numeric), max_ref, max_ref, "max", "--replace")
             assert not failed.exists()
+
+    ambiguous = root / "ambiguous.tif"
+    failed = root / "ambiguous-output.tif"
+    operation_grid(ambiguous, 8, 1, (2600000, 1.1 * math.ulp(2600000), 0, 1, 0, -1),
+                   values=range(20, 28)).Close()
+    for producer in producers:
+        command = operation_command(producer, "align", ambiguous, failed, grid=ambiguous, method="nearest")
+        result = subprocess.run(command, text=True, capture_output=True)
+        assert result.returncode and "centres" in result.stderr and not failed.exists()
     verify_operation_edges(root, cli_paths[-1])
 
 
@@ -1170,6 +1342,12 @@ def main():
         verify_metadata_and_crs(root, cli_paths, args.java21, classpath)
         verify_cog(root, cli_paths, args.java21, classpath)
         verify_https(root, cli_paths, args.java21, classpath)
+        producers = (*cli_paths, [args.java21, "-cp", classpath, JAVA_SOURCE])
+        verify_overview_validity(root, producers)
+        verify_stats(root, cli_paths)
+        verify_vertical(root, producers)
+        verify_band_roles(root, producers)
+        verify_geographic(root, producers)
         verify_writer(root, cli_paths, args.java21, classpath)
         verify_operations(root, cli_paths, args.java21, classpath)
 

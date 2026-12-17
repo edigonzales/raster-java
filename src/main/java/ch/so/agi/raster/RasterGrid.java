@@ -2,20 +2,34 @@ package ch.so.agi.raster;
 
 import java.util.Objects;
 
-/** North-up grid with outer pixel edges, positive X step and negative Y step. */
+/**
+ * North-up grid with outer pixel edges, positive X step and negative Y step.
+ * Each axis needs enough precision to separate all centres from both adjacent edges.
+ * A multi-cell axis requires at least two ULPs at the coarsest endpoint.
+ */
 public record RasterGrid(int width, int height, RasterMetadata.GeoReference reference, GeoKeys geoKeys) {
     record AxisWeights(int index, double lower, double upper) {}
 
     public record Window(int column, int row, int width, int height) {
+        static final int MAX_SAMPLES = Integer.MAX_VALUE - 8;
+
         public Window {
             if (column < 0 || row < 0 || width <= 0 || height <= 0
                     || (long) column + width > Integer.MAX_VALUE || (long) row + height > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException("Invalid pixel window");
+                throw new IllegalArgumentException("Window must be nonempty with representable pixel bounds");
             }
         }
 
         public int right() { return column + width; }
         public int bottom() { return row + height; }
+
+        int sampleCount(int bands) {
+            long pixels = (long) width * height;
+            if (pixels > MAX_SAMPLES / bands) {
+                throw new IllegalArgumentException("Window contains too many samples for a Java array");
+            }
+            return (int) pixels * bands;
+        }
 
         void checkInside(int rasterWidth, int rasterHeight) {
             if (right() > rasterWidth || bottom() > rasterHeight) {
@@ -43,8 +57,10 @@ public record RasterGrid(int width, int height, RasterMetadata.GeoReference refe
                 && reference.west() < reference.east() && reference.south() < reference.north())) {
             throw new IllegalArgumentException("Invalid north-up grid");
         }
-        if (!RasterMath.near(reference.east(), Math.fma(width, reference.stepX(), reference.west()))
-                || !RasterMath.near(reference.south(), Math.fma(height, reference.stepY(), reference.north()))) {
+        if (!RasterMath.sameEdge(reference.east(), Math.fma(width, reference.stepX(), reference.west()),
+                reference.stepX(), width)
+                || !RasterMath.sameEdge(reference.south(), Math.fma(height, reference.stepY(), reference.north()),
+                        reference.stepY(), height)) {
             throw new IllegalArgumentException("Grid dimensions and outer edges disagree");
         }
         if (!distinguishable(reference.west(), reference.east(), reference.stepX(), width)
@@ -131,8 +147,11 @@ public record RasterGrid(int width, int height, RasterMetadata.GeoReference refe
     }
 
     private static boolean distinguishable(double start, double end, double step, int size) {
-        return Math.fma(size - 0.5, step, start) < end
-                && (size == 1 || step > Math.max(Math.ulp(start), Math.ulp(end)));
+        if (!(Math.fma(0.5, step, start) > start && Math.fma(size - 0.5, step, start) < end)) return false;
+        if (size == 1) return true;
+        // A half-step must separate every edge from its centre after rounding.
+        double spacing = Math.max(Math.ulp(start), Math.ulp(end));
+        return step > 2 * spacing || (step == 2 * spacing && start % spacing == 0);
     }
 
     private static AxisWeights weights(double coordinate, double origin, double step, int size, int cell) {

@@ -19,7 +19,6 @@ import java.util.function.IntToDoubleFunction;
 public final class RasterOperations {
     public enum Resampling { NEAREST, BILINEAR, MAX }
 
-    private static final int MAX_SAMPLES = Integer.MAX_VALUE - 8;
     private static final int READ_SIDE = 256;
 
     private RasterOperations() {}
@@ -64,7 +63,10 @@ public final class RasterOperations {
         return metadata.isValidSample(value) ? OptionalDouble.of(value) : OptionalDouble.empty();
     }
 
-    /** Confirm coordinate CRS compatibility before sampling, for example with a LAS WKT. */
+    /**
+     * Confirm coordinate CRS compatibility before sampling, for example with a LAS WKT.
+     * A missing height CRS is allowed. When both inputs declare it, a positive match is required.
+     */
     public static OptionalDouble sample(RasterReader source, int band, double x, double y,
             CrsCatalog catalog, String coordinateWkt) throws IOException {
         requireCompatible(catalog.compare(source.metadata().geoKeys(), coordinateWkt));
@@ -110,12 +112,7 @@ public final class RasterOperations {
         Objects.requireNonNull(method);
         var input = source.metadata();
         var grid = RasterGrid.from(input);
-        var compatibility = catalog.compare(grid.geoKeys(), target.geoKeys());
-        requireCompatible(compatibility);
-        if (compatibility.vertical() != MATCH && grid.geoKeys().shortValue(GeoKeys.VERTICAL).orElse(0) != 0
-                && target.geoKeys().shortValue(GeoKeys.VERTICAL).orElse(0) != 0) {
-            throw new IllegalArgumentException("Cannot establish vertical CRS compatibility");
-        }
+        requireCompatible(catalog.compare(grid.geoKeys(), target.geoKeys()));
         if (method != Resampling.NEAREST && input.photometricInterpretation() == 2) {
             throw new IllegalArgumentException("RGB and RGBA support nearest-neighbor alignment");
         }
@@ -148,6 +145,9 @@ public final class RasterOperations {
         if (comparison.vertical() == DIFFERENT) {
             throw new IllegalArgumentException("Vertical CRS differs");
         }
+        if (comparison.bothVerticalDeclared() && comparison.vertical() != MATCH) {
+            throw new IllegalArgumentException("Cannot establish vertical CRS compatibility");
+        }
     }
 
     private static RasterMetadata withGrid(RasterMetadata input, int width, int height,
@@ -159,11 +159,7 @@ public final class RasterOperations {
     }
 
     private static RasterSamples samples(RasterMetadata metadata, Window window) {
-        long count = (long) window.width() * window.height();
-        if (count > MAX_SAMPLES / metadata.bandCount()) {
-            throw new IllegalArgumentException("Window contains too many samples for a Java array");
-        }
-        return new RasterSamples(metadata.sampleType(), (int) count * metadata.bandCount());
+        return new RasterSamples(metadata.sampleType(), window.sampleCount(metadata.bandCount()));
     }
 
     private static void missing(RasterSamples samples, RasterMetadata metadata, int index) throws IOException {
@@ -178,7 +174,7 @@ public final class RasterOperations {
     }
 
     private static int readSide(int bands) {
-        return Math.min(READ_SIDE, (int) Math.sqrt(MAX_SAMPLES / bands));
+        return Math.min(READ_SIDE, (int) Math.sqrt(Window.MAX_SAMPLES / bands));
     }
 
     private record Interpolation(RasterReader source, RasterGrid input, RasterGrid target, RasterMetadata metadata,

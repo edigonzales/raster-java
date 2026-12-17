@@ -1,13 +1,16 @@
 package ch.so.agi.raster;
 
+import ch.so.agi.raster.RasterMetadata.BandMetadata;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import javax.xml.stream.XMLInputFactory;
@@ -19,10 +22,10 @@ import javax.xml.stream.XMLStreamWriter;
 final class GdalMetadata {
     private GdalMetadata() {}
 
-    static List<RasterMetadata.BandMetadata> read(InputStream input, int bandCount) throws IOException {
-        var empty = new RasterMetadata.BandMetadata(Optional.empty(), OptionalDouble.empty(), OptionalDouble.empty());
-        if (input == null) return Collections.nCopies(bandCount, empty);
-        var result = new ArrayList<>(Collections.nCopies(bandCount, empty));
+    static List<BandMetadata> read(InputStream input, int bandCount) throws IOException {
+        var result = Collections.nCopies(bandCount, BandMetadata.EMPTY);
+        if (input == null) return result;
+        var items = new HashMap<Integer, Map<String, String>>();
         XMLInputFactory factory = XMLInputFactory.newDefaultFactory();
         factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
         factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
@@ -56,41 +59,33 @@ final class GdalMetadata {
                     String role = xml.getAttributeValue(null, "role");
                     if (role == null || datasetLevel) continue;
                     role = role.toLowerCase(Locale.ROOT);
-                    if (!role.equals("description") && !role.equals("scale") && !role.equals("offset")) continue;
+                    if (!role.equals("description") && !role.equals("scale") && !role.equals("offset")
+                            && !role.equals("unittype") && !role.equals("colorinterp")) continue;
                     int band = Integer.parseInt(sample.strip());
                     if (band < 0 || band >= bandCount) throw new XMLStreamException("GDAL band index is out of range");
-                    var old = result.get(band);
                     String text = xml.getElementText();
                     depth--;
-                    var value = switch (role) {
-                        case "description" -> {
-                            if (old.description().isPresent()) throw new XMLStreamException("Duplicate band description");
-                            yield new RasterMetadata.BandMetadata(Optional.of(description(text)), old.scale(), old.offset());
-                        }
-                        case "scale" -> {
-                            if (old.scale().isPresent()) throw new XMLStreamException("Duplicate band scale");
-                            yield new RasterMetadata.BandMetadata(old.description(), number(text), old.offset());
-                        }
-                        case "offset" -> {
-                            if (old.offset().isPresent()) throw new XMLStreamException("Duplicate band offset");
-                            yield new RasterMetadata.BandMetadata(old.description(), old.scale(), number(text));
-                        }
-                        default -> throw new AssertionError(role);
-                    };
-                    result.set(band, value);
+                    var values = items.computeIfAbsent(band, ignored -> new HashMap<>());
+                    if (values.putIfAbsent(role, text) != null) {
+                        throw new XMLStreamException("Duplicate band " + role);
+                    }
                 }
             } finally {
                 xml.close();
             }
+            if (items.isEmpty()) return result;
+            var bands = new ArrayList<>(result);
+            items.forEach((index, values) -> bands.set(index, new BandMetadata(
+                    decode(values.get("description")), number(values.get("scale")), number(values.get("offset")),
+                    decode(values.get("unittype")), decode(values.get("colorinterp")))));
+            return bands;
         } catch (XMLStreamException | NumberFormatException e) {
             throw new IOException("Invalid GDAL_METADATA: " + e.getMessage(), e);
         }
-        return result;
     }
 
-    static byte[] encode(List<RasterMetadata.BandMetadata> bands) throws IOException {
-        if (bands.stream().allMatch(band -> band.description().isEmpty()
-                && band.scale().isEmpty() && band.offset().isEmpty())) return new byte[0];
+    static byte[] encode(List<BandMetadata> bands) throws IOException {
+        if (bands.stream().allMatch(BandMetadata.EMPTY::equals)) return new byte[0];
         var text = new StringWriter();
         try {
             var xml = XMLOutputFactory.newDefaultFactory().createXMLStreamWriter(text);
@@ -98,14 +93,10 @@ final class GdalMetadata {
                 xml.writeStartElement("GDALMetadata");
                 for (int i = 0; i < bands.size(); i++) {
                     var band = bands.get(i);
-                    if (band.description().isPresent()) {
-                        String value = band.description().get();
-                        if (!value.codePoints().allMatch(GdalMetadata::xmlCharacter)) {
-                            throw new IOException("Band description contains a character outside XML 1.0");
-                        }
-                        item(xml, i, "description", value.replace("&", "&amp;").replace("<", "&lt;")
-                                .replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
-                                .replace("\r", "&#13;").replace("\ufeff", "&#xFEFF;"));
+                    if (band.description().isPresent()) textItem(xml, i, "description", band.description().get());
+                    if (band.unit().isPresent()) textItem(xml, i, "unittype", band.unit().get());
+                    if (band.colorInterpretation().isPresent()) {
+                        textItem(xml, i, "colorinterp", band.colorInterpretation().get());
                     }
                     if (band.scale().isPresent()) item(xml, i, "scale", finiteText(band.scale().getAsDouble()));
                     if (band.offset().isPresent()) item(xml, i, "offset", finiteText(band.offset().getAsDouble()));
@@ -118,6 +109,16 @@ final class GdalMetadata {
             throw new IOException("Cannot encode GDAL band metadata", e);
         }
         return text.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void textItem(XMLStreamWriter xml, int band, String role, String value)
+            throws IOException, XMLStreamException {
+        if (!value.codePoints().allMatch(GdalMetadata::xmlCharacter)) {
+            throw new IOException("Band " + role + " contains a character outside XML 1.0");
+        }
+        item(xml, band, role, value.replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
+                .replace("\r", "&#13;").replace("\ufeff", "&#xFEFF;"));
     }
 
     private static boolean xmlCharacter(int c) {
@@ -140,14 +141,16 @@ final class GdalMetadata {
     }
 
     private static OptionalDouble number(String text) {
+        if (text == null) return OptionalDouble.empty();
         double number = Double.parseDouble(text);
         if (!Double.isFinite(number)) throw new NumberFormatException("Non-finite scale or offset");
         return OptionalDouble.of(number);
     }
 
-    private static String description(String text) {
+    private static Optional<String> decode(String text) {
+        if (text == null) return Optional.empty();
         // GTiff escapes Item values before serializing the XML tree. Decode the inner escapes once.
-        return text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
-                .replace("&apos;", "'").replace("&#13;", "\r").replace("&#xFEFF;", "\ufeff").replace("&amp;", "&");
+        return Optional.of(text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+                .replace("&apos;", "'").replace("&#13;", "\r").replace("&#xFEFF;", "\ufeff").replace("&amp;", "&"));
     }
 }

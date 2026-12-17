@@ -1,6 +1,6 @@
 # Raster Java
 
-**Status** — R5 auf macOS ARM64 abgenommen.
+**Status** — R5.1 auf macOS ARM64 abgenommen.
 
 Schlanke Java-Bibliothek für numerische Georaster. Der Reader liest lokale
 Classic TIFFs und BigTIFFs auch über HTTP(S), mit Strips oder Tiles, beiden Byte-Reihenfolgen
@@ -58,7 +58,10 @@ erste Float32-Band direkt als `float[]`. Die Reader-API liefert gespeicherte
 Samples einschliesslich NoData-Sentinels und NaN. `metadata().noData()`
 unterscheidet einen fehlenden Wert von explizitem NaN und liefert den
 Sentinel in der Genauigkeit des gespeicherten Sample-Typs. Die optionalen
-Bandbeschreibungen, Scale und Offset stehen in `metadata().bands()`.
+Bandbeschreibungen, Scale, Offset, explizite Bandeinheiten (`unit`) und
+GDAL-Farbrollen (`colorInterpretation`) stehen in `metadata().bands()`.
+Eine Bandeinheit wie `ft` bleibt unabhängig von den CRS-Einheiten erhalten.
+Ohne GDAL-Farbrolle gelten die Angaben des TIFF-Farbmodells.
 Ein Reader hält einen Dateikanal oder einen HTTP-Client offen. Mehrere
 Threads können unabhängige oder überlappende Windows desselben Readers
 lesen. Der Aufrufer legt die Zahl der Worker fest und wartet auf laufende
@@ -118,7 +121,12 @@ Pro Tile müssen die rohen und komprimierten Bytes in Java-Arrays passen.
 Die ZSTD-Frame-Fenstergrenze des Readers ist von der Rohgrösse eines Tiles
 unabhängig. Das GeoTIFF-Grid übernimmt auch eine vorhandene Z-Skalierung
 und den Z-Offset, ohne die gespeicherten Samples umzurechnen.
-GDAL-Bandbeschreibungen folgen der XML-Zeilenendennormalisierung.
+GDAL-Bandtexte folgen der XML-Zeilenendennormalisierung. Für numerische
+Bänder unterstützt der Export explizites `Red`, `Green`, `Blue`, `Gray`
+und `Undefined`, auch bei anderer Bandreihenfolge als RGB. Bei TIFF-RGB
+müssen die Rollen mit den Kanälen übereinstimmen. `Alpha` setzt einen
+deklarierten vierten Alphakanal voraus. Andere Farbrollen führen vor
+Publikation zu einem Fehler.
 
 COG benötigt ein GeoTIFF-Grid mit Modell-GeoKey sowie quadratische Tiles
 bis 1024×1024. Das Hauptbild-IFD und die internen Overview-IFDs stehen
@@ -130,6 +138,8 @@ Ganzzahlen werden zur nächstgelegenen Zahl gerundet, mit gerader Zahl bei
 Gleichstand. Eine leere Gruppe erhält den NoData-Sentinel oder bei
 Gleitkomma ohne Sentinel NaN. Eine Kollision eines gültigen Ergebnisses
 mit dem Sentinel führt zum Abbruch. RGB und RGBA unterstützen Nearest.
+Bei deklariertem NoData trägt jede geschriebene Overview ihren eigenen
+`GDAL_NODATA`-Tag. So erkennt auch GDAL die ungültigen Pixel jeder Stufe.
 
 Der Writer legt seine temporären Dateien im Zielverzeichnis an. Er
 veröffentlicht eine neue Datei atomar per Hardlink. Explizites
@@ -142,8 +152,11 @@ die für die gewählte Publikation erforderliche Operation unterstützen.
 `RasterGrid` verwendet äussere Pixelecken und eine negative Y-Schrittweite.
 X umfasst `[west, east)`, Y umfasst `(south, north]`. An einer inneren
 Kante gehört die Koordinate zum östlichen bzw. südlichen Pixel. Die
-Pixelzentren müssen in der Koordinatengenauigkeit des Grids darstellbar
-und unterscheidbar sein.
+Pixelzentren müssen von beiden Kanten unterscheidbar sein. Bei mehreren
+Pixeln pro Achse verlangt das Grid mindestens zwei darstellbare Schritte
+der Gleitkommazahl (ULPs) am gröberen Achsenende. Bei genau zwei ULPs
+muss der Ursprung auf diesem Zahlenraster liegen. Pixel-Clip bleibt bei
+darstellbaren Aussenecken auch ohne darstellbare Zentren möglich.
 
 Für HAG liefert `sample` den Rohwert der enthaltenden Zelle als
 `OptionalDouble`. Ausserhalb des Rasters, bei NoData, NaN oder
@@ -181,8 +194,10 @@ gewünschte Ursprungsecke verschieben würde.
 Alignment verwendet Abmessungen, Ecken und Schritte des Zielgrids.
 Pixelkonvention, Rohwerteinheiten, GeoKeys und Bandmetadaten stammen
 aus der Quelle. Die horizontalen CRS müssen nach dem CRS-Katalog
-übereinstimmen. Abweichende bekannte Höhen-CRS führen zum Fehler.
-Wie bei HAG darf ein fehlendes Höhen-CRS unbekannt bleiben.
+übereinstimmen. Für Alignment und HAG mit WKT gilt dieselbe Höhenprüfung.
+Fehlt ein Höhen-CRS auf mindestens einer Seite, bleibt die Operation
+zulässig. Deklarieren beide Seiten ein Höhen-CRS, ist ein bestätigtes
+`MATCH` nötig. Sowohl `DIFFERENT` als auch `UNKNOWN` führen dann zum Fehler.
 
 - Nearest übernimmt das Pixel, das das Zielzentrum enthält. In der
   Originalrepräsentation bleiben auch die Bits ungültiger Quellenwerte
@@ -235,8 +250,9 @@ build/native/nativeCompile/raster align input.tif reference.tif aligned.tif max 
 Index. Ohne Angabe verwenden sie das erste Band. `info`, `sample` und
 `stats` akzeptieren `--overview` mit einem nullbasierten Index. `info`
 listet in Originalauflösung auch die Abmessungen interner Overviews.
-`stats` gibt die Anzahl
-der Samples und NaNs sowie Minimum, Maximum und arithmetisches Mittel aus.
+`stats` gibt die Anzahl der Samples und NaNs sowie Minimum, Maximum und
+arithmetisches Mittel aus. Die Summe wird kompensiert berechnet. Bei
+Überlauf der Summe endlicher Werte wird sie mit `BigDecimal` neu berechnet.
 NaNs gehen nur in ihre Anzahl ein. Numerische
 NoData-Sentinels und Unendlichkeiten werden wie andere gespeicherte Werte
 behandelt. Wenn alle Samples NaN sind, sind auch Minimum, Maximum und Mittel
@@ -265,6 +281,13 @@ die ursprüngliche WKT-Zeichenfolge auch bei unbekannter Definition bereit.
 Ein positives Resultat setzt passende GeoTIFF-Modell- und Katalogtypen
 voraus. Widersprüchliche Basis-CRS, Einheiten und ungeprüfte explizite
 Definitionsparameter führen zu `UNKNOWN`.
+
+Bei EPSG:4326 prüft der Katalog die von GDAL in GeoTIFF 1.0 zusätzlich
+geschriebenen Ellipsoidparameter 2057 und 2059. Für GeoTools 35.1 werden
+die geprüften WKT1-Formen von EPSG:2056, 3857 und 25832 erkannt.
+Eine Längengrad-zuerst-Definition von EPSG:4326 weicht von der hinterlegten
+Achsenreihenfolge ab. Sie und die geprüfte LV03-Variante (21781) mit
+`Oblique_Mercator` und Datumsshift bleiben `UNKNOWN`.
 
 `crs` und `compare-crs` nehmen optional `--catalog <file>` entgegen.
 Die zusätzliche UTF-8-TSV-Datei verwendet je Zeile EPSG-Code, CRS-Typ

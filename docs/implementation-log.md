@@ -973,3 +973,52 @@ aus dem Dokumentationsreview präzisiert die GeoTIFF-1.1-Referenz für R5.1.
 - `git diff --check HEAD`, CI-YAML, UTF-8, 40 lokale Links samt Ankern,
   Skill-Verweise und Frontmatter bestanden. Unabhängiger Review und
   anschliessendes Vereinfachungsreview bestanden am selben Stand.
+
+## R5.1 – Korrektheit und Regressionstests (17.12.2026)
+
+Ausgangsstand `12d6b59`, sauberer Index und Arbeitsbaum.
+`git switch -c codex/r5-1-r5-2`. Die neuen JUnit-Fälle zeigten vor der
+Korrektur vier Fehler bei Höhenbezug, EPSG:4326 und Grids. Die gezielten
+GDAL-Vergleiche scheiterten unter anderem an fehlendem Overview-NoData,
+Bandeinheiten, Farbrollen und der Float32-Auslöschung.
+
+- Die publizierten COG-IFDs tragen deklariertes NoData. GDAL bestätigte am
+  Hauptbild und den drei Stufen des 513×511-Rasters die Rohwerte, Masken
+  0/255, das gültige Intervall 800 bis 800 und die Fälle NaN bzw. kein
+  Sentinel. `ft`, Scale 2, Offset 10 und BGR blieben bei Kopie, Clip und
+  Nearest erhalten. Nicht unterstützte Farbrollen scheitern vor Publikation.
+- HAG und Alignment verlangen bei zwei deklarierten Höhenbezügen ein
+  positives Ergebnis. 5728 ergab 400, 5729 und 5773 führten zum Fehler.
+  GDAL-GeoTIFF 1.0 und 1.1 für 4326 bestanden samt Ellipsoid-Gegenproben.
+  Die zusätzlichen WKT1-Katalogdaten für 3857 und 25832 stammen aus
+  `CRS.decode(..., true).toWKT()` von GeoTools 35.1 im Hop-Geometry-Paket.
+  GDAL bestätigte beide mit `IsSame`. Die EPSG-Herkunftsangaben gelten
+  weiterhin. 4326 mit Längengrad zuerst und die nicht bestätigte
+  21781-Variante bleiben unbekannt. Keine neue Runtime-Dependency.
+- Die erste unabhängige Prüfung fand einen gebundenen, deklarierten
+  Höhenbezug in WKT2 und eine abweichende Rundungsprüfung beim Schreiben
+  ausgerichteter Overview-Grids. `./gradlew test --tests '*RasterOperationsTest*'`
+  belegte beide Fehler. Der Vereinfachungsreview führte zur gemeinsamen
+  Kantenprüfung und gemeinsamen Aufruflogik der Referenztests. Die Toleranz
+  berücksichtigt zwei ULPs der Schrittweite je Pixel neben der bisherigen
+  Endwertgenauigkeit und bleibt unter einem halben Pixel. 17×17 und 9×9
+  liessen sich ausrichten, schreiben und wieder öffnen. Reader und Operationen
+  teilen Window- und Arraygrenzen. Beide Statistikfälle ergaben 1 bzw. 1/3.
+- Vollständige Wiederholung auf macOS 27.0.1 ARM64 mit GraalVM 25.4.4.1.1,
+  Temurin 21.0.10 und Gradle 9.9.3. `./gradlew clean check`, `installDist`,
+  `nativeCompile` und `nativeTest` bestanden mit je 85 JVM- und Native-Tests.
+  `src/test/reference/verify.py` gemäss README bestand mit GDAL 3.13.3 und
+  PROJ 9.8.1 für JAR und beide CLIs einschliesslich HTTPS und BigTIFF über
+  4 GiB. `javac --release 21` und `native-image` für den externen Verbraucher
+  bestätigten CRS, gebundene vertikale WKT, Bandeinheit und ZSTD-COG.
+  `./gradlew dependencies --configuration runtimeClasspath`, `jdeps` und
+  `otool -L` bestätigten Aircompressor 2.0.3 und Systembibliotheken.
+- Separat scheiterte `--public-cog` am Solothurner Endpunkt. `curl --range`
+  und beide CLIs erhielten HTTP 403. Ersatz über
+  [swisstopo](https://data.geo.admin.ch/ch.swisstopo.swissalti3d/swissalti3d_2025_2607-1228/swissalti3d_2025_2607-1228_0.5_2056_5728.tif)
+  für dieselbe Lage bei (800, 1000), 200×200. Alle 40 000 Float32-Werte
+  stimmten bitgenau mit GDAL überein, beide CLI-Mittelwerte waren
+  430.19885746917726. Kein neuer Linux-CI-Lauf.
+- `git diff --check HEAD`, lokale Links und Skill-Header bestanden. Erneuter
+  unabhängiger Review und anschliessender Vereinfachungsreview bestätigten
+  den korrigierten Stand ohne weitere relevante Befunde.

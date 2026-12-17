@@ -49,7 +49,7 @@ final class TiffLayout {
         index = ByteBuffer.allocate(word).order(ORDER);
         var fields = new ArrayList<TreeMap<Integer, Field>>(shapes.size());
         for (int level = 0; level < shapes.size(); level++) {
-            fields.add(fields(shapes.get(level), metadata, options, level != 0, includeMetadata && level == 0));
+            fields.add(fields(shapes.get(level), metadata, options, level != 0, includeMetadata));
         }
 
         long nextIfd = big ? 16 : 8;
@@ -205,7 +205,15 @@ final class TiffLayout {
             fields.put(EXTRA_SAMPLES, repeated(alpha, extras));
         }
         fields.put(SAMPLE_FORMAT, repeated(metadata.sampleType().tiffFormat(), metadata.bandCount()));
-        if (includeMetadata) geoTiffFields(fields, metadata);
+        if (includeMetadata && !reduced) geoTiffFields(fields, metadata);
+        if (includeMetadata && metadata.noData().isPresent()) {
+            double sentinel = metadata.noData().getAsDouble();
+            String text = Double.toString(sentinel);
+            if (!metadata.noData().equals(OptionalDouble.of(metadata.sampleType().parseNoData(text)))) {
+                throw new IOException("GDAL_NODATA is not representable in " + metadata.sampleType());
+            }
+            fields.put(NODATA, ascii(text.getBytes(StandardCharsets.US_ASCII)));
+        }
         return fields;
     }
 
@@ -222,7 +230,9 @@ final class TiffLayout {
             if (point && (grid.west() != written.west() || grid.north() != written.north())) {
                 throw new IOException("PixelIsPoint tiepoint cannot encode the requested origin exactly");
             }
-            if (!TiffDirectory.sameGrid(grid, written)) throw new IOException("Inconsistent GeoTIFF grid");
+            if (!TiffDirectory.sameGrid(grid, written, metadata.width(), metadata.height())) {
+                throw new IOException("Inconsistent GeoTIFF grid");
+            }
             fields.put(PIXEL_SCALE, doubles(grid.stepX(), -grid.stepY(), grid.scaleZ()));
             fields.put(TIEPOINT, doubles(0, 0, 0, x, y, grid.offsetZ()));
         }
@@ -236,14 +246,6 @@ final class TiffLayout {
         double[] parameters = keys.parameterValues();
         if (parameters.length != 0) fields.put(GeoKeys.DOUBLES, doubles(parameters));
         if (!keys.asciiValues().isEmpty()) fields.put(GeoKeys.ASCII, ascii(keys.asciiValues().getBytes(StandardCharsets.US_ASCII)));
-        if (metadata.noData().isPresent()) {
-            double sentinel = metadata.noData().getAsDouble();
-            String text = Double.toString(sentinel);
-            if (!metadata.noData().equals(OptionalDouble.of(metadata.sampleType().parseNoData(text)))) {
-                throw new IOException("GDAL_NODATA is not representable in " + metadata.sampleType());
-            }
-            fields.put(NODATA, ascii(text.getBytes(StandardCharsets.US_ASCII)));
-        }
         byte[] bandXml = GdalMetadata.encode(metadata.bands());
         if (bandXml.length != 0) fields.put(GDAL_METADATA, ascii(bandXml));
     }

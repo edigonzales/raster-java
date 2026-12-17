@@ -1,5 +1,6 @@
 package ch.so.agi.raster;
 
+import ch.so.agi.raster.RasterGrid.Window;
 import io.airlift.compress.MalformedInputException;
 import io.airlift.compress.zstd.ZstdInputStream;
 
@@ -26,7 +27,6 @@ public final class RasterReader implements AutoCloseable {
     private static final int BUFFER_BYTES = 64 * 1024;
     // RFC 1951: a match produces at most 258 bytes from at least two bits.
     private static final int MAX_DEFLATE_EXPANSION = 258 * Byte.SIZE / 2;
-    private static final int MAX_ARRAY_LENGTH = Integer.MAX_VALUE - 8;
 
     private final TiffSource file;
     private final TiffDirectory.Images images;
@@ -134,32 +134,22 @@ public final class RasterReader implements AutoCloseable {
     private RasterSamples readWindow(TiffDirectory.Image image, int band, int bands,
             int column, int row, int width, int height) throws IOException {
         RasterMetadata metadata = image.metadata();
-        long right = (long) column + width;
-        long bottom = (long) row + height;
-        long pixels = (long) width * height;
-        if (column < 0 || row < 0 || width <= 0 || height <= 0
-                || right > metadata.width() || bottom > metadata.height()) {
-            throw new IllegalArgumentException("Window must be nonempty and inside the raster");
-        }
-        if (pixels > MAX_ARRAY_LENGTH / bands) {
-            throw new IllegalArgumentException("Window contains too many samples for a Java array");
-        }
+        var window = new Window(column, row, width, height);
+        window.checkInside(metadata.width(), metadata.height());
+        int count = window.sampleCount(bands);
         long fileSize = file.size();
-        var window = new Window(column, row, (int) right, (int) bottom, band, bands);
-        readBlocks(image, window, fileSize, null, null);
-        var output = new RasterSamples(metadata.sampleType(), (int) pixels * bands);
+        readBlocks(image, window, band, bands, fileSize, null, null);
+        var output = new RasterSamples(metadata.sampleType(), count);
         var compression = TiffCompression.fromTag(metadata.compression());
         try (var decoder = compression == TiffCompression.NONE ? null : new BlockDecoder(compression)) {
-            readBlocks(image, window, fileSize, output, decoder);
+            readBlocks(image, window, band, bands, fileSize, output, decoder);
         }
         file.size(); // Check for a source change reported during a concurrent read.
         return output;
     }
 
-    private record Window(int column, int row, int right, int bottom, int band, int bands) {}
-
-    private void readBlocks(TiffDirectory.Image image, Window window, long fileSize, RasterSamples output, BlockDecoder decoder)
-            throws IOException {
+    private void readBlocks(TiffDirectory.Image image, Window window, int band, int bands,
+            long fileSize, RasterSamples output, BlockDecoder decoder) throws IOException {
         RasterMetadata metadata = image.metadata();
         var compression = TiffCompression.fromTag(metadata.compression());
         int predictor = metadata.predictor();
@@ -176,14 +166,14 @@ public final class RasterReader implements AutoCloseable {
         int[] previous = output != null && predictor != 1 ? new int[sourceBands] : null;
         var tableValue = ByteBuffer.allocate(Long.BYTES).order(metadata.byteOrder());
 
-        for (int plane = 0; plane < (separate ? window.bands : 1); plane++) {
-            long planeOffset = separate ? (window.band + plane) * planeSize : 0;
-            for (int blockRow = window.row / blockHeight; blockRow <= (window.bottom - 1) / blockHeight; blockRow++) {
+        for (int plane = 0; plane < (separate ? bands : 1); plane++) {
+            long planeOffset = separate ? (band + plane) * planeSize : 0;
+            for (int blockRow = window.row() / blockHeight; blockRow <= (window.bottom() - 1) / blockHeight; blockRow++) {
                 int top = blockRow * blockHeight;
                 int storedRows = metadata.tiled() ? blockHeight : Math.min(blockHeight, metadata.height() - top);
                 long expected = rowBytes * storedRows;
-                for (int blockCol = window.column / blockWidth;
-                        blockCol <= (window.right - 1) / blockWidth; blockCol++) {
+                for (int blockCol = window.column() / blockWidth;
+                        blockCol <= (window.right() - 1) / blockWidth; blockCol++) {
                     int left = blockCol * blockWidth;
                     long index = planeOffset + (long) blockRow * across + blockCol;
                     long offset = image.offsets().unsigned(file, tableValue, index);
@@ -192,13 +182,13 @@ public final class RasterReader implements AutoCloseable {
                     validateByteCount(compression, bytes, expected, index);
                     if (output == null) continue;
 
-                    int x = Math.max(left, window.column);
-                    int y = Math.max(top, window.row);
-                    int stride = (window.right - window.column) * window.bands;
-                    var transfer = new Transfer(output, sourceBands, separate ? 0 : window.band,
-                            separate ? 1 : window.bands, window.bands, rowSamples, x - left, y - top,
-                            Math.min(window.right - left, blockWidth), Math.min(window.bottom - top, storedRows),
-                            (y - window.row) * stride + (x - window.column) * window.bands + plane, stride);
+                    int x = Math.max(left, window.column());
+                    int y = Math.max(top, window.row());
+                    int stride = window.width() * bands;
+                    var transfer = new Transfer(output, sourceBands, separate ? 0 : band,
+                            separate ? 1 : bands, bands, rowSamples, x - left, y - top,
+                            Math.min(window.right() - left, blockWidth), Math.min(window.bottom() - top, storedRows),
+                            (y - window.row()) * stride + (x - window.column()) * bands + plane, stride);
                     if (compression == TiffCompression.NONE) {
                         readUncompressed(offset, buffer, transfer);
                     } else {

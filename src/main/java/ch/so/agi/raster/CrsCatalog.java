@@ -26,9 +26,12 @@ public final class CrsCatalog {
         }
     }
 
-    public record WktIdentity(String wkt, OptionalInt horizontalEpsg, OptionalInt verticalEpsg) {}
+    /** A declared vertical component may be outside the catalogue. */
+    public record WktIdentity(String wkt, OptionalInt horizontalEpsg, OptionalInt verticalEpsg,
+                              boolean verticalDeclared) {}
 
-    public record Comparison(Compatibility horizontal, Compatibility vertical) {}
+    /** When both sides declare heights, UNKNOWN cannot establish vertical compatibility. */
+    public record Comparison(Compatibility horizontal, Compatibility vertical, boolean bothVerticalDeclared) {}
 
     private record Entry(Definition definition, List<Wkt> templates) {}
 
@@ -100,17 +103,17 @@ public final class CrsCatalog {
     public WktIdentity identify(String text) {
         OptionalInt horizontal = OptionalInt.empty();
         OptionalInt vertical = OptionalInt.empty();
+        int verticalCount = 0;
         try {
             Wkt root = Wkt.parse(text);
             boolean compound = root.keyword().equals("COMPD_CS") || root.keyword().equals("COMPOUNDCRS");
             List<Wkt> components = compound ? root.children() : List.of(root);
             int horizontalCount = 0;
-            int verticalCount = 0;
             for (Wkt component : components) {
                 Kind kind = kind(component);
-                if (kind == Kind.VERTICAL) {
+                if (verticalComponent(component)) {
                     verticalCount++;
-                    vertical = identify(component, kind);
+                    if (kind == Kind.VERTICAL) vertical = identify(component, kind);
                 } else if (kind != null) {
                     horizontalCount++;
                     horizontal = identify(component, kind);
@@ -121,7 +124,18 @@ public final class CrsCatalog {
         } catch (IllegalArgumentException unsupported) {
             // Preserve syntax and unsupported definitions for the caller.
         }
-        return new WktIdentity(text, horizontal, vertical);
+        return new WktIdentity(text, horizontal, vertical, verticalCount != 0);
+    }
+
+    private static boolean verticalComponent(Wkt component) {
+        return switch (component.keyword()) {
+            case "VERT_CS", "VERTCRS", "VERTICALCRS", "VERTCS" -> true;
+            // Only the source of a bound CRS describes the input. Do not infer a match
+            // from the transformation target or from the untransformed source alone.
+            case "BOUNDCRS" -> component.children().stream().filter(node -> node.keyword().equals("SOURCECRS"))
+                    .flatMap(node -> node.children().stream()).anyMatch(CrsCatalog::verticalComponent);
+            default -> false;
+        };
     }
 
     private OptionalInt identify(Wkt candidate, Kind kind) {
@@ -139,7 +153,8 @@ public final class CrsCatalog {
     public Comparison compare(GeoKeys keys, String wkt) {
         WktIdentity identity = identify(wkt);
         return new Comparison(compare(known(keys, keys.horizontalEpsg(), horizontalKind(keys)), identity.horizontalEpsg),
-                compare(known(keys, keys.verticalEpsg(), Kind.VERTICAL), identity.verticalEpsg));
+                compare(known(keys, keys.verticalEpsg(), Kind.VERTICAL), identity.verticalEpsg),
+                verticalDeclared(keys) && identity.verticalDeclared);
     }
 
     /** Compares the independently validated horizontal and vertical identities of two GeoTIFFs. */
@@ -148,7 +163,12 @@ public final class CrsCatalog {
                 compare(known(first, first.horizontalEpsg(), horizontalKind(first)),
                         known(second, second.horizontalEpsg(), horizontalKind(second))),
                 compare(known(first, first.verticalEpsg(), Kind.VERTICAL),
-                        known(second, second.verticalEpsg(), Kind.VERTICAL)));
+                        known(second, second.verticalEpsg(), Kind.VERTICAL)),
+                verticalDeclared(first) && verticalDeclared(second));
+    }
+
+    private static boolean verticalDeclared(GeoKeys keys) {
+        return keys.shortValue(GeoKeys.VERTICAL).orElse(0) != 0;
     }
 
     private static Kind horizontalKind(GeoKeys keys) {
@@ -187,6 +207,9 @@ public final class CrsCatalog {
                 if (kind == Kind.GEOGRAPHIC ? !entry.definition.unit.equalsIgnoreCase("degree") : !baseUsesDegrees(entry)) {
                     return false;
                 }
+            } else if ((key == 2057 || key == 2059) && entry.definition.epsg == 4326) {
+                // GDAL GeoTIFF 1.0 repeats the WGS 84 ellipsoid in metres and inverse flattening.
+                if (keys.doubles(key)[0] != (key == 2057 ? 6378137 : 298.257223563)) return false;
             } else if (key == 2062 && entry.definition.epsg == 2056) {
                 if (!Wkt.compatibleLv95Shift(keys.doubles(key))) return false;
             } else if ((key >= 2050 && key <= 2062) || (key >= 3074 && key <= 3096)) {

@@ -23,8 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 class RasterWriterTest {
     @TempDir Path dir;
 
-    private static final RasterMetadata.BandMetadata NO_BAND_METADATA =
-            new RasterMetadata.BandMetadata(Optional.empty(), OptionalDouble.empty(), OptionalDouble.empty());
+    private static final RasterMetadata.BandMetadata NO_BAND_METADATA = RasterMetadata.BandMetadata.EMPTY;
 
     private static RasterMetadata metadata(int width, int height, SampleType type, OptionalDouble noData,
             GeoKeys keys, List<RasterMetadata.BandMetadata> bands) {
@@ -45,6 +44,25 @@ class RasterWriterTest {
     private static RasterWriter.Options options(boolean cog, RasterWriter.Overview overview, boolean replace) {
         return new RasterWriter.Options(RasterWriter.Container.AUTO, cog, TiffCompression.DEFLATE, 1,
                 16, 16, overview, replace);
+    }
+
+    @Test
+    void preservesUnitAndColorAndRejectsUnsupportedOverridesBeforeReplacement() throws IOException {
+        Path path = dir.resolve("color.tif");
+        for (String role : List.of("Blue", "Alpha", "Palette")) {
+            var band = new RasterMetadata.BandMetadata(Optional.of("height"), OptionalDouble.of(2),
+                    OptionalDouble.of(10), Optional.of("ft & m"), Optional.of(role));
+            var metadata = metadata(1, 1, SampleType.UInt16, OptionalDouble.empty(), projected(), List.of(band));
+            RasterWriter.Tiles tiles = (x, y, w, h) -> new RasterSamples(SampleType.UInt16, 1);
+            var options = options(false, RasterWriter.Overview.NEAREST, true);
+            if (role.equals("Blue")) RasterWriter.write(path, metadata, options, tiles);
+            else assertThrows(IllegalArgumentException.class, () -> RasterWriter.write(path, metadata, options, tiles));
+            try (var reader = RasterReader.open(path)) {
+                var stored = reader.metadata().bands().getFirst();
+                assertEquals("Blue", stored.colorInterpretation().orElseThrow());
+                assertEquals("ft & m", stored.unit().orElseThrow());
+            }
+        }
     }
 
     @Test

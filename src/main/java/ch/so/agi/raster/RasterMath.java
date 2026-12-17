@@ -11,6 +11,14 @@ final class RasterMath {
                 && Math.abs(first - second) <= 4 * Math.max(Math.ulp(first), Math.ulp(second));
     }
 
+    static boolean sameEdge(double end, double calculated, double step, int size) {
+        // An overview preserves the original extent but rounds the step ratio and product.
+        // Their absolute error remains significant when the end coordinate is close to zero.
+        double error = Math.abs(calculated - end);
+        return error == 0 || (error < Math.abs(step) / 2
+                && (near(end, calculated) || error <= 2.0 * size * Math.ulp(step)));
+    }
+
     static double mean(double[] values, int count) {
         return mean(values, null, null, count);
     }

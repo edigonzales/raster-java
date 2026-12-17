@@ -228,7 +228,7 @@ final class TiffDirectory {
                 || !compatibleKeys(main.geoKeys(), own.geoKeys())) return null;
         for (int band = 0; band < own.bandCount(); band++) {
             var explicit = own.bands().get(band);
-            if ((explicit.description().isPresent() || explicit.scale().isPresent() || explicit.offset().isPresent())
+            if (!explicit.equals(RasterMetadata.BandMetadata.EMPTY)
                     && !explicit.equals(main.bands().get(band))) return null;
         }
         var grid = main.geoReference().map(geo -> new RasterMetadata.GeoReference(
@@ -239,7 +239,7 @@ final class TiffDirectory {
             return null;
         }
         if (own.geoReference().isPresent()
-                && (grid.isEmpty() || !sameGrid(own.geoReference().get(), grid.get()))) return null;
+                && (grid.isEmpty() || !sameGrid(own.geoReference().get(), grid.get(), own.width(), own.height()))) return null;
         var metadata = new RasterMetadata(own.width(), own.height(), own.byteOrder(), own.bigTiff(),
                 own.bandCount(), own.sampleType(), own.compression(), own.predictor(), own.planarConfiguration(),
                 own.photometricInterpretation(), own.alpha(), own.tiled(), own.blockWidth(), own.blockHeight(),
@@ -263,9 +263,12 @@ final class TiffDirectory {
         return true;
     }
 
-    static boolean sameGrid(RasterMetadata.GeoReference first, RasterMetadata.GeoReference second) {
-        return RasterMath.near(first.west(), second.west()) && RasterMath.near(first.east(), second.east())
-                && RasterMath.near(first.north(), second.north()) && RasterMath.near(first.south(), second.south())
+    static boolean sameGrid(RasterMetadata.GeoReference first, RasterMetadata.GeoReference second,
+            int width, int height) {
+        return RasterMath.near(first.west(), second.west())
+                && RasterMath.near(first.north(), second.north())
+                && RasterMath.sameEdge(first.east(), second.east(), second.stepX(), width)
+                && RasterMath.sameEdge(first.south(), second.south(), second.stepY(), height)
                 && RasterMath.near(first.scaleZ(), second.scaleZ()) && RasterMath.near(first.offsetZ(), second.offsetZ());
     }
 
