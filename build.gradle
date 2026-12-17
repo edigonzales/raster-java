@@ -45,6 +45,9 @@ publishing {
     publications {
         mavenJava(MavenPublication) {
             from components.java
+            artifact(tasks.named('distZip')) {
+                classifier = 'bindist'
+            }
             pom {
                 name = 'Raster Java'
                 description = 'Java library for numeric rasters, GeoTIFF, BigTIFF and Cloud Optimized GeoTIFF'

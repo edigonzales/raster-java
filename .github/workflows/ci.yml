@@ -2,7 +2,13 @@ name: Raster Java CI
 
 on:
   push:
+    paths-ignore:
+      - '**.md'
+      - '**.markdown'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - '**.markdown'
   workflow_dispatch:
 
 permissions:
@@ -120,6 +126,7 @@ jobs:
               ("", "jar", f"build/libs/raster-java-{version}.jar"),
               ("sources", "jar", f"build/libs/raster-java-{version}-sources.jar"),
               ("javadoc", "jar", f"build/libs/raster-java-{version}-javadoc.jar"),
+              ("bindist", "zip", f"build/distributions/raster-{version}.zip"),
               ("", "pom", "build/publications/mavenJava/pom-default.xml"),
               ("", "module", "build/publications/mavenJava/module.json"),
           ]:

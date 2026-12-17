@@ -1113,3 +1113,27 @@ bestehende Gradle-Publikation nach erfolgreicher Linux-Abnahme auf `main`.
   Review und Vereinfachungsreview ohne offene Befunde. Die gemeinsame
   Repository-Konfiguration erspart doppelte Zugangsdatenlogik.
   Die Live-Prüfung des neuen Snapshots folgt nach dem beauftragten Push.
+
+## Binärdistribution und Markdown-Filter (17.12.2026)
+
+Separater Worktree `codex/publish-bindist` ab `f9ce312`. Die Maven-Publikation
+verwendet `distZip` als sechstes Artefakt mit Classifier `bindist`. Reine
+Markdown-Änderungen überspringen Push- und PR-Läufe. Manuelle Läufe bleiben
+verfügbar.
+
+- macOS ARM64, GraalVM 25, Temurin 21.0.10, Gradle 9.9.3. `./gradlew clean check`,
+  `installDist`, `nativeCompile`, `nativeTest` mit je 87 erfolgreichen JVM-
+  und Native-Tests. `verify.py` für JAR und beide CLIs gegen GDAL 3.13.3
+  bestanden. Das externe README-Beispiel erzeugte auf Java 21 und als
+  Native Image identische COGs.
+- `publishToMavenLocal` und `publishMavenJavaPublicationToProbeRepository`
+  per temporärem Init-Skript in isolierten Repositories. CI-Prüfung aller
+  sechs Dateien bestanden. Fehlender ZIP-Eintrag, falsche Bytes und fehlendes
+  ZIP wurden erkannt. README-Download mit lokaler Basis-URL und `unzip`
+  geprüft. Inhalt einschliesslich Lizenzen und beider Startskripte identisch
+  zu `installDist`. Java-21-CLI lieferte EPSG:2056 und Zählwert 4 am Rand.
+- YAML und Pfadfälle für Markdown, gemischte Änderungen und manuelle Läufe,
+  `actionlint` 1.7.12 mit bekannter Ausnahme für `queue`, lokale Links,
+  Skill-Header und `git diff --check` bestanden. Unabhängiger Review und
+  Vereinfachungsreview ohne offene Befunde. Keine zusätzliche Buildaufgabe.
+  Linux-CI und Live-Download folgen auf den beauftragten Push.

@@ -311,6 +311,37 @@ Reprojektion, Rotation, JPEG und Paletten braucht es das bestehende Backend.
 
 ## CLI und Build
 
+### Fertige Binärdistribution
+
+Für die CLI genügt Java 21 oder neuer. Das ZIP mit dem Maven-Classifier
+`bindist` enthält die Startskripte für Linux, macOS und Windows, alle
+Java-Abhängigkeiten und Lizenztexte. Die [Snapshot-Metadaten](https://jars.sogeo.services/snapshots/ch/so/agi/raster-java/0.1.0-SNAPSHOT/maven-metadata.xml)
+enthalten die aktuelle Buildnummer. Mit Python 3 und `unzip` kannst du
+die aktuelle Version in einem leeren Verzeichnis herunterladen und testen.
+
+```sh
+python3 - <<'PY'
+from urllib.request import urlopen, urlretrieve
+from xml.etree import ElementTree
+
+base = "https://jars.sogeo.services/snapshots/ch/so/agi/raster-java/0.1.0-SNAPSHOT"
+with urlopen(f"{base}/maven-metadata.xml") as response:
+    metadata = ElementTree.parse(response)
+version = metadata.findtext(".//snapshotVersion[classifier='bindist'][extension='zip']/value")
+if not version:
+    raise SystemExit("Kein bindist-ZIP vorhanden")
+urlretrieve(f"{base}/raster-java-{version}-bindist.zip", "raster.zip")
+PY
+unzip raster.zip
+./raster-0.1.0-SNAPSHOT/bin/raster crs EPSG:2056
+```
+
+Unter Windows verwende nach dem Entpacken `raster-0.1.0-SNAPSHOT\bin\raster.bat`.
+Lokal erzeugt `./gradlew distZip` die Datei
+`build/distributions/raster-0.1.0-SNAPSHOT.zip`.
+
+### Aus dem Quellcode bauen
+
 Setze `JAVA_HOME` für den Build auf GraalVM 25 und stelle den plattformspezifischen
 C-Compiler und die Linker-Voraussetzungen von Native Image bereit. Auf macOS
 sind dies die Xcode Command Line Tools.
@@ -409,8 +440,8 @@ vier Repository Secrets ein.
 
 ## Snapshot-Publikation
 
-Gradle erzeugt das Bibliotheks-JAR, Sources, Javadocs, POM und
-Gradle-Modulmetadaten. Die Maven-Koordinaten sind
+Gradle erzeugt das Bibliotheks-JAR, Sources, Javadocs, POM,
+Gradle-Modulmetadaten und das ZIP mit dem Classifier `bindist`. Die Maven-Koordinaten sind
 `ch.so.agi:raster-java:0.1.0-SNAPSHOT`. Aircompressor wird als
 Laufzeitabhängigkeit aufgelöst. Für eine lokale Prüfung ohne Zugangsdaten
 kannst du ein separates Maven-Repository unter `build/` verwenden.
@@ -420,7 +451,10 @@ kannst du ein separates Maven-Repository unter `build/` verwenden.
 ```
 
 Der [Workflow Raster Java CI](.github/workflows/ci.yml) veröffentlicht
-bei einem Push auf `main` automatisch eine `-SNAPSHOT`-Version. Für einen
+bei einem Push auf `main` automatisch eine `-SNAPSHOT`-Version. Ändern sich
+bei einem Push oder Pull Request ausschliesslich Dateien mit der Endung
+`.md` oder `.markdown`, startet die CI nicht. Gemischte Änderungen lösen
+die CI aus. Der manuelle Start bleibt immer möglich. Für einen
 manuellen Lauf wähle **Actions → Raster Java CI → Run workflow → main**.
 Beide Wege durchlaufen zuerst die JVM-, Native- und GDAL-Prüfungen.
 Auf anderen Branches laufen nur die Prüfungen. Pull Requests verwenden
@@ -430,7 +464,7 @@ Der Job `publish-snapshot` serialisiert Uploads und bricht ab, wenn
 `main` beim Checkout bereits weitergezogen ist. Er benötigt alle vier
 Secrets. Nur der Upload-Schritt erhält die Schreibdaten. Danach prüft
 der Job die öffentlichen Maven-Metadaten und vergleicht JAR, Sources,
-Javadocs, POM und Gradle-Modulmetadaten bytegenau mit dem lokalen Build.
+Javadocs, POM, Gradle-Modulmetadaten und das bindist-ZIP bytegenau mit dem lokalen Build.
 
 Lokale Builds laden nichts hoch. Für eine ausdrücklich beauftragte
 manuelle Publikation verwende
