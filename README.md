@@ -34,8 +34,9 @@ mitsamt Lizenz und Notices ausliefert. Aircompressor initialisiert seinen direkt
 Pure-Java-ZSTD-Codec intern über `sun.misc.Unsafe`. Die versionsgebundene
 Ausnahme für diesen reflektiven Zugriff steht in [AGENTS.md](AGENTS.md#architektur).
 
-Die [Snapshot-Publikation](#snapshot-publikation) ist für
-`ch.so.agi:raster-java:0.1.0-SNAPSHOT` vorbereitet.
+Der [Snapshot](#snapshot-publikation) ist als
+`ch.so.agi:raster-java:0.1.0-SNAPSHOT` im [SOGEO-Repository](https://jars.sogeo.services/snapshots)
+verfügbar.
 
 Dieses Beispiel schreibt ein berechnetes Float64-COG mit Höhe und Anzahl
 in EPSG:2056 mit Höhenbezug EPSG:5728. Es liest einen DEM-Wert, schneidet
@@ -384,6 +385,28 @@ Zeilen mit `#` sind Kommentare. Jeder zusätzliche Code muss eindeutig
 sein. Der eingebettete Katalog enthält Daten aus dem EPSG Geodetic
 Parameter Dataset (Eigentümer IOGP), Version 12.029. [EPSG-Nutzungsbedingungen](https://epsg.org/terms-of-use.html)
 
+## Abhängigkeiten und SOGEO-Mirror
+
+[settings.gradle](settings.gradle) setzt mit vollständigen Zugangsdaten
+den [SOGEO-Mirror](https://jars.sogeo.services/maven-all/) an die erste
+Stelle. Gradle authentifiziert sich per HTTP Basic über HTTPS. Für fehlende
+Plugins folgt das Gradle Plugin Portal, für fehlende Projektabhängigkeiten
+Maven Central. Ohne Mirror-Zugangsdaten verwendet Gradle diese öffentlichen
+Quellen direkt. Eine einzelne Property führt zu einem Konfigurationsfehler.
+Ein abgewiesener Zugang ist ein Buildfehler.
+
+Hinterlege lokale Properties in `~/.gradle/gradle.properties`. Die CI
+übergibt sie als Umgebungsvariablen mit dem Präfix `ORG_GRADLE_PROJECT_`.
+Für GitHub Actions richte unter [Settings → Secrets and variables → Actions](https://github.com/edigonzales/raster-java/settings/secrets/actions)
+vier Repository Secrets ein.
+
+| GitHub Secret | Gradle-Property | Zugriff |
+|---|---|---|
+| `SOGEO_MAVEN_MIRROR_USERNAME` | `sogeoMirrorUsername` | Mirror lesen |
+| `SOGEO_MAVEN_MIRROR_PASSWORD` | `sogeoMirrorPassword` | Mirror lesen |
+| `SOGEO_MAVEN_USERNAME` | `sogeoSnapshotsUsername` | Snapshots schreiben |
+| `SOGEO_MAVEN_PASSWORD` | `sogeoSnapshotsPassword` | Snapshots schreiben |
+
 ## Snapshot-Publikation
 
 Gradle erzeugt das Bibliotheks-JAR, Sources, Javadocs, POM und
@@ -396,16 +419,22 @@ kannst du ein separates Maven-Repository unter `build/` verwenden.
 ./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/test-repository"
 ```
 
-Das externe Ziel ist das [SOGEO-Snapshot-Repository](https://jars.sogeo.services/snapshots).
-Für den Upload erwartet Gradle die Properties `sogeoSnapshotsUsername` und
-`sogeoSnapshotsPassword`. Hinterlege sie ausserhalb des Projekts in
-`~/.gradle/gradle.properties` oder über die Umgebungsvariablen
-`ORG_GRADLE_PROJECT_sogeoSnapshotsUsername` und
-`ORG_GRADLE_PROJECT_sogeoSnapshotsPassword`.
+Der [Workflow Raster Java CI](.github/workflows/ci.yml) veröffentlicht
+bei einem Push auf `main` automatisch eine `-SNAPSHOT`-Version. Für einen
+manuellen Lauf wähle **Actions → Raster Java CI → Run workflow → main**.
+Beide Wege durchlaufen zuerst die JVM-, Native- und GDAL-Prüfungen.
+Auf anderen Branches laufen nur die Prüfungen. Pull Requests verwenden
+das Gradle Plugin Portal und Maven Central ohne SOGEO-Zugangsdaten.
 
-Nur für einen ausdrücklich beauftragten Upload einer `-SNAPSHOT`-Version
-verwende `./gradlew publishMavenJavaPublicationToSogeoSnapshotsRepository`.
-Der normale Build und die CI laden keine Artefakte hoch.
+Der Job `publish-snapshot` serialisiert Uploads und bricht ab, wenn
+`main` beim Checkout bereits weitergezogen ist. Er benötigt alle vier
+Secrets. Nur der Upload-Schritt erhält die Schreibdaten. Danach prüft
+der Job die öffentlichen Maven-Metadaten und vergleicht JAR, Sources,
+Javadocs, POM und Gradle-Modulmetadaten bytegenau mit dem lokalen Build.
+
+Lokale Builds laden nichts hoch. Für eine ausdrücklich beauftragte
+manuelle Publikation verwende
+`./gradlew publishMavenJavaPublicationToSogeoSnapshotsRepository`.
 
 ## Referenzabnahme
 

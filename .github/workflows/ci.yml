@@ -1,6 +1,9 @@
 name: Raster Java CI
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -8,6 +11,8 @@ permissions:
 jobs:
   linux-x86_64:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -27,6 +32,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gdal-bin openssl python3-gdal zlib1g-dev
       - name: Build and test
+        id: build
+        env: &mirror
+          ORG_GRADLE_PROJECT_sogeoMirrorUsername: ${{ github.event_name != 'pull_request' && secrets.SOGEO_MAVEN_MIRROR_USERNAME || '' }}
+          ORG_GRADLE_PROJECT_sogeoMirrorPassword: ${{ github.event_name != 'pull_request' && secrets.SOGEO_MAVEN_MIRROR_PASSWORD || '' }}
         run: |
           java -version
           native-image --version
@@ -35,7 +44,10 @@ jobs:
           ./gradlew installDist
           ./gradlew nativeCompile
           ./gradlew nativeTest
+          version=$(./gradlew -q properties --property version | sed -n 's/^version: //p')
+          echo "version=${version:?Missing Gradle version}" >> "$GITHUB_OUTPUT"
       - name: Inspect runtime dependencies and native linking
+        env: *mirror
         run: |
           ./gradlew dependencies --configuration runtimeClasspath
           jdeps --ignore-missing-deps --recursive --class-path 'build/install/raster/lib/*' \
@@ -47,3 +59,75 @@ jobs:
             --java21 "$JAVA21" --jar build/install/raster/lib/raster-java-*.jar \
             --runtime-lib-dir build/install/raster/lib \
             --cli build/install/raster/bin/raster --cli build/native/nativeCompile/raster
+
+  publish-snapshot:
+    needs: linux-x86_64
+    if: >-
+      github.repository == 'edigonzales/raster-java' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      endsWith(needs.linux-x86_64.outputs.version, '-SNAPSHOT')
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: raster-java-snapshots
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check that the tested commit is still on top of main
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo "::error::main has moved"; exit 1; }
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Publish snapshot to SOGEO
+        env:
+          ORG_GRADLE_PROJECT_sogeoMirrorUsername: ${{ secrets.SOGEO_MAVEN_MIRROR_USERNAME }}
+          ORG_GRADLE_PROJECT_sogeoMirrorPassword: ${{ secrets.SOGEO_MAVEN_MIRROR_PASSWORD }}
+          ORG_GRADLE_PROJECT_sogeoSnapshotsUsername: ${{ secrets.SOGEO_MAVEN_USERNAME }}
+          ORG_GRADLE_PROJECT_sogeoSnapshotsPassword: ${{ secrets.SOGEO_MAVEN_PASSWORD }}
+        run: |
+          : "${ORG_GRADLE_PROJECT_sogeoMirrorUsername:?Missing SOGEO_MAVEN_MIRROR_USERNAME}"
+          : "${ORG_GRADLE_PROJECT_sogeoMirrorPassword:?Missing SOGEO_MAVEN_MIRROR_PASSWORD}"
+          : "${ORG_GRADLE_PROJECT_sogeoSnapshotsUsername:?Missing SOGEO_MAVEN_USERNAME}"
+          : "${ORG_GRADLE_PROJECT_sogeoSnapshotsPassword:?Missing SOGEO_MAVEN_PASSWORD}"
+          ./gradlew publishMavenJavaPublicationToSogeoSnapshotsRepository
+      - name: Verify published snapshot
+        shell: python
+        env:
+          VERSION: ${{ needs.linux-x86_64.outputs.version }}
+        run: |
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          from urllib.request import urlopen
+
+          version = os.environ["VERSION"]
+          base = f"https://jars.sogeo.services/snapshots/ch/so/agi/raster-java/{version}"
+          with urlopen(f"{base}/maven-metadata.xml", timeout=30) as response:
+              metadata = ET.parse(response)
+          coordinates = [metadata.findtext(k) for k in ("groupId", "artifactId", "version")]
+          if coordinates != ["ch.so.agi", "raster-java", version]:
+              raise SystemExit(f"Unexpected Maven coordinates {coordinates}")
+          snapshot = metadata.find("versioning/snapshot")
+          build = version.removesuffix("SNAPSHOT") + snapshot.findtext("timestamp") + "-" + snapshot.findtext("buildNumber")
+          entries = {(e.findtext("classifier", ""), e.findtext("extension")): e.findtext("value")
+                     for e in metadata.findall("versioning/snapshotVersions/snapshotVersion")}
+          for classifier, extension, local in [
+              ("", "jar", f"build/libs/raster-java-{version}.jar"),
+              ("sources", "jar", f"build/libs/raster-java-{version}-sources.jar"),
+              ("javadoc", "jar", f"build/libs/raster-java-{version}-javadoc.jar"),
+              ("", "pom", "build/publications/mavenJava/pom-default.xml"),
+              ("", "module", "build/publications/mavenJava/module.json"),
+          ]:
+              suffix = f"-{classifier}" if classifier else ""
+              name = f"raster-java-{build}{suffix}.{extension}"
+              if entries.get((classifier, extension)) != build:
+                  raise SystemExit(f"Missing snapshot entry for {name}")
+              with urlopen(f"{base}/{name}", timeout=30) as response:
+                  if response.read() != Path(local).read_bytes():
+                      raise SystemExit(f"Published content differs for {name}")
+              print(f"Verified {name}")

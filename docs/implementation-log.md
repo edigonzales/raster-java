@@ -1077,3 +1077,39 @@ beschreibt die API-Brüche. Verbraucher-Repositories blieben unverändert.
 | `pointcloud-java` `0c1ee6e` | Eigenständiges Höhen-/Zählbeispiel mit 70×38 Float64-Pixeln, EPSG:2056 und 5728. DEM 606.25, innere Kante 604.25, letzter Wert 743.25. NoData und Ost-/Südrand leer, abweichender Höhenbezug abgelehnt. | R6 mit Punktzuordnung, begrenztem Vorladen, Stützmaske und gemeinsamer Publikation. |
 | `terrainvis` `1869a98` | 32 überlappende 16×16-Fenster mit vier Threads. Clip (2, 2, 66, 34) und 561 Maxima exakt wie `snapAndClip` und `GridAlignment.aggregateMax`. 561 geschriebene Bilinearwerte exakt wie die analytische Ebene. | R7 mit Java 21, paralleler Tile-Erzeugung und Zwischenablage für wiederholte Reads. |
 | Hop Raster Type `31a1914` im Hop-Workspace, Vector/Raster `c0c4ad5` | `hop-raster-core:0.1.0-SNAPSHOT` mit `RasterGrid`, `RasterWindow`, `RasterTile`. Zentrum/Ecke, Reihenfolge und NoData beider Bänder in einem 3×2-Fenster bei fünf Öffnungen korrekt. | R8 mit Serialisierung, Identität, Operationsketten und bisherigem Backend für nicht unterstützte Formate und Transformationen. |
+
+## Snapshot-Deployment und SOGEO-Mirror (17.12.2026)
+
+Ausgangsstand `46333f7` mit sauberem Index und Arbeitsbaum.
+`git switch -c codex/snapshot-deployment`. Der bereits manuell publizierte
+Snapshot `0.1.0-20261217.181057-1` diente zur Leseprüfung. Nach dem Hinweis
+zum Plugin Portal liegt die gemeinsame Mirror-Konfiguration in
+`settings.gradle`. Die [CI](../.github/workflows/ci.yml) verwendet die
+bestehende Gradle-Publikation nach erfolgreicher Linux-Abnahme auf `main`.
+
+- Mit frischem Gradle-Cache und leerem Maven-Verzeichnis zeigte
+  `./gradlew --info check` 49 Downloads über SOGEO einschliesslich Plugin-
+  Marker, GraalVM-Plugin 1.1.20 und Aircompressor 2.0.3. Ohne Properties
+  bestand `./gradlew --info clean check` über Plugin Portal und Maven Central.
+  Beide einseitigen Konfigurationen scheiterten bei `./gradlew help`.
+- macOS ARM64, GraalVM 25.4.4.1.1, Temurin 21.0.10, Gradle 9.9.3.
+  `./gradlew clean check`, `installDist`, `nativeCompile` und `nativeTest`
+  bestanden mit je 87 JVM- und Native-Tests. `verify.py` gemäss README
+  bestand mit GDAL 3.13.3 und PROJ 9.8.1 für JAR und beide CLIs.
+  `dependencies --configuration runtimeClasspath`, `jdeps` und `otool -L`
+  bestätigten den bisherigen Umfang. Nach isoliertem `publishToMavenLocal`
+  erzeugte das README-Beispiel unter Java 21 und als externes Native Image
+  identische COGs. Die bekannte Unsafe-Warnung bleibt.
+- Upload lokal per `--dry-run`. Der Verifikationsschritt verglich alle fünf
+  Dateien mit dem veröffentlichten Snapshot und erkannte manipulierte
+  Koordinaten, fehlende Einträge und abweichende Inhalte. 36 Kombinationen
+  aus Ereignis, Ref, Repository und Version sowie fehlende Secrets und
+  abweichende Commits geprüft. `gh secret list` bestätigte die vier Namen.
+- Nach dem ersten Review verhindert die [GitHub-Warteschlange](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)
+  das Verdrängen wartender Uploads durch verspätete Builds. `actionlint`
+  1.7.12 bestand mit gezielter Ausnahme für das noch unbekannte Feld
+  `queue`. Gruppe und `queue: max` separat per YAML geprüft. Vollständige
+  Wiederholung, UTF-8, Links, Skill-Header, `git diff --check`, unabhängiger
+  Review und Vereinfachungsreview ohne offene Befunde. Die gemeinsame
+  Repository-Konfiguration erspart doppelte Zugangsdatenlogik.
+  Die Live-Prüfung des neuen Snapshots folgt nach dem beauftragten Push.
