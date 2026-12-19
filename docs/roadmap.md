@@ -1,11 +1,11 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R5.1 und R5.2 sind auf macOS ARM64 abgenommen. Die
-[Nachweise](implementation-log.md) trennen die lokalen Prüfungen von
-der Linux-CI für R5. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
-wurde lokal und mit einem manuellen Upload nach SOGEO geprüft. Die
-Integration ab R6 folgt in Teilschritten. R5.1 und R5.2 basieren auf dem Audit von
-`6f6418d`.
+**Stand** — R6 ist auf macOS ARM64 mit lokalen Maven-Snapshots und
+swissALTI3D als Geländereferenz abgenommen. Die [Nachweise](implementation-log.md)
+trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
+wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
+Die Veröffentlichung der neuen Stände von CRS Java und Raster Java steht aus.
+R5.1 und R5.2 basieren auf dem Audit von `6f6418d`.
 
 ## Ziel und Grenzen
 
@@ -39,7 +39,7 @@ den Katalog. Aircompressor 2.0.3 liefert ZSTD.
 | R5 | Sampling, Clip, Alignment mit Nearest, Bilinear und Max. |
 | [R5.1](#r51--korrektheit-und-regressionstests) | Fehler aus dem Audit reproduzieren, beheben und mit unabhängigen Referenzen absichern. |
 | [R5.2](#r52--bibliotheks-api-und-distribution) | Java-API vereinfachen, Artefakte bereitstellen und externe Nutzung nachweisen. |
-| R6 | `pointcloud-java` integrieren und gegen PDAL und GDAL prüfen. |
+| [R6](#r6--gemeinsame-crs-und-pointcloud) | `pointcloud-java` integrieren und gegen PDAL und GDAL prüfen. |
 | R7 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
 | R8 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
@@ -60,7 +60,11 @@ ausdrücklichen Auftrag.
 5. **R6.5** liest lokale DEMs mit Raster Java. Prüfe CRS und Einheiten vor
    dem Sampling sowie NoData vor Scale und Offset. Entferne GeoTools.
 6. **R6.6** prüft die Kombination mit lokalen Maven-Artefakten, PDAL, GDAL
-   und den vereinbarten Realdaten. Externe Publikation erfolgt separat.
+   und den vereinbarten Realdaten. Für die HAG-Abnahme liefert
+   [swissALTI3D 2019](https://data.geo.admin.ch/browser/index.html#/collections/ch.swisstopo.swissalti3d)
+   die Referenzfenster für Stadt, Wald und Riedholz. Die erneute Prüfung
+   mit dem kantonalen DTM bleibt wegen HTTP 403 aus. Externe Publikation
+   erfolgt separat.
 
 ## R5.1 – Korrektheit und Regressionstests
 
