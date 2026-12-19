@@ -2509,3 +2509,258 @@ mit `python3 /tmp/r7-mosaic/docs.py` sowie beide Diff-Prüfungen bestanden.
 Temporäre Raster, Versuchsbinaries und verworfene Prototypen entfernt.
 Die drei gemessenen Varianten der CLI-Hauptserie und die Messprotokolle
 liegen nur temporär ausserhalb des Repositorys. Keine Produktübernahme.
+
+## R7.4 – Adaptive ZSTD-Kompression (19.12.2026)
+
+Start auf `codex/r74-zstd` ab `28f5122` mit sauberem Index und
+Arbeitsbaum. Die installierte R7.3-CLI vor dem Build nach
+`/tmp/r74/old` kopiert. Nur JVM gemäss Auftrag. Keine Native-Builds,
+Native-Tests oder Native-Vergleiche.
+
+### Umsetzung und Auswahl
+
+- Die [Versuche nach R7.3](#zstd-versuch-nach-r73-auf-der-jvm-19122026)
+  in den gemeinsamen Writer für API und CLI übertragen. Eigene Umsetzung
+  nach RFC 8878, Abschnitte 3.1.1, 4.1 und 4.2. Kein fremder Quelltext,
+  keine neue Abhängigkeit oder Option. Standardstufe 3 bleibt bei
+  Aircompressor. Die aufwendigere 8-Byte-Suche blieb im Versuch.
+- Stufen 1 und 2 bündeln jeweils drei FSE-Zustandsfelder bzw. Zusatzwerte
+  in einem Little-Endian-Schreibzugriff. Die zwei Längentabellen haben
+  je 256 statt 65’536 Einträge. Für längere Treffer und Literalfolgen
+  genügt die höchste gesetzte Bitposition. Drei feste Huffman-Modelle
+  für Literale teilen sich alle Encoder. Eine Stichprobe je 113 Bytes
+  schätzt den Bitbedarf. Bei zu geringem Platzgewinn bleiben Literale
+  oder der ganze Block unkomprimiert.
+- `zsh patterns old first stride2`, `zsh patterns guarded` und
+  `zsh patterns product` im temporären Messverzeichnis. Beim ersten
+  Versuch wuchs auf Stufe 1 eine Float32-Datei mit wiederholten
+  Zeilen von 3066 auf 172’274 Bytes, eine UInt8-Stufe von 414 auf
+  27’949 Bytes. Daher je Block ab 4096 Bytes in 64-Byte-Abschnitten
+  nach Nullfolgen, kleinen und grossen Differenzen und wiederholten
+  8-Byte-Werten suchen. Bei vielen Wiederholungen bleibt die allgemeine
+  Suche aktiv. Alle elf synthetischen Dateien erreichen damit auf beiden
+  Stufen wieder die jeweiligen Grössen von R7.3.
+- Im ersten unabhängigen Review und anschliessenden Vereinfachungsreview
+  des Baums `a78b57bc` fiel ein weiteres Muster auf. In 256 fast
+  identischen UInt8-Zeilen mit Zufallswerten in Spalten 224…231 traf die
+  feste Stichprobe genau den variablen Teil. `gdalpython sample.py`
+  ergab 27’741 statt 3661 bzw. 3641 Bytes. Ein Abstand von 67 Bytes
+  behob den Fall, verschlechterte aber die Float32-Zeilen wieder.
+  `zsh try` verschob die Stichprobe nach je acht Abschnitten um acht
+  Bytes. Damit bleiben auch die gestörten Zeilen so klein wie bei R7.3.
+  Als JUnit-Regression übernommen. `zsh /tmp/r74/again` wiederholte
+  die JVM-Prüfungen und alle Messreihen mit dieser Auswahl. Unten stehen
+  die Ergebnisse der letzten Fassung.
+- Bei Nullfolgen ist der Abstand eins explizit codiert, unabhängig von
+  vorangehenden Blöcken. 16-Bit-Positionen und ein gemeinsamer Puffer
+  für Literale von vorne und Sequenzen von hinten. Sechs Bytes je
+  Treffer ab vier Eingabebytes begrenzen diesen Puffer auf 96 KiB.
+  Mit den Suchpositionen bis 112/128 KiB je gleichzeitigem Encoder
+  statt 128/160 KiB auf Stufe 1/2, unveränderte Tile- und Ausgabepuffer.
+  Kein Abschneiden nach 8192 Treffern wie beim Prototyp.
+
+### JVM-Prüfungen
+
+Apple M5, zehn Kerne, 24 GiB RAM, macOS 27.0.1 ARM64. Build mit
+GraalVM JDK 25.0.4.1.1 und lokalem Maven-Snapshot. Produkte und
+Vergleiche auf Temurin 21.0.10, GDAL 3.13.3 aus QGIS.
+`./gradlew dependencies --configuration runtimeClasspath` bestätigte
+CRS Java 0.1.0-SNAPSHOT und Aircompressor 2.0.3.
+`./gradlew test --tests '*RasterWriterTest' --tests '*MosaicTest'`,
+`./gradlew clean check` (91 Tests, keine ausgelassen) und
+`./gradlew installDist javadoc` bestanden. Bekannte Unsafe-Warnung
+der Abhängigkeit.
+
+- [Referenzabnahme](entwicklung.md#referenzabnahme) mit
+  `gdalpython -u src/test/reference/verify.py` mit `--java21`, `--jar`,
+  `--runtime-lib-dir` und `--cli` aus der JVM-Installation bestanden.
+  GDAL liest auch die neuen gemischten ZSTD-Blöcke im selben Frame
+  bei beiden Stufen. HTTP(S), COG samt Overviews, TIFF-Offsets über
+  4 GiB und Fehlerfälle geprüft.
+- `zsh more` mit `java -Xmx96m` und temporärem Programm `Stress`.
+  Je Stufe 1055 bitgenaue Roundtrips über den Aircompressor-Decoder
+  von 256 Bytes bis 9 MiB. Für den ergänzten JUnit-Fall mit vier Nullen
+  und einem wechselnden Byte zählte `java -Xmx32m` mit `Dense` je
+  13’056 Sequenzen im 64-KiB-Block.
+- `gdalpython extra.py` verglich auf beiden Stufen die elf Big-Endian-
+  BigTIFF-Quellen mit den CLI-Ausgaben, auch nach erneutem Lesen per
+  JVM-CLI. Rauschen, periodische Werte, Gefälle sowie teilweise und
+  vollständig ungültige Flächen. Vier weitere swissALTI3D-Kacheln
+  (X = 2606…2609, Y = 1226, 67’458’083 Bytes) als COG mit vier Workern.
+  COG-Validator, Grid, NoData, Werte, Masken und Extrema des Hauptbilds
+  und aller fünf Nearest-Overviews geprüft. Das 16-Kachel-Mosaik auf
+  Stufe 3 war mit R7.3 bytegleich (`cmp`) und in GDAL korrekt.
+- `zsh big` mit `gdalpython huge.py` und
+  `JAVA_OPTS="-Xmx32m -Xlog:gc:file=heap.log" /usr/bin/time -l` vor
+  `raster mosaic huge.tif large.tif edge.tif --threads 4 --tile 256,256 --compression zstd --zstd-level 1 --predictor 3 --replace`.
+  Zwei fast ausschliesslich mit Nullen belegte BigTIFFs, zusammen
+  66’560 × 102’400 Float32-Werte bzw. 25,39 GiB Rohdaten. 19,08 s,
+  88,4 MiB Spitzen-RSS, 4’368’646 Bytes Ausgabe. Grid, EPSG:2056 und
+  sechs Stichproben mit GDAL geprüft. Dieser Test belegt die Verarbeitung
+  über RAM-Grösse, die Daten sind aussergewöhnlich gut komprimierbar.
+
+### swissALTI3D auf der JVM und mit GDAL
+
+Dieselben 16 [swissALTI3D-Kacheln bei Solothurn](#swissalti3d--vergleich-mit-gdal-19122026)
+von 2025. `xargs -P4 -n1 curl -fsSL --retry 2 -O <urls` und
+`python3 sha.py` für den SHA-256-Abgleich mit STAC, auch bei den vier
+zusätzlichen Eingaben. Für die Messungen X = 2606…2609, Y = 1227…1230,
+254’686’007 Bytes, LZW, Float32, EPSG:2056, 0,5 m. Immer 8000 × 8000
+Pixel als GeoTIFF ohne Overviews, Tiles 256 × 256, ZSTD und Predictor 3.
+
+`zsh bench` mit `python3 run.py 0`, GDAL-Prüfung aller 18 Vorläufe und
+`python3 run.py 1 2 3 4 5 6`. Sechs neue Prozesse je Kombination in
+rotierender Reihenfolge, jeweils mit warmem Dateicache. Befehle wie im
+R7-Vergleich, dazu `--zstd-level L` bzw. `-co ZSTD_LEVEL=L` für L = 1
+und 2. Die Stufennummern bezeichnen unterschiedliche Encoderstrategien.
+Wandzeit mit `perf_counter` einschliesslich Prozessstart und Dateischluss.
+Bei GDAL inklusive `gdalbuildvrt`, Ergänzung der Einheit Meter, Export
+mit `gdal_translate` und Entfernen des VRT. Die Threadzahl gilt bei GDAL
+separat für VRT und Ausgabe. RSS aus `os.wait4`, bei GDAL das Maximum
+der beiden aufeinanderfolgenden Kindprozesse. JVM-Heap (`-Xmx`) und
+GDAL-Blockcache (`GDAL_CACHEMAX`) begrenzen verschiedene Speicherbereiche.
+
+128 MiB JVM-Heap, 128 MiB GDAL-Cache, vier Worker.
+
+| CLI | Stufe | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB | Datei MiB |
+|---|---|---|---|---|---|---|
+| R7.3 | 1 | 0,769 | 0,720–0,801 | 83,3 | 150,8/157,5 | 123,07 |
+| R7.4 | 1 | 0,859 | 0,820–0,948 | 74,5 | 150,5/151,4 | 108,60 |
+| GDAL | 1 | 0,490 | 0,465–0,657 | 130,7 | 208,0/211,1 | 104,41 |
+| R7.3 | 2 | 0,940 | 0,877–0,960 | 68,1 | 151,2/151,9 | 118,19 |
+| R7.4 | 2 | 0,849 | 0,804–0,911 | 75,4 | 151,4/165,8 | 108,54 |
+| GDAL | 2 | 0,519 | 0,475–0,589 | 123,3 | 212,7/213,7 | 104,67 |
+
+32 MiB JVM-Heap, 16 MiB GDAL-Cache, vier Worker.
+
+| CLI | Stufe | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB | Datei MiB |
+|---|---|---|---|---|---|---|
+| R7.3 | 1 | 0,776 | 0,739–0,843 | 82,4 | 93,5/95,1 | 123,07 |
+| R7.4 | 1 | 0,835 | 0,814–0,991 | 76,7 | 93,8/94,4 | 108,60 |
+| GDAL | 1 | 0,703 | 0,685–0,739 | 91,1 | 90,9/94,9 | 104,41 |
+| R7.3 | 2 | 0,891 | 0,856–1,088 | 71,8 | 93,7/94,7 | 118,19 |
+| R7.4 | 2 | 0,869 | 0,837–0,903 | 73,7 | 93,7/94,2 | 108,54 |
+| GDAL | 2 | 0,734 | 0,730–0,764 | 87,2 | 95,8/97,6 | 104,67 |
+
+128 MiB JVM-Heap, 128 MiB GDAL-Cache, ein Worker.
+
+| CLI | Stufe | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB | Datei MiB |
+|---|---|---|---|---|---|---|
+| R7.3 | 1 | 1,531 | 1,527–1,554 | 41,8 | 144,4/144,7 | 123,07 |
+| R7.4 | 1 | 1,427 | 1,396–1,455 | 44,8 | 144,4/145,8 | 108,60 |
+| GDAL | 1 | 1,144 | 1,141–1,217 | 55,9 | 181,2/181,4 | 104,41 |
+| R7.3 | 2 | 1,825 | 1,739–1,855 | 35,1 | 144,4/144,7 | 118,19 |
+| R7.4 | 2 | 1,499 | 1,485–1,694 | 42,7 | 144,9/145,2 | 108,54 |
+| GDAL | 2 | 1,296 | 1,281–1,328 | 49,4 | 181,4/181,5 | 104,67 |
+
+`zsh paired` mit `java -Xmx128m -cp ".:$lib/*" Warm … swiss*.tif`
+und `gdalpython warmgd.py` mit 128 MiB GDAL-Cache. Vier Worker, neue
+Datei pro Aufruf von `RasterOperations.mosaic` bzw. GDAL über Python
+mit demselben VRT-Ablauf wie bei der CLI. Je Variante drei Prozesse mit
+je sieben Aufrufen, rotierende Reihenfolge. Kalt ist der erste Aufruf
+ohne Prozessstart, Aufrufe zwei und drei zum Aufwärmen, vier bis sieben
+als zwölf warme Messwerte. `System.nanoTime` bzw. `perf_counter` bis
+zum Schliessen. RSS mit `/usr/bin/time -l` über alle sieben Aufrufe
+pro Prozess, bei GDAL einschliesslich Python.
+
+| API | Stufe | Kalt Median s | Min.–Max. s | Warm Median s | Min.–Max. s | Warm Mio. Pixel/s | RSS Median/Max. MiB | Datei MiB |
+|---|---|---|---|---|---|---|---|---|
+| R7.3 | 1 | 0,783 | 0,767–0,813 | 0,491 | 0,462–0,516 | 130,4 | 174,4/185,7 | 123,07 |
+| R7.4 | 1 | 0,842 | 0,770–0,920 | 0,441 | 0,413–0,472 | 145,2 | 169,5/176,9 | 108,60 |
+| GDAL | 1 | 0,401 | 0,399–0,408 | 0,386 | 0,374–0,409 | 166,0 | 251,6/265,5 | 104,41 |
+| R7.3 | 2 | 0,892 | 0,883–0,899 | 0,548 | 0,531–0,603 | 116,8 | 174,8/176,9 | 118,19 |
+| R7.4 | 2 | 0,873 | 0,837–0,928 | 0,447 | 0,427–0,465 | 143,3 | 172,7/172,9 | 108,54 |
+| GDAL | 2 | 0,434 | 0,426–0,441 | 0,416 | 0,413–0,435 | 153,8 | 245,8/247,9 | 104,67 |
+
+### Einordnung
+
+- Die Dateien sind gegenüber R7.3 auf Stufe 1 um 11,8 % und auf
+  Stufe 2 um 8,2 % kleiner. Gegenüber GDAL verbleiben 4,0 % bzw.
+  3,7 % Mehrgrösse. Stufe 2 spart hier 61’247 Bytes gegenüber Stufe 1.
+- Die warme Java-API benötigt 10,2 % bzw. 18,5 % weniger Zeit als
+  R7.3. Gegenüber GDAL benötigt sie noch 14,3 % bzw. 7,3 % mehr
+  Zeit. Kalt ist das Bild gemischt. Beim ersten API-Aufruf steigt
+  die Zeit auf Stufe 1 um 7,6 %, auf Stufe 2 sinkt sie um 2,1 %.
+- Mit vier Workern und 128 MiB Heap dauert die CLI auf Stufe 1
+  11,7 % länger als bei R7.3, auf Stufe 2 sinkt die Zeit um 9,7 %.
+  Bei 32 MiB sind es 7,5 % mehr bzw. 2,5 % weniger Zeit. Mit einem
+  Worker sinkt die Zeit um 6,7 % bzw. 17,9 %. Alle Ausreisser sind
+  enthalten.
+- Die kleineren Arbeitspuffer garantieren keinen geringeren Prozess-RSS.
+  Bei vier Workern liegen die CLI-Mediane der Prozessspitzen nahe an
+  R7.3, das Maximum auf Stufe 2 mit 128 MiB Heap liegt 13,9 MiB höher.
+  Bei 32 MiB Heap bleiben beide Stufen unter 95 MiB RSS.
+  In der API-Serie liegen die Spitzen 8,7 bzw. 4,1 MiB unter R7.3.
+
+`gdalpython verify.py` verglich alle 252 Dateien (18 Vorläufe, 108
+CLI- und 126 API-Ausgaben) mit allen 16 Quellfenstern. Bitgleiche
+Float32-Werte und Masken, passendes Grid, EPSG:2056, PixelIsArea,
+Bandattribute, Einheit, NoData −9999, Tile-Grösse, ZSTD und Predictor 3.
+Keine ungültigen Eingabepixel. `python3 same.py` bestätigte Bytegleichheit
+je Encoder und Stufe über alle Profile und Wiederholungen. Auswertung
+mit `python3 stats.py main warm final` und `python3 stats.py main warm diff`.
+Nach Schärfen der JUnit-Daten für kurze Treffer und erneut nach dem
+ersten Review `zsh /tmp/r74/build` einschliesslich Referenzabnahme
+wiederholt. Nach einer Präzisierung im Testkommentar nochmals
+`./gradlew check`. Mess-JAR und installiertes JAR per `cmp` abgeglichen.
+
+### Kodierkosten und erneutes Lesen
+
+`zsh cost` mit `java -Xmx96m`, einem Thread und denselben 64 Tile-Positionen
+wie im [Vorversuch](#zstd-versuch-nach-r73-auf-der-jvm-19122026).
+Aus dem geprüften Mosaik mit GDAL entnommen, Predictor 3 vorab mit
+NumPy angewendet. Jede Messung umfasst vier Durchgänge (64 MiB),
+fünf Aufwärmrunden, sieben Messungen per `System.nanoTime`. In allen
+Messrunden meldete `ThreadMXBean` für den kodierenden Thread null
+allokierte Bytes.
+
+| Encoder | Median ms | Min.–Max. ms | MiB/s | Spitzen-RSS mit Vorprüfung MiB | Spitzen-RSS ohne Vorprüfung MiB |
+|---|---|---|---|---|---|
+| R7.3 Stufe 1 | 67,47 | 67,26–67,73 | 949 | 93,0 | 90,8 |
+| R7.4 Stufe 1 | 35,06 | 34,10–35,49 | 1826 | 113,6 | 87,9 |
+| R7.3 Stufe 2 | 126,37 | 126,01–129,25 | 506 | 94,9 | 91,6 |
+| R7.4 Stufe 2 | 38,07 | 37,83–38,75 | 1681 | 113,5 | 87,5 |
+
+Die Vorprüfung dekodierte jeden Frame vor dem Aufwärmen einmal
+mit Aircompressor und verglich die Rohdaten. Der auffällige RSS
+des Gesamtprozesses führte zu `zsh mem` (GC-Log, JVM-Speicherstatistik)
+und `zsh cw` mit separaten Allokationszählern und Gegenprobe ohne
+Vorprüfung. Für die ersten 64 Tiles allokierte der Prüfteil bei R7.4
+kumuliert 80,5/81,1 MiB gegenüber 13,6/17,3 MiB bei R7.3. Dieser
+Speicher wird während der Verarbeitung wieder freigegeben. Die letzte
+Tabellenspalte misst den Prozess beim Schreiben ohne Dekodierung.
+
+Auch in der Praxis kostet das Lesen der stärker komprimierten Dateien
+auf der JVM mehr. `zsh read` mit der installierten R7.4-CLI,
+`JAVA_OPTS=-Xmx32m`, `/usr/bin/time -l` und
+`translate in.tif out.tif --tile 256,256 --compression none --predictor 1`.
+Je ein mit GDAL geprüfter Vorlauf und drei neue Prozesse in rotierender
+Reihenfolge. Bytegleiche unkomprimierte Ergebnisse per `cmp`.
+
+| Eingabe | Median s | Min.–Max. s | Mio. Pixel/s | Max. RSS MiB |
+|---|---|---|---|---|
+| R7.3 Stufe 1 | 0,66 | 0,66–0,67 | 97,0 | 75,6 |
+| R7.4 Stufe 1 | 0,81 | 0,81–0,83 | 79,0 | 81,6 |
+| R7.3 Stufe 2 | 0,69 | 0,67–0,69 | 92,8 | 79,4 |
+| R7.4 Stufe 2 | 0,84 | 0,81–0,88 | 76,2 | 80,5 |
+
+Die Übernahme verbessert Dateigrösse und warmes Schreiben. Für häufiges
+erneutes Lesen ist der Aufwand des bestehenden Decoders ein offener
+Optimierungspunkt. Die Stichprobe für die Suchart kann weitere Muster
+falsch einordnen. Ergebnisse gelten für diese Daten und diesen Rechner.
+
+### Abschluss
+
+Zweiter unabhängiger Review des Baums `81a8d0ff` ohne offene Befunde.
+Je Stufe alle 249 Streifenpositionen und insgesamt 7168 weitere Frames
+mit Aircompressor und libzstd 1.5.7 geprüft. Acht Mosaike gegen ein
+unabhängiges GDAL-VRT verglichen. Alle 32 Tabellenzeilen und 252
+Dateigrössen bestätigt. Anschliessender Vereinfachungsreview am selben
+Stand ohne Befunde. Ein gemeinsamer Encoder für API und CLI genügt,
+die Huffman-Tabellen bleiben intern. Keine Migration erforderlich.
+
+`python3 /tmp/r7-mosaic/docs.py` für UTF-8, lokale Links und Anker,
+Skill-Verweise und Frontmatter sowie `git diff --check` und
+`git diff --cached --check` bestanden. Temporäre Raster, Versuchscode
+und Messbinaries entfernt. R7.4 auf der JVM unter macOS ARM64 mit
+lokalem Maven-Snapshot abgenommen. Linux und Native bleiben ungeprüft.

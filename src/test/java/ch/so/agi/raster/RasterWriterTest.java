@@ -269,7 +269,11 @@ class RasterWriterTest {
         // One full tile with raw, constant and many short matches, then a partial block.
         Arrays.fill(data, 65536, 131072, (byte) 42);
         for (int i = 131072; i < 196608; i++) data[i] &= 3;
-        Arrays.fill(data, 196608, width * height, (byte) 0);
+        // Switch from varying offsets to runs with distance one inside the same frame.
+        for (int i = 196608; i < width * height; i++) {
+            if (i % 256 < 128) data[i] = 0;
+            else if (i % 256 < 192) data[i] &= 7;
+        }
         for (int level : new int[]{1, 2}) {
             var file = dir.resolve("mixed-" + level + ".tif");
             var options = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD,
@@ -282,6 +286,38 @@ class RasterWriterTest {
             try (var reader = RasterReader.open(file)) {
                 assertEquals(50000, reader.storage().compression());
                 assertArrayEquals(data, reader.readBands(0, 0, width, height + 1).bytes());
+            }
+        }
+    }
+
+    @Test
+    void fastZstdKeepsPeriodicDataCompactAndHandlesDenseShortMatches() throws IOException {
+        int side = 256;
+        var metadata = RasterMetadata.numeric(side, side, SampleType.UInt8, OptionalDouble.empty(),
+                List.of(NO_BAND_METADATA));
+        var periodic = new RasterSamples(SampleType.UInt8, side * side);
+        var dense = new RasterSamples(SampleType.UInt8, side * side);
+        var noise = new Random(74);
+        var stripe = new Random(356);
+        for (int i = 0; i < side * side; i++) {
+            // The distribution looks like predicted heights, but most of each row repeats.
+            int x = i % side;
+            periodic.bytes()[i] = (byte) (x < 128 ? 0 : x < 192 ? 1 : 65);
+            // A fixed sample in the middle of the last 64-byte span sees only noise.
+            if (x >= 224 && x < 232) periodic.bytes()[i] = (byte) stripe.nextInt(17, 119);
+            // Four zeros and a changing byte produce over 8192 matches in one block.
+            if (i % 5 == 4) dense.bytes()[i] = (byte) noise.nextInt(1, 256);
+        }
+        for (int level : new int[]{1, 2}) {
+            var options = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD,
+                    1, side, side, RasterWriter.Overview.NEAREST, false, level);
+            for (var data : List.of(periodic, dense)) {
+                var file = dir.resolve((data == periodic ? "periodic-" : "dense-") + level + ".tif");
+                RasterWriter.write(file, metadata, options, (x, y, w, h) -> data);
+                if (data == periodic) assertTrue(Files.size(file) < side * side / 8);
+                try (var reader = RasterReader.open(file)) {
+                    assertArrayEquals(data.bytes(), reader.readBands(0, 0, side, side).bytes());
+                }
             }
         }
     }

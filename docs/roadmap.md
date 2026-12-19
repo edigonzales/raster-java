@@ -1,6 +1,6 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R7.3 ist auf der JVM unter macOS ARM64 mit lokalen Maven-Snapshots
+**Stand** — R7.4 ist auf der JVM unter macOS ARM64 mit lokalen Maven-Snapshots
 abgenommen. Die letzte Native-Abnahme erfolgte für R7.2. Java-API und CLI
 unterstützen parallele Mosaike und drei ZSTD-Stufen. R8 ist die nächste
 Etappe. R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
@@ -46,12 +46,26 @@ den Katalog. Aircompressor 2.0.3 liest ZSTD und schreibt die Standardstufe.
 | [R7.1](#r71--mosaik-performance) | Mosaike mit weniger Dekodierungen, Dateizugriffen und Kopien schreiben. |
 | [R7.2](#r72--codec-performance) | LZW und Float32-Predictor beschleunigen und ZSTD-Arbeitsspeicher untersuchen. |
 | [R7.3](#r73--zstd-performance) | Schnellere ZSTD-Ausgabe mit begrenztem Speicher für Java-API und CLI. |
+| [R7.4](#r74--adaptive-zstd-kompression) | Bits bündeln, Literale mit Huffman kodieren und Nullfolgen erkennen. |
 | R8 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
 | R9 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
 Umfang und Abnahme von R8 und R9 werden vor dem jeweiligen Auftrag
 konkretisiert. Änderungen an den Verbraucherprojekten benötigen einen
 ausdrücklichen Auftrag.
+
+## R7.4 – Adaptive ZSTD-Kompression
+
+- Die [ZSTD-Versuche nach R7.3](implementation-log.md#zstd-versuch-nach-r73-auf-der-jvm-19122026)
+  auf die schnellen Schreibstufen übertragen. Kleinere Tabellen und
+  gebündelte Bitzugriffe, Huffman für Literale und eine blockweise
+  ausgewählte Suche nach Nullfolgen. Die bisherigen Puffergrenzen
+  einhalten. Stufe 3 bleibt der Standard.
+- Wechsel der Suchart, viele kurze Treffer, periodische Daten,
+  Rauschen, NoData und weitere Geländekacheln unabhängig prüfen.
+  Dieselben 16 swissALTI3D-Kacheln mit R7.3, R7.4 und GDAL vergleichen.
+  Prozessstart, erste und wiederholte API-Aufrufe, Durchsatz, Spitzen-RSS
+  und Dateigrösse erfassen. Abnahme auf der JVM.
 
 ## R7.3 – ZSTD-Performance
 

@@ -742,6 +742,7 @@ def verify_writer(root, cli_paths, java21, classpath):
             assert result.GetMetadataItem("COMPRESSION", "IMAGE_STRUCTURE") == expected_codec
         print(f"{name}: Java 21 and {len(cli_paths)} CLI(s), {codec}/{predictor} {container}, exact GDAL values and metadata")
 
+    verify_zstd_blocks(root, outputs)
     with serve_ranges(root) as (port, _):
         verify_written_cog(root, port, outputs, cli_paths)
     for cli in cli_paths:
@@ -771,6 +772,30 @@ def verify_writer(root, cli_paths, java21, classpath):
     band = actual = None
     output.unlink()
     print(f"Java 21 Writer AUTO: {byte_size} bytes, last tile at {offset}, value 231 in GDAL and {len(cli_paths)} CLI(s); Classic refused")
+
+
+def verify_zstd_blocks(root, producers):
+    # One frame with general matches, long zero runs interspersed with
+    # three different distributions of deltas, then incompressible bytes.
+    source = root / "zstd-mixed.tif"
+    rng = random.Random(8878)
+    data = bytearray((i % 251) + 1 for i in range(65536))
+    for spread in (2, 6, 16):
+        for _ in range(256):
+            data.extend(bytes(128))
+            data.extend(rng.randint(-spread, spread) & 255 for _ in range(64))
+            data.extend(rng.randbytes(64))
+    data.extend(rng.randbytes(65536))
+    with gdal.GetDriverByName("GTiff").Create(str(source), 256, 1280, 1, gdal.GDT_Byte) as ds:
+        ds.GetRasterBand(1).WriteRaster(0, 0, 256, 1280, bytes(data))
+    for number, producer in enumerate(producers):
+        for level in (1, 2):
+            output = root / f"zstd-mixed-{number}-{level}.tif"
+            write_copy(output, source, producer, "ZSTD", 1, "BIGTIFF", (256, 1280), zstd_level=level)
+            with compare_copy(source, output) as result:
+                assert result.GetRasterBand(1).GetBlockSize() == [256, 1280]
+                assert result.GetMetadataItem("COMPRESSION", "IMAGE_STRUCTURE") == "ZSTD"
+    print("ZSTD levels 1 and 2: GDAL decoded mixed blocks in a single frame")
 
 
 def verify_overview_validity(root, producers):

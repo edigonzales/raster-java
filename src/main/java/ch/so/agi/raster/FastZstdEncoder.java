@@ -1,12 +1,18 @@
 package ch.so.agi.raster;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 
-/** Single-probe Zstandard writer. Each encoder belongs to one tile slot (RFC 8878). */
+/** Block-local Zstandard writer. Each encoder belongs to one tile slot (RFC 8878). */
 final class FastZstdEncoder {
     private static final int BLOCK = 1 << 16;
     private static final int HEADER = 10;
+    private static final int SEQUENCE = 6;
+    private static final VarHandle LONG_LE =
+            MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
 
     // RFC 8878 sections 3.1.1.3.2.1.1 and 3.1.1.3.2.2.
     private static final int[] LL_BITS = {
@@ -23,24 +29,25 @@ final class FastZstdEncoder {
     private static final int[][] OF = transitions(5, 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1,
             1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1);
 
-    private final int[] positions;
+    private final char[] positions;
+    private final int runStep;
     private final int shift;
     private final int skipShift;
-    private final char[] literalLengths, matchLengths, distances;
+    private final byte[] scratch;
     private int bits, bitCount, cursor;
 
     FastZstdEncoder(int tileBytes, int level) {
         int size = Math.min(BLOCK, tileBytes);
         // After a miss, level 1 skips ahead more aggressively than level 2.
+        runStep = level == 1 ? 4 : 2;
         skipShift = level == 1 ? 3 : 6;
         int hashBits = Math.min(level == 1 ? 13 : 14, log2(size));
-        positions = new int[1 << hashBits];
+        positions = new char[1 << hashBits];
         shift = 32 - hashBits;
-        // A match consumes at least four bytes. Positions are block-local
-        // and each block starts with a literal, so 16 bits suffice.
-        literalLengths = new char[size / 4];
-        matchLengths = new char[size / 4];
-        distances = new char[size / 4];
+        // Literals grow from the front, six-byte sequences from the back.
+        // Each sequence replaces at least four input bytes, so even the
+        // densest block fits without a separate limit on the match count.
+        scratch = new byte[size + size / 2];
     }
 
     static long maxLength(int bytes) {
@@ -79,19 +86,58 @@ final class FastZstdEncoder {
         return out;
     }
 
+    // Long zero runs, small deltas and noisy low bytes are common after
+    // floating-point prediction. Repeated words favour the general search.
+    private boolean preferRuns(ByteBuffer raw, int start, int end) {
+        if (end - start < 4096) return false;
+        Arrays.fill(positions, (char) 0);
+        int runs = 0, small = 0, large = 0, repeated = 0;
+        int samples = (end - start) / 64;
+        for (int i = 0; i < samples; i++) {
+            // Move the sample by one word every eight spans to cover different
+            // columns in repeated rows while still sampling words more than once.
+            int p = start + i * 64 + (i & 56);
+            long word = raw.getLong(p);
+            int value = (byte) word;
+            if (word == 0) {
+                runs++;
+            } else if (value < -16 || value > 16) {
+                large++;
+                int hash = (int) ((word * 0x9e3779b185ebca87L) >>> (shift + 32));
+                int match = start + positions[hash] - 1;
+                if (match >= start && raw.getLong(match) == word) repeated++;
+                positions[hash] = (char) (p - start + 1);
+            } else if (value != 0) {
+                small++;
+            }
+        }
+        return runs * 8 >= samples && small * 24 >= samples && large * 8 >= samples && repeated * 4 < large;
+    }
+
     // The candidate must fit in the space for a raw block. Zero selects raw storage.
     private int block(ByteBuffer raw, int start, int end, byte[] output, int out) {
         byte[] input = raw.array();
-        Arrays.fill(positions, -1);
-        int count = 0, anchor = start, literals = 0;
-        for (int pos = start; pos <= end - 4;) {
+        boolean runs = preferRuns(raw, start, end);
+        // Discard all sample positions before looking for backwards matches.
+        if (!runs) Arrays.fill(positions, (char) 0);
+        int anchor = start, literals = 0, sequences = scratch.length;
+        for (int pos = runs ? start + 1 : start; pos <= end - 4;) {
             int word = raw.getInt(pos);
-            int hash = (word * 0x9e3779b1) >>> shift;
-            int match = positions[hash];
-            positions[hash] = pos;
-            if (match < 0 || raw.getInt(match) != word) {
-                pos += 1 + ((pos - anchor) >>> skipShift);
-                continue;
+            int match;
+            if (runs) {
+                match = pos - 1;
+                if (word != 0 || input[match] != 0) {
+                    pos += runStep;
+                    continue;
+                }
+            } else {
+                int hash = (word * 0x9e3779b1) >>> shift;
+                match = start + positions[hash] - 1;
+                positions[hash] = (char) (pos - start + 1);
+                if (match < start || raw.getInt(match) != word) {
+                    pos += 1 + ((pos - anchor) >>> skipShift);
+                    continue;
+                }
             }
             int extra = Arrays.mismatch(input, pos + 4, end, input, match + 4, match + (end - pos));
             int next = extra < 0 ? end : pos + 4 + extra;
@@ -100,68 +146,86 @@ final class FastZstdEncoder {
                 match--;
             }
             int length = pos - anchor;
-            // Each match saves at least four bytes, covering the three-byte literals header.
-            System.arraycopy(input, anchor, output, out + 3 + literals, length);
+            System.arraycopy(input, anchor, scratch, literals, length);
             literals += length;
-            literalLengths[count] = (char) length;
-            matchLengths[count] = (char) (next - pos - 3);
-            distances[count] = (char) (pos - match);
-            count++;
+            // All three values fit in 16 bits since the block starts with a literal.
+            sequences -= SEQUENCE;
+            put16(scratch, sequences, length);
+            put16(scratch, sequences + 2, next - pos - 3);
+            put16(scratch, sequences + 4, pos - match);
             pos = anchor = next;
         }
+        int count = (scratch.length - sequences) / SEQUENCE;
         if (count == 0) return 0;
-        System.arraycopy(input, anchor, output, out + 3 + literals, end - anchor);
+        System.arraycopy(input, anchor, scratch, literals, end - anchor);
         literals += end - anchor;
-        put24(output, out, (literals << 4) | 12);
-        cursor = out + 3 + literals;
+
         int limit = out + (end - start);
-        if (limit - cursor < 3) return 0;
+        cursor = Huffman.write(scratch, literals, output, out);
+        if (cursor == 0) {
+            // The first match saves at least four bytes, covering the three-byte header.
+            put24(output, out, (literals << 4) | 12);
+            System.arraycopy(scratch, 0, output, out + 3, literals);
+            cursor = out + 3 + literals;
+        }
+        if (limit - cursor < 4) return 0;
         if (count >= 128) output[cursor++] = (byte) (128 + (count >>> 8));
         output[cursor++] = (byte) count;
-        output[cursor++] = 0; // Predefined FSE tables.
-        return writeSequences(output, out, limit, count);
+        // RLE offset code 2 with zero extra-bit value means explicit distance one.
+        // A repeat code would depend on offsets in previous blocks of this frame.
+        output[cursor++] = (byte) (runs ? 0x10 : 0);
+        if (runs) output[cursor++] = 2;
+        return writeSequences(output, out, limit, sequences, runs);
     }
 
-    private int writeSequences(byte[] output, int out, int limit, int count) {
+    private int writeSequences(byte[] output, int out, int limit, int sequences, boolean runs) {
         bits = bitCount = 0;
         int ll = 0, ml = 0, of = 0;
-        // Zstd decodes backwards. The last sequence has no state update.
-        for (int i = count - 1; i >= 0; i--) {
-            // At most 17 state bits and 15 + 15 + 16 extra bits per sequence.
-            if (limit - cursor < 8) return 0;
-            int literal = literalLengths[i];
-            int match = matchLengths[i];
-            int offset = distances[i] + 3; // Explicit distance, no repeat codes.
-            int l = LL_CODE[literal], m = ML_CODE[match], o = log2(offset);
-            int lt = LL[l][ll], mt = ML[m][ml], ot = OF[o][of];
-            if (i < count - 1) {
-                put(output, of, ot >>> 6);
-                put(output, ml, mt >>> 6);
-                put(output, ll, lt >>> 6);
-            }
+        // Sequences are already in reverse order. The last has no state update.
+        for (int p = sequences; p < scratch.length; p += SEQUENCE) {
+            // The 17 state bits advance at most three bytes before the second store.
+            if (limit - cursor < 3 + Long.BYTES) return 0;
+            int literal = get16(scratch, p);
+            int match = get16(scratch, p + 2);
+            int offset = get16(scratch, p + 4) + 3;
+            // Above 255 the RFC tables double the length range with every code.
+            int l = literal < 256 ? LL_CODE[literal] : log2(literal) + 19;
+            int m = match < 256 ? ML_CODE[match] : log2(match) + 36;
+            int o = log2(offset);
+            int lt = LL[l][ll], mt = ML[m][ml], ot = runs ? 0 : OF[o][of];
+            if (p != sequences) put(output, of, ot >>> 6, ml, mt >>> 6, ll, lt >>> 6);
             ll = lt & 63;
             ml = mt & 63;
             of = ot & 63;
-            put(output, literal, LL_BITS[l]);
-            put(output, match, ML_BITS[m]);
-            put(output, offset, o);
+            put(output, literal, LL_BITS[l], match, ML_BITS[m], offset, o);
         }
-        if (limit - cursor < 4) return 0; // Final states, stop bit and padding.
-        put(output, ml, 6);
-        put(output, of, 5);
-        put(output, ll, 6);
+        if (limit - cursor < Long.BYTES) return 0;
+        put(output, ml, 6, of, runs ? 0 : 5, ll, 6);
         output[cursor++] = (byte) (bits | (1 << bitCount));
         return cursor - out;
     }
 
-    private void put(byte[] output, int value, int length) {
-        bits |= (value & ((1 << length) - 1)) << bitCount;
-        bitCount += length;
-        while (bitCount >= 8) {
-            output[cursor++] = (byte) bits;
-            bits >>>= 8;
-            bitCount -= 8;
-        }
+    // At most 16 bits per field plus seven pending bits. Only whole bytes
+    // advance the cursor, the next store overwrites the unused high bytes.
+    private void put(byte[] output, int a, int na, int b, int nb, int c, int nc) {
+        long packed = c & ((1 << nc) - 1);
+        packed = (packed << nb) | (b & ((1 << nb) - 1));
+        packed = (packed << na) | (a & ((1 << na) - 1));
+        long value = bits | (packed << bitCount);
+        bitCount += na + nb + nc;
+        LONG_LE.set(output, cursor, value);
+        cursor += bitCount >>> 3;
+        bits = (int) (value >>> (bitCount & ~7));
+        bitCount &= 7;
+    }
+
+    private static int get16(byte[] bytes, int pos) {
+        return (bytes[pos] & 255) | ((bytes[pos + 1] & 255) << 8);
+    }
+
+    private static void put16(byte[] bytes, int pos, int value) {
+        bytes[pos] = (byte) value;
+        bytes[pos + 1] = (byte) (value >>> 8);
     }
 
     private static void put32(byte[] bytes, int pos, int value) {
@@ -170,8 +234,7 @@ final class FastZstdEncoder {
     }
 
     private static void put24(byte[] bytes, int pos, int value) {
-        bytes[pos] = (byte) value;
-        bytes[pos + 1] = (byte) (value >>> 8);
+        put16(bytes, pos, value);
         bytes[pos + 2] = (byte) (value >>> 16);
     }
 
@@ -180,8 +243,8 @@ final class FastZstdEncoder {
     }
 
     private static byte[] codes(int[] lengths) {
-        byte[] result = new byte[BLOCK];
-        for (int i = 0, pos = 0; pos < BLOCK; i++) {
+        byte[] result = new byte[256];
+        for (int i = 0, pos = 0; pos < result.length; i++) {
             int end = pos + (1 << lengths[i]);
             Arrays.fill(result, pos, end, (byte) i);
             pos = end;
@@ -218,5 +281,129 @@ final class FastZstdEncoder {
             Arrays.fill(table[symbol], base, base + (1 << width), (width << 6) | state);
         }
         return table;
+    }
+
+    /** Fixed models for narrow, medium and wide distributions of byte differences. */
+    private static final class Huffman {
+        private static final int[][] WEIGHTS = transitions(5, 1, 24, 2, 1, 1, 1, 1, 1);
+        private static final Huffman NARROW = new Huffman(3, 1, 2, 1, 1, 2, 3, 236, 3, 2, 2, 1, 2);
+        private static final Huffman MEDIUM = new Huffman(4, 1, 4, 4, 5, 9, 210, 10, 5, 4, 4);
+        private static final Huffman WIDE = new Huffman(5, 2, 8, 9, 22, 174, 23, 9, 8, 1);
+
+        private final int[] codes = new int[256];
+        private final byte[] tree;
+
+        // Counts in unsigned byte order. Lengths increase to nine bits around
+        // the middle of the alphabet, then decrease towards negative deltas.
+        private Huffman(int firstLength, int... counts) {
+            int symbol = 0;
+            for (int i = 0; i < counts.length; i++) {
+                int length = 9 - Math.abs(9 - firstLength - i);
+                Arrays.fill(codes, symbol, symbol + counts[i], length);
+                symbol += counts[i];
+            }
+            tree = encodeWeights(codes);
+            // Canonical codes in increasing weight order (RFC 8878 section 4.2.1.3).
+            // Pack the code and its length into one lookup.
+            int next = 0;
+            for (int length = 9; length >= firstLength; length--) {
+                for (int i = 0; i < codes.length; i++) {
+                    if (codes[i] == length) codes[i] |= next++ << 4;
+                }
+                next >>>= 1;
+            }
+        }
+
+        // RFC 8878 section 4.2.1.2. The last weight is implicit. Build the
+        // header once from the same lengths as the codes, with two FSE states.
+        private static byte[] encodeWeights(int[] lengths) {
+            byte[] header = new byte[128];
+            put32(header, 1, 0x1d24f220); // WEIGHTS distribution, accuracy log 5.
+            int end = 5, pending = 0, n = 0;
+            int[] states = new int[2];
+            for (int i = 254; i >= 0; i--) {
+                int state = states[i & 1];
+                int t = WEIGHTS[10 - lengths[i]][state];
+                states[i & 1] = t & 31;
+                if (i < 253) {
+                    int width = t >>> 6;
+                    pending |= (state & ((1 << width) - 1)) << n;
+                    n += width;
+                    if (n >= 8) {
+                        header[end++] = (byte) pending;
+                        pending >>>= 8;
+                        n -= 8;
+                    }
+                }
+            }
+            put24(header, end, pending | ((states[1] | (states[0] << 5) | 1024) << n));
+            end += (n + 11 + 7) / 8;
+            header[0] = (byte) (end - 1);
+            return Arrays.copyOf(header, end);
+        }
+
+        static int write(byte[] input, int size, byte[] output, int out) {
+            if (size < 512) return 0;
+            int narrow = 0, medium = 0, wide = 0, samples = 0;
+            for (int i = 0; i < size; i += 113) {
+                int symbol = input[i] & 255;
+                narrow += NARROW.codes[symbol] & 15;
+                medium += MEDIUM.codes[symbol] & 15;
+                wide += WIDE.codes[symbol] & 15;
+                samples++;
+            }
+            Huffman model = narrow < medium ? NARROW : MEDIUM;
+            if (wide < Math.min(narrow, medium)) model = WIDE;
+            if (Math.min(wide, Math.min(narrow, medium)) >= samples * 8) return 0;
+
+            // Four backwards bitstreams. Reserve five bytes for the literals
+            // header and six for the first three compressed stream sizes.
+            System.arraycopy(model.tree, 0, output, out + 5, model.tree.length);
+            int jump = out + 5 + model.tree.length;
+            int p = jump + 6;
+            int chunk = (size + 3) / 4;
+            for (int i = 0; i < 4; i++) {
+                int start = p;
+                p = model.stream(input, i * chunk, Math.min(size, (i + 1) * chunk), output, p, out + size);
+                if (p == 0) return 0;
+                if (i < 3) put16(output, jump + 2 * i, p - start);
+            }
+            long header = 14L | ((long) size << 4) | ((long) (p - out - 5) << 22);
+            put32(output, out, (int) header);
+            output[out + 4] = (byte) (header >>> 32);
+            return p;
+        }
+
+        private int stream(byte[] input, int from, int i, byte[] output, int p, int limit) {
+            long bits = 0;
+            int n = 0;
+            // Three independent pairs, at most 6 * 9 + 7 bits per store.
+            while (i - from >= 6) {
+                if (limit - p < Long.BYTES) return 0;
+                int a = codes[input[--i] & 255], b = codes[input[--i] & 255];
+                int c = codes[input[--i] & 255], d = codes[input[--i] & 255];
+                int e = codes[input[--i] & 255], f = codes[input[--i] & 255];
+                int ab = pair(a, b), cd = pair(c, d), ef = pair(e, f);
+                int nab = (a & 15) + (b & 15), ncd = (c & 15) + (d & 15);
+                bits |= (((((long) ef << ncd) | cd) << nab) | ab) << n;
+                n += nab + ncd + (e & 15) + (f & 15);
+                LONG_LE.set(output, p, bits);
+                p += n >>> 3;
+                bits >>>= n & ~7;
+                n &= 7;
+            }
+            while (i > from) {
+                int code = codes[input[--i] & 255];
+                bits |= (long) (code >>> 4) << n;
+                n += code & 15;
+            }
+            if (limit - p < Long.BYTES) return 0;
+            LONG_LE.set(output, p, bits | (1L << n));
+            return p + (n >>> 3) + 1;
+        }
+
+        private static int pair(int a, int b) {
+            return (a >>> 4) | ((b >>> 4) << (a & 15));
+        }
     }
 }

@@ -242,9 +242,15 @@ RasterOperations.mosaic(List.of(Path.of("west.tif"), Path.of("ost.tif")),
 Hier steht die erste `3` für den Gleitkomma-Predictor und die letzte
 `1` für die schnelle ZSTD-Suche. Stufe 2 überspringt bei erfolgloser
 Suche weniger Positionen und verwendet eine grössere Hashtabelle.
+Beide Stufen wählen je Block zwischen einer allgemeinen Suche und
+einer Suche nach langen Nullfolgen, wie sie etwa nach Predictor 3
+vorkommen. Die übrigen Bytes können sie mit Huffman kodieren.
+Die Dateigrösse hängt vom Datenmuster ab. Stufe 2 garantiert keine
+kleinere Datei als Stufe 1.
+
 Beide Stufen schreiben pro Tile einen verlustfreien Frame mit 64 KiB
 Fenster ohne optionale Frame-Prüfsumme. Sie verwenden pro gleichzeitigem
-Encoder bis zu 128 bzw. 160 KiB für Such- und Sequenzdaten zusätzlich
+Encoder bis zu 112 bzw. 128 KiB für Suchdaten, Literale und Sequenzen zusätzlich
 zu den Tile-Puffern. Die Puffer gehören dem Schreibaufruf und werden
 für nachfolgende Tiles wiederverwendet. Die Datei kann grösser werden
 als mit Stufe 3. Die Nummern bezeichnen Strategien von Raster Java.

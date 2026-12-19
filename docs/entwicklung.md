@@ -67,9 +67,13 @@ Aircompressor initialisiert seinen direkt aufgerufenen Pure-Java-ZSTD-Codec
 intern über `sun.misc.Unsafe`. Die versionsgebundene
 Ausnahme für diesen reflektiven Zugriff steht in [AGENTS.md](../AGENTS.md#architektur).
 Die [schnellen Schreibstufen](bibliothek.md#zstd-stufen) verwenden
-JDK-Arrays und einen eigenen, auf 64-KiB-Blöcke, unkomprimierte Literale
-und vordefinierte FSE-Tabellen begrenzten Encoder nach
+JDK-Arrays und einen eigenen Encoder nach
 [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html).
+Er schreibt Blöcke bis 64 KiB. Für Literale stehen drei feste
+Huffman-Tabellen und die unkomprimierte Ablage zur Verfügung.
+Sequenzen verwenden vordefinierte FSE-Tabellen, bei Nullfolgen
+einen konstanten Offset-Code. Ein Little-Endian-`VarHandle` schreibt
+mehrere Codes gemeinsam ins Bytearray.
 
 [settings.gradle](../settings.gradle) setzt mit vollständigen Zugangsdaten
 für Plugins und die weiteren Dependencies
