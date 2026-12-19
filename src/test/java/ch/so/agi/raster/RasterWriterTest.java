@@ -12,10 +12,12 @@ import java.io.InterruptedIOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.Random;
 import java.util.concurrent.FutureTask;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -255,6 +257,45 @@ class RasterWriterTest {
         try (var reader = RasterReader.open(physical.resolve("output.tif"))) {
             assertEquals(37, reader.readBands(0, 0, 1, 1).value(0));
         }
+    }
+
+    @Test
+    void fastZstdReusesAnEncoderAcrossMixedBlocksAndEdgeTiles() throws IOException {
+        int width = 512, height = 400;
+        var metadata = RasterMetadata.numeric(width, height + 1, SampleType.UInt8, OptionalDouble.empty(),
+                List.of(NO_BAND_METADATA));
+        byte[] data = new byte[width * (height + 1)];
+        new Random(17).nextBytes(data);
+        // One full tile with raw, constant and many short matches, then a partial block.
+        Arrays.fill(data, 65536, 131072, (byte) 42);
+        for (int i = 131072; i < 196608; i++) data[i] &= 3;
+        Arrays.fill(data, 196608, width * height, (byte) 0);
+        for (int level : new int[]{1, 2}) {
+            var file = dir.resolve("mixed-" + level + ".tif");
+            var options = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD,
+                    1, width, height, RasterWriter.Overview.NEAREST, false, level);
+            RasterWriter.write(file, metadata, options, (x, y, w, h) -> {
+                var tile = new RasterSamples(SampleType.UInt8, w * h);
+                System.arraycopy(data, y * width, tile.bytes(), 0, w * h);
+                return tile;
+            });
+            try (var reader = RasterReader.open(file)) {
+                assertEquals(50000, reader.storage().compression());
+                assertArrayEquals(data, reader.readBands(0, 0, width, height + 1).bytes());
+            }
+        }
+    }
+
+    @Test
+    void checksZstdLevelAgainstTheCodec() {
+        assertEquals(3, new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD,
+                1, 16, 16, RasterWriter.Overview.NEAREST, false).zstdLevel());
+        for (int level : new int[]{-1, 0, 4}) {
+            assertThrows(IllegalArgumentException.class, () -> new RasterWriter.Options(RasterWriter.Container.AUTO,
+                    false, TiffCompression.ZSTD, 1, 16, 16, RasterWriter.Overview.NEAREST, false, level));
+        }
+        assertThrows(IllegalArgumentException.class, () -> new RasterWriter.Options(RasterWriter.Container.AUTO,
+                false, TiffCompression.LZW, 1, 16, 16, RasterWriter.Overview.NEAREST, false, 1));
     }
 
     @Test

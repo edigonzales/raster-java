@@ -226,6 +226,36 @@ veröffentlicht eine neue Datei atomar per Hardlink. Explizites
 Ziel werden auch Symlinks und Hardlinks erkannt. Das Dateisystem muss
 die für die gewählte Publikation erforderliche Operation unterstützen.
 
+### ZSTD-Stufen
+
+Der Konstruktor mit acht Argumenten verwendet bei ZSTD weiterhin Stufe 3
+(Aircompressor). Das neunte Argument `zstdLevel` wählt beim Schreiben
+von TIFF, BigTIFF und COG die Suchstrategie für alle Tiles und Overviews.
+
+```java
+var fast = new RasterWriter.Options(RasterWriter.Container.AUTO, false,
+        TiffCompression.ZSTD, 3, 256, 256, RasterWriter.Overview.NEAREST, false, 1);
+RasterOperations.mosaic(List.of(Path.of("west.tif"), Path.of("ost.tif")),
+        Path.of("schnell-api.tif"), fast);
+```
+
+Hier steht die erste `3` für den Gleitkomma-Predictor und die letzte
+`1` für die schnelle ZSTD-Suche. Stufe 2 überspringt bei erfolgloser
+Suche weniger Positionen und verwendet eine grössere Hashtabelle.
+Beide Stufen schreiben pro Tile einen verlustfreien Frame mit 64 KiB
+Fenster ohne optionale Frame-Prüfsumme. Sie verwenden pro gleichzeitigem
+Encoder bis zu 128 bzw. 160 KiB für Such- und Sequenzdaten zusätzlich
+zu den Tile-Puffern. Die Puffer gehören dem Schreibaufruf und werden
+für nachfolgende Tiles wiederverwendet. Die Datei kann grösser werden
+als mit Stufe 3. Die Nummern bezeichnen Strategien von Raster Java.
+Gleiche Stufen in GDAL können andere Ergebnisse bei Grösse und Zeit liefern.
+
+ZSTD erlaubt nur 1, 2 und 3. Bei anderen Kompressionsarten verlangt der
+neunte Parameter 0. Ungültige Kombinationen lösen bereits beim Erzeugen
+von `Options` eine `IllegalArgumentException` aus. Bestehende
+Konstruktoraufrufe bleiben gültig. Java-Record-Patterns für `Options`
+benötigen das zusätzliche Feld.
+
 ## Sampling, Clip und Grid-Alignment
 
 `RasterGrid` verwendet äussere Pixelecken und eine negative Y-Schrittweite.

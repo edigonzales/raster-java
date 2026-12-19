@@ -61,11 +61,15 @@ export ORG_GRADLE_PROJECT_sogeoSnapshotsUrl="$(mktemp -d)"
 ./gradlew clean check installDist
 ```
 
-Die ZSTD-Kompression verwendet `io.airlift:aircompressor:2.0.3`
+Der ZSTD-Reader und die Standardstufe 3 des Writers verwenden `io.airlift:aircompressor:2.0.3`
 (Apache-2.0). Die Distribution enthält auch Lizenz und Notices.
 Aircompressor initialisiert seinen direkt aufgerufenen Pure-Java-ZSTD-Codec
 intern über `sun.misc.Unsafe`. Die versionsgebundene
 Ausnahme für diesen reflektiven Zugriff steht in [AGENTS.md](../AGENTS.md#architektur).
+Die [schnellen Schreibstufen](bibliothek.md#zstd-stufen) verwenden
+JDK-Arrays und einen eigenen, auf 64-KiB-Blöcke, unkomprimierte Literale
+und vordefinierte FSE-Tabellen begrenzten Encoder nach
+[RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html).
 
 [settings.gradle](../settings.gradle) setzt mit vollständigen Zugangsdaten
 für Plugins und die weiteren Dependencies
@@ -143,6 +147,9 @@ macOS ARM64 ist die Pflichtplattform für die Native-Abnahme. Die
 GitHub-Actions-CI führt die Prüfungen zusätzlich auf Linux x86_64 aus.
 Ein separater Lauf mit `--public-cog` vergleicht ein kleines Fenster des
 öffentlichen Solothurner swissALTI3D-COG über HTTPS mit GDAL.
+
+Für eine reine JVM-Prüfung entfällt der zweite `--cli`-Parameter mit
+dem Native Binary. Dieser Lauf prüft das JAR und die installierte JVM-CLI.
 
 ## Performance-Baseline wiederholen
 

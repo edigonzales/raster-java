@@ -25,7 +25,7 @@ final class RasterCli {
               raster compare-crs <file> --wkt <file> [--catalog <file>]
               raster translate <file-or-url> <output> [--cog] [--replace] [--format auto|classic|bigtiff]
                 [--compression none|deflate|lzw|zstd] [--predictor 1|2|3] [--tile <width>,<height>]
-                [--overview nearest|average]
+                [--zstd-level 1|2|3] [--overview nearest|average]
               raster sample-world <file-or-url> --xy <x>,<y> [--band <index>] [--wkt <file>]
               raster clip <file-or-url> <output> --window <col>,<row>,<width>,<height> [writer options]
               raster clip <file-or-url> <output> --bounds <west>,<south>,<east>,<north> [writer options]
@@ -233,6 +233,7 @@ final class RasterCli {
         var compression = options.compression();
         var overview = options.overview();
         int predictor = options.predictor();
+        int zstdLevel = 3;
         int width = options.tileWidth(), height = options.tileHeight();
         boolean cog = false, replace = false;
         var seen = new HashSet<String>();
@@ -252,6 +253,7 @@ final class RasterCli {
             switch (flag) {
                 case "--format" -> container = RasterWriter.Container.valueOf(value.toUpperCase(Locale.ROOT));
                 case "--compression" -> compression = TiffCompression.valueOf(value.toUpperCase(Locale.ROOT));
+                case "--zstd-level" -> zstdLevel = Integer.parseInt(value);
                 case "--overview" -> overview = RasterWriter.Overview.valueOf(value.toUpperCase(Locale.ROOT));
                 case "--predictor" -> predictor = Integer.parseInt(value);
                 case "--tile" -> {
@@ -264,7 +266,11 @@ final class RasterCli {
             }
         }
         require(cog || !seen.contains("--overview"));
-        return new RasterWriter.Options(container, cog, compression, predictor, width, height, overview, replace);
+        if (compression != TiffCompression.ZSTD && seen.contains("--zstd-level")) {
+            throw new IllegalArgumentException("--zstd-level requires --compression zstd");
+        }
+        return new RasterWriter.Options(container, cog, compression, predictor, width, height, overview, replace,
+                compression == TiffCompression.ZSTD ? zstdLevel : 0);
     }
 
     private static CrsCatalog catalogue(String[] args, int start) throws IOException {

@@ -1980,3 +1980,189 @@ ohne neue Abstraktionen oder Anforderungen an Aufrufer. Temporäre Raster
 und Versuchscode entfernt. UTF-8, lokale Links und Anker, Skill-Verweise,
 Frontmatter und `git diff --check` bestanden. R7.2 ist auf macOS ARM64
 lokal abgenommen.
+
+## R7.3 – ZSTD-Performance auf der JVM (19.12.2026)
+
+Start auf `codex/r73-zstd` ab `15278c5` mit sauberem Index und
+Arbeitsbaum. Die installierte JVM-CLI von R7.2 vor `clean` gesichert.
+Auf ausdrücklichen Auftrag nur JVM, daher kein Native-Build, Native-Test
+oder Native-Vergleich und keine neue Native-Abnahme.
+
+### Entscheidung und Umsetzung
+
+- Die [R7.2-Messung](#r72--codec-performance-19122026) zeigte die
+  Suchkosten und den geringen Zeitgewinn durch isolierte Pufferänderungen.
+  Erneute Prüfung des Quellen-JARs von Airlift Aircompressor 2.0.3
+  (Maven Central, Apache-2.0, Tag 2.0.3). Der öffentliche Kompressor
+  setzt Stufe 3 fest. Die interne Strategie FAST ist nicht implementiert.
+  Keine Übernahme oder Änderung von Airlift-Quelltext, kein Zugriff auf
+  paketinterne Klassen und keine zusätzliche Abhängigkeit.
+- Deshalb zwei optionale Schreibprofile in einem eigenen begrenzten
+  Encoder nach [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html),
+  insbesondere Abschnitte 3.1.1 und 4.1.1. Ein Hashzugriff pro geprüfter
+  Position, längere Übereinstimmungen per `Arrays.mismatch`. Nach einer
+  erfolglosen Suche wächst die Schrittweite je 8 bzw. 64 übersprungene
+  oder geprüfte Bytes seit dem letzten Treffer. Kleine Vorversuche mit
+  unterschiedlichen Schrittweiten und Tabellengrössen per `zsh variants`
+  und GDAL. Wiederholungscodes für den vorigen Abstand sparten dort nur
+  rund 18 kB pro Mosaik und wurden weggelassen.
+- Pro Tile ein Frame mit Inhaltsgrösse, 64 KiB Fenster und ohne optionale
+  Prüfsumme. Konstante Blöcke per Lauflänge, sonst unkomprimierte Literale
+  und vordefinierte FSE-Tabellen für Sequenzen. Bei fehlendem Platz oder
+  ohne Treffer wird der Block roh gespeichert. Die obere Schranke ist
+  die Rohgrösse plus zehn Bytes und drei Bytes je angefangene 64 KiB.
+  Such- und Sequenzpuffer bleiben pro Encoder auf maximal 128 KiB
+  (Stufe 1) bzw. 160 KiB (Stufe 2) Nutzdaten begrenzt. Tabellen für
+  Längencodes und Zustandsübergänge werden einmal pro Klasse angelegt.
+- `RasterWriter.Options` erhält als neuntes Argument `zstdLevel`.
+  Der bisherige Konstruktor bleibt aufrufbar. Record-Patterns im
+  Quellcode benötigen das neue Feld. Die CLI nimmt `--zstd-level 1|2|3`
+  nur mit ZSTD an. Aircompressor bleibt Reader für alle Profile und
+  unveränderter Standard-Encoder (3). Frühere Aufrufer brauchen keine
+  Angaben zur internen Blockaufteilung.
+
+### Produktprüfung
+
+Apple M5 mit zehn Kernen und 24 GiB RAM, macOS 27.0.1 ARM64, Build-JDK
+25.0.4.1.1, Temurin 21.0.10 für Bibliothek und installierte JVM-CLI,
+GDAL 3.13.3 aus QGIS, lokales Maven-Verzeichnis aus R6.
+`./gradlew dependencies --configuration runtimeClasspath` bestätigte
+CRS Java 0.1.0-SNAPSHOT und Aircompressor 2.0.3.
+`./gradlew test --tests '*RasterWriterTest' --tests '*MosaicTest'`,
+`./gradlew clean check` (90 Tests) und `./gradlew installDist javadoc`
+bestanden. Fehlende Parameterdokumentation aus dem ersten Javadoc-Lauf
+ergänzt. Bekannte Unsafe-Warnung der Abhängigkeit beim Testen.
+
+- [JVM-Referenzabnahme](entwicklung.md#referenzabnahme) mit
+  `gdalpython -u src/test/reference/verify.py`, JAR und einem `--cli`
+  für die installierte JVM-CLI bestanden. Einschliesslich beider neuer
+  Profile mit COG-Validator, Werten sämtlicher Overviews und HTTP-Lesen,
+  widersprüchlicher Optionen, HTTPS sowie BigTIFF-Offset über 4 GiB.
+- `javac` und `java` ausserhalb des Projekts mit den installierten JARs
+  für HeightRaster, das neue Mosaikbeispiel und die README-Befehle.
+  GDAL bestätigte alle Hauptbildwerte. Zusätzlich `java -Xmx96m` mit
+  temporärem Testprogramm `Stress`, 5’212 Roundtrips mit dem separaten
+  Aircompressor-Decoder, 256 Bytes bis 9 MiB, Konstanten, Zufallsdaten,
+  wiederholte Bereiche und wechselnde Blockarten.
+- `gdalpython edge.py` für fünf zusätzliche Big-Endian-BigTIFFs aus
+  GDAL mit UInt8, UInt32, Float32 oder Float64, einem bis drei Bändern,
+  Predictor 1 bis 3, Randkacheln und bis zu 9 MiB je Ausgabetile.
+  Alle 15 Übersetzungen mit der JVM-CLI per GDAL bitgleich gelesen.
+  Die zehn schnellen Ausgaben auch über die CLI wieder unkomprimiert
+  ausgegeben und die Werte erneut mit GDAL verglichen.
+
+### Mosaik mit swissALTI3D
+
+Dieselben 16 swissALTI3D-Kacheln von 2025 bei Solothurn wie im
+[R7-Vergleich](#swissalti3d--vergleich-mit-gdal-19122026).
+`xargs -P4 -n1 curl -fsSL --retry 2 -O <urls` und `python3 sha.py`
+für den Abgleich der 16 SHA-256-Werte mit STAC. 254’686’007 Bytes,
+LZW, 0,5 m, Float32, EPSG:2056. Ziel jeweils 8000 × 8000 Pixel,
+Tiles 256 × 256, ZSTD und Predictor 3 ohne Overviews.
+
+Befehle und Messgrenzen wie bei R7, diesmal nur die installierten
+JVM-CLIs und GDAL. Bei R7.2 den Standard belassen. Bei R7.3 pro
+Lauf `--zstd-level L` und bei GDAL `-co ZSTD_LEVEL=L` mit L von 1 bis 3.
+Die Nummern stehen für produktspezifische Strategien. Bei GDAL gilt
+`NUM_THREADS` separat für VRT-Lesen und Schreiben. `zsh bench` mit
+`python3 run.py` mass die vollständige Wandzeit inklusive Prozessstart
+und bei GDAL auch VRT-Aufbau, Ergänzung der Einheit und Löschen des VRT.
+Pro Kombination ein vorab geprüfter Vorlauf und sechs Messungen mit
+je einem neuen Prozess bei warmem Dateicache in rotierender Reihenfolge.
+Keine konkurrierenden Tests, Builds oder Benchmarks. `python3 stats.py`
+für Median, Spanne und Durchsatz. RSS zeigt Median und Maximum der
+Prozessspitzen aus `os.wait4`, für GDAL die höhere der beiden Spitzen.
+Heap und GDAL-Blockcache sind verschiedene Teile des Prozessspeichers.
+
+128 MiB Heap bzw. GDAL-Cache, ein Worker.
+
+| Produkt | Stufe | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB | Datei MiB |
+|---|---|---|---|---|---|---|
+| R7.2 | 3 | 2,342 | 2,325–2,424 | 27,3 | 148,4/151,0 | 105,22 |
+| R7.3 | 1 | 1,526 | 1,452–1,567 | 42,0 | 144,7/151,3 | 123,07 |
+| R7.3 | 2 | 1,756 | 1,647–1,894 | 36,4 | 144,4/152,0 | 118,19 |
+| R7.3 | 3 | 2,378 | 2,321–2,412 | 26,9 | 148,8/152,1 | 105,22 |
+| GDAL | 1 | 1,167 | 1,135–1,190 | 54,8 | 181,1/181,2 | 104,41 |
+| GDAL | 2 | 1,278 | 1,262–1,294 | 50,1 | 181,4/181,6 | 104,67 |
+| GDAL | 3 | 1,252 | 1,228–1,295 | 51,1 | 181,9/182,0 | 104,65 |
+
+128 MiB Heap bzw. GDAL-Cache, vier Worker.
+
+| Produkt | Stufe | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB | Datei MiB |
+|---|---|---|---|---|---|---|
+| R7.2 | 3 | 1,093 | 1,042–1,118 | 58,6 | 157,1/163,3 | 105,22 |
+| R7.3 | 1 | 0,777 | 0,748–0,838 | 82,4 | 151,2/151,8 | 123,07 |
+| R7.3 | 2 | 0,874 | 0,853–0,940 | 73,2 | 151,2/151,4 | 118,19 |
+| R7.3 | 3 | 1,072 | 1,052–1,135 | 59,7 | 156,9/162,3 | 105,22 |
+| GDAL | 1 | 0,461 | 0,449–0,472 | 138,8 | 208,1/210,1 | 104,41 |
+| GDAL | 2 | 0,504 | 0,491–0,534 | 127,0 | 211,1/214,6 | 104,67 |
+| GDAL | 3 | 0,499 | 0,481–0,532 | 128,2 | 202,3/203,4 | 104,65 |
+
+32 MiB Heap bzw. 16 MiB GDAL-Cache, vier Worker.
+
+| Produkt | Stufe | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB | Datei MiB |
+|---|---|---|---|---|---|---|
+| R7.2 | 3 | 1,180 | 1,114–1,223 | 54,2 | 98,8/103,9 | 105,22 |
+| R7.3 | 1 | 0,764 | 0,718–0,804 | 83,8 | 93,3/94,7 | 123,07 |
+| R7.3 | 2 | 0,922 | 0,871–0,971 | 69,4 | 94,7/96,5 | 118,19 |
+| R7.3 | 3 | 1,175 | 1,162–1,230 | 54,5 | 98,2/104,2 | 105,22 |
+| GDAL | 1 | 0,701 | 0,689–0,719 | 91,2 | 88,6/92,6 | 104,41 |
+| GDAL | 2 | 0,737 | 0,706–0,754 | 86,8 | 94,6/95,4 | 104,67 |
+| GDAL | 3 | 0,734 | 0,718–0,760 | 87,2 | 86,4/87,3 | 104,65 |
+
+Mit vier Workern und `-Xmx128m` spart Stufe 1 gegenüber R7.2 im Median
+28,9 % Wandzeit und erzeugt 17,0 % grössere Dateien. Für Stufe 2 sind
+es 20,0 % und 12,3 %. Beide senken den Spitzen-RSS um rund 11 MiB.
+Mit einem Worker sinkt die Zeit um 34,9 bzw. 25,0 %, der höchste RSS
+liegt bis 1 MiB über R7.2. Die Dateigrösse ist je Profil konstant.
+
+Bei vier Workern braucht Stufe 1 mit 128 MiB Heap 68 % länger als
+GDAL Stufe 1 mit 128 MiB Cache. Mit `-Xmx32m` und `GDAL_CACHEMAX=16`
+sind es 9 % bei 2,1 MiB höherem Spitzen-RSS. Der kleinere Abstand
+entsteht vor allem durch den Zeitbedarf von GDAL bei kleinem Cache.
+Die Ergebnisse gelten für diese Höhenwerte und lokale CLI-Aufrufe.
+Für hohen Durchsatz bietet sich Stufe 1 an, für kleine Dateien bleibt
+Stufe 3 der Standard.
+
+`gdalpython verify.py results.jsonl …` im Messverzeichnis prüfte
+21 Vorläufe und 126 Messausgaben. Alle Float32-Rohwerte und Masken
+stimmen mit den 16 Eingaben überein. Keine NoData-Pixel in diesen
+Eingaben. Rastergrösse, Affintransformation, PixelIsArea, EPSG:2056,
+Bandattribute, Einheit Meter, NoData −9999, Tiles, Kompression und
+Predictor stimmen. `cmp` bestätigte für jede JVM-Stufe identische
+Dateien der Vorläufe mit einem und vier Workern bei 128 MiB Heap.
+Alle 21 Dateien auf Stufe 3 sind bytegleich mit R7.2.
+
+### Mosaik grösser als der Arbeitsspeicher
+
+`gdalpython fixtures.py` erzeugte zwei dünn belegte, unkomprimierte
+BigTIFFs mit 65’536 bzw. 1024 Spalten und 102’400 Zeilen. Für die
+JVM-CLI mit `-Xmx32m` und GC-Log mass `/usr/bin/time -l` den Aufruf
+`mosaic huge.tif large.tif edge.tif --threads 4 --tile 256,256 --compression zstd --zstd-level 1 --predictor 3 --replace`.
+Die 25,39 GiB Float32-Rohdaten bei 24 GiB RAM ergaben in 20,30 s
+mit 89,6 MiB Spitzen-RSS eine Datei mit 4’368’646 Bytes. GDAL
+bestätigte Grid, EPSG:2056 und sechs Stichproben in beiden Teilflächen.
+Wegen der vielen Nullen belegt dieser Fall die begrenzte Verarbeitung,
+die Kompressionsrate ist nicht auf reale Geländedaten übertragbar.
+
+### Abschluss
+
+`gdalpython fastcog.py` prüfte ausserdem acht COGs aus `clip` und
+`align` mit beiden schnellen Stufen, Nearest und Average. GDAL bestätigte
+das Layout, sämtliche Werte, NoData, Masken und gültigen Extremwerte
+auf dem Hauptbild und jeweils drei Overviews.
+
+Unabhängiger Review des Baums `9535ae40` ohne offene Befunde. Alle
+21 Tabellenzeilen und 147 Dateigrössen nachgerechnet. Zusätzlich 181
+verschiedene Blöcke pro schneller Stufe und vier COGs gegen GDAL
+geprüft. Ein gegen R7.2 kompilierter Java-21-Aufrufer lief mit dem
+R7.3-JAR. Anschliessender Vereinfachungsreview am selben Stand ohne
+Befunde. Beide Stufen teilen sich einen paketinternen Encoder und
+verwenden die vorhandene Kachelverarbeitung. Bestehende Mosaikaufrufe
+benötigen keine weiteren Parameter oder Zwischendateien.
+
+Temporäre Raster und Versuchscode entfernt. UTF-8, lokale Links und
+Anker, Skill-Verweise und Frontmatter mit `python3 /tmp/r7-mosaic/docs.py`
+sowie `git diff --check` und `git diff --cached --check` bestanden.
+R7.3 ist lokal auf der JVM unter macOS ARM64 abgenommen. Die letzte
+Native-Abnahme bleibt R7.2. Linux wurde lokal nicht geprüft.

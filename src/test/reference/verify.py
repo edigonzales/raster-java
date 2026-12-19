@@ -657,13 +657,17 @@ def compare_copy(source, output):
     return result
 
 
-def write_copy(output, source, producer, compression, predictor, container, tile, cog=False, average=False):
+def write_copy(output, source, producer, compression, predictor, container, tile, cog=False, average=False,
+               zstd_level=None):
     if isinstance(producer, list):
         subprocess.run([*producer, "--write", source, output, container, compression, str(predictor),
-                        str(cog).lower(), "AVERAGE" if average else "NEAREST", *map(str, tile)],
+                        str(cog).lower(), "AVERAGE" if average else "NEAREST", *map(str, tile),
+                        *([] if zstd_level is None else [str(zstd_level)])],
                        check=True, capture_output=True)
     else:
         options = ["--cog", "--overview", "average" if average else "nearest"] if cog else []
+        if zstd_level is not None:
+            options.extend(["--zstd-level", zstd_level])
         run(producer, "translate", source, output, "--format", container, "--compression", compression,
             "--predictor", predictor, "--tile", f"{tile[0]},{tile[1]}", *options)
 
@@ -736,7 +740,7 @@ def verify_writer(root, cli_paths, java21, classpath):
             assert result.GetRasterBand(1).GetOverviewCount() == 0
             expected_codec = None if codec == "NONE" else codec
             assert result.GetMetadataItem("COMPRESSION", "IMAGE_STRUCTURE") == expected_codec
-        print(f"{name}: Java 21 and both CLIs, {codec}/{predictor} {container}, exact GDAL values and metadata")
+        print(f"{name}: Java 21 and {len(cli_paths)} CLI(s), {codec}/{predictor} {container}, exact GDAL values and metadata")
 
     with serve_ranges(root) as (port, _):
         verify_written_cog(root, port, outputs, cli_paths)
@@ -745,6 +749,10 @@ def verify_writer(root, cli_paths, java21, classpath):
         reject(cli, "same file", "translate", original, original, "--replace")
         reject(cli, "multiple", "translate", original, root / "bad-tile.tif", "--tile", "4,16")
         reject(cli, "predictor", "translate", original, root / "bad-predictor.tif", "--predictor", 2)
+        bad_level = root / "bad-level.tif"
+        reject(cli, "ZSTD level", "translate", original, bad_level, "--compression", "zstd", "--zstd-level", 4)
+        reject(cli, "--compression zstd", "translate", original, bad_level, "--zstd-level", 1)
+        assert not bad_level.exists()
         assert not (root / "bad-tile.tif").exists() and not (root / "bad-predictor.tif").exists()
         existing = root / "cog-classic.tif"
         reject(cli, str(existing), "translate", original, existing)
@@ -762,7 +770,7 @@ def verify_writer(root, cli_paths, java21, classpath):
     byte_size = output.stat().st_size
     band = actual = None
     output.unlink()
-    print(f"Java 21 Writer AUTO: {byte_size} bytes, last tile at {offset}, value 231 in GDAL and both CLIs; Classic refused")
+    print(f"Java 21 Writer AUTO: {byte_size} bytes, last tile at {offset}, value 231 in GDAL and {len(cli_paths)} CLI(s); Classic refused")
 
 
 def verify_overview_validity(root, producers):
@@ -952,13 +960,17 @@ def verify_written_cog(root, port, outputs, cli_paths):
     samples = struct.unpack(f"={width * height}f", band.ReadRaster(buf_type=gdal.GDT_Float32))
     band = None
     dataset.Close()
-    plans = [("LZW", 3, "CLASSIC", False), ("ZSTD", 3, "BIGTIFF", True),
-             ("DEFLATE", 1, "AUTO", True), ("NONE", 1, "CLASSIC", False)]
-    for codec, predictor, container, average in plans:
+    plans = [("LZW", 3, "CLASSIC", False, None), ("ZSTD", 3, "BIGTIFF", True, None),
+             ("ZSTD", 3, "CLASSIC", False, 1), ("ZSTD", 3, "BIGTIFF", True, 2),
+             ("DEFLATE", 1, "AUTO", True, None), ("NONE", 1, "CLASSIC", False, None)]
+    for codec, predictor, container, average, zstd_level in plans:
         for number, producer in enumerate(outputs):
-            output = root / f"own-cog-{number}-{codec}.tif"
-            write_copy(output, path, producer, codec, predictor, container, (128, 128), cog=True, average=average)
+            output = root / f"own-cog-{number}-{codec}-{zstd_level}.tif"
+            write_copy(output, path, producer, codec, predictor, container, (128, 128), cog=True, average=average,
+                       zstd_level=zstd_level)
             result = compare_copy(path, output)
+            if zstd_level is not None:
+                assert result.GetMetadataItem("COMPRESSION", "IMAGE_STRUCTURE") == "ZSTD"
             warnings, errors, details = validate_cog(str(output), check_tiled=True, full_check=True)
             assert not warnings and not errors, (output, warnings, errors)
             ifds, offsets = details["ifd_offsets"], details["data_offsets"]

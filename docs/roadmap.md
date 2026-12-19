@@ -1,7 +1,8 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R7.2 ist auf macOS ARM64 mit lokalen Maven-Snapshots abgenommen.
-Die Java-API und die CLI unterstützen parallele Mosaike. R8 ist die nächste
+**Stand** — R7.3 ist auf der JVM unter macOS ARM64 mit lokalen Maven-Snapshots
+abgenommen. Die letzte Native-Abnahme erfolgte für R7.2. Java-API und CLI
+unterstützen parallele Mosaike und drei ZSTD-Stufen. R8 ist die nächste
 Etappe. R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
@@ -15,7 +16,7 @@ Die [README](../README.md) beschreibt die Nutzung. Für Architektur,
 Abhängigkeiten, Pflichtprüfungen und Abschluss gilt [AGENTS.md](../AGENTS.md).
 JAR und JVM-CLI benötigen Java 21, Build und Native Image verwenden JDK 25
 bzw. GraalVM 25. CRS Java liefert die öffentlichen GeoKeys und
-den Katalog. Aircompressor 2.0.3 liefert ZSTD.
+den Katalog. Aircompressor 2.0.3 liest ZSTD und schreibt die Standardstufe.
 
 - GeoTIFF, BigTIFF und COG mit Strips oder Tiles, lokalen und HTTP(S)-Quellen,
   expliziten Overviews und speicherbegrenzten Windows. Numerische Bänder
@@ -44,12 +45,24 @@ den Katalog. Aircompressor 2.0.3 liefert ZSTD.
 | [R7](#r7--mosaik) | Lokale Raster parallel zu einer Datei zusammenfügen. |
 | [R7.1](#r71--mosaik-performance) | Mosaike mit weniger Dekodierungen, Dateizugriffen und Kopien schreiben. |
 | [R7.2](#r72--codec-performance) | LZW und Float32-Predictor beschleunigen und ZSTD-Arbeitsspeicher untersuchen. |
+| [R7.3](#r73--zstd-performance) | Schnellere ZSTD-Ausgabe mit begrenztem Speicher für Java-API und CLI. |
 | R8 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
 | R9 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
 Umfang und Abnahme von R8 und R9 werden vor dem jeweiligen Auftrag
 konkretisiert. Änderungen an den Verbraucherprojekten benötigen einen
 ausdrücklichen Auftrag.
+
+## R7.3 – ZSTD-Performance
+
+- Die Suche nach wiederkehrenden Bytefolgen beschleunigen, schnellere
+  Stufen prüfen und Arbeitspuffer pro Encoder wiederverwenden. Die
+  bisherige ZSTD-Ausgabe als Standard erhalten. Jede Kachel bleibt ein
+  unabhängig lesbarer Frame. Keine nativen Codec-Abhängigkeiten.
+- Dieselben 16 [swissALTI3D-Kacheln](implementation-log.md#swissalti3d--vergleich-mit-gdal-19122026)
+  mit R7.2, R7.3 und GDAL vergleichen. Laufzeit, Durchsatz, maximalen RSS
+  und Dateigrösse erfassen. Rohwerte, Masken, Metadaten und kleine Heaps
+  prüfen. Für R7.3 ist die Abnahme auf die JVM beschränkt.
 
 ## R7.2 – Codec-Performance
 

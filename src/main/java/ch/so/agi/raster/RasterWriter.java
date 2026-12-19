@@ -56,21 +56,44 @@ public final class RasterWriter {
      * @param tileHeight positive multiple of 16, equal to the width for COG
      * @param overview reduction used for COG, RGB requires nearest
      * @param replaceExisting allow atomic replacement of an existing target
+     * @param zstdLevel ZSTD only: 1 for fast search, 2 for denser search, 3 for
+     *        Aircompressor's default. Use 0 with other codecs. Levels 1 and 2
+     *        trade larger files and no optional frame checksum for speed.
      */
     public record Options(Container container, boolean cog, TiffCompression compression, int predictor,
-            int tileWidth, int tileHeight, Overview overview, boolean replaceExisting) {
+            int tileWidth, int tileHeight, Overview overview, boolean replaceExisting, int zstdLevel) {
         /** Automatic container, ordinary TIFF, DEFLATE without prediction, 256 by 256 tiles, no replacement. */
         public static final Options DEFAULT = new Options(
                 Container.AUTO, false, TiffCompression.DEFLATE, 1, 256, 256, Overview.NEAREST, false);
 
         /**
-         * Checks tile dimensions.
-         * @throws IllegalArgumentException for nonpositive sizes or incomplete multiples of 16
+         * Uses level 3 for ZSTD and the default settings for other codecs.
+         * @param container offset format
+         * @param cog enable Cloud Optimized GeoTIFF layout
+         * @param compression lossless tile compression
+         * @param predictor TIFF predictor
+         * @param tileWidth tile width in pixels
+         * @param tileHeight tile height in pixels
+         * @param overview reduction used for COG
+         * @param replaceExisting allow atomic replacement
+         */
+        public Options(Container container, boolean cog, TiffCompression compression, int predictor,
+                int tileWidth, int tileHeight, Overview overview, boolean replaceExisting) {
+            this(container, cog, compression, predictor, tileWidth, tileHeight, overview, replaceExisting,
+                    compression == TiffCompression.ZSTD ? 3 : 0);
+        }
+
+        /**
+         * Checks tile dimensions and compression level.
+         * @throws IllegalArgumentException for invalid tile dimensions or an incompatible level
          */
         public Options {
             Objects.requireNonNull(container);
             Objects.requireNonNull(compression);
             Objects.requireNonNull(overview);
+            if (compression == TiffCompression.ZSTD ? zstdLevel < 1 || zstdLevel > 3 : zstdLevel != 0) {
+                throw new IllegalArgumentException("ZSTD level must be 1, 2 or 3 for ZSTD and 0 for other codecs");
+            }
             if (tileWidth <= 0 || tileHeight <= 0 || tileWidth % 16 != 0 || tileHeight % 16 != 0) {
                 throw new IllegalArgumentException("TIFF tile dimensions must be positive multiples of 16");
             }
@@ -134,7 +157,7 @@ public final class RasterWriter {
         checkInterrupted();
         Objects.requireNonNull(source);
         int tileBytes = validate(metadata, options);
-        long codecBound = TiffBlockEncoder.maxLength(options.compression, tileBytes);
+        long codecBound = TiffBlockEncoder.maxLength(options, tileBytes);
         if (codecBound > Integer.MAX_VALUE - 8L) {
             throw new IllegalArgumentException("Compressed TIFF tile exceeds Java array capacity");
         }

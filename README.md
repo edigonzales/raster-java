@@ -213,6 +213,7 @@ Höhenmodell in zwei Hälften und setzt es als ZSTD-COG wieder zusammen.
 ./bin/raster clip heights.tif west.tif --window 0,0,35,38
 ./bin/raster clip heights.tif ost.tif --window 35,0,35,38
 ./bin/raster mosaic gesamt.tif west.tif ost.tif --cog --compression zstd --predictor 3 --nodata -9999 --threads 4
+./bin/raster mosaic schnell.tif west.tif ost.tif --cog --compression zstd --zstd-level 1 --predictor 3 --nodata -9999 --threads 4
 ```
 
 Alle Eingaben müssen auf demselben Pixelgitter liegen und in GeoKeys,
@@ -234,11 +235,16 @@ Diese Optionen gelten für `translate`, `clip`, `align` und `mosaic`.
 |---|---|---|
 | `--format` | `auto`, `classic` oder `bigtiff` | `auto` |
 | `--compression` | `none`, `deflate`, `lzw` oder `zstd` | `deflate` |
+| `--zstd-level` | Nur mit `--compression zstd`. `1` für schnelle Suche, `2` für dichtere Suche, `3` für Aircompressor. | `3` |
 | `--predictor` | `1` ohne Vorhersage, `2` für komprimierte Ganzzahlen, `3` für komprimierte Gleitkommawerte | `1` |
 | `--tile` | `Breite,Höhe` in Pixeln, jeweils positive Vielfache von 16 | `256,256` |
 | `--cog` | COG mit internen Overviews nach Bedarf. Erfordert ein GeoTIFF-Grid mit Modell-GeoKey und quadratische Tiles bis 1024 × 1024 Pixel. | aus |
 | `--overview` | Nur mit `--cog`. `nearest` übernimmt den Wert links oben, `average` mittelt gültige Werte. Für RGB und RGBA nur `nearest`. | `nearest` |
 | `--replace` | Vorhandene Zieldatei überschreiben | aus |
+
+Alle drei ZSTD-Stufen sind verlustfrei. Die schnellen Stufen 1 und 2
+können grössere Dateien erzeugen und lassen die optionale Frame-Prüfsumme
+weg. Die Stufen sind [Profile von Raster Java](docs/bibliothek.md#zstd-stufen).
 
 ## Weiterführende Dokumentation
 

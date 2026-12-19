@@ -26,7 +26,8 @@ class ReadRaster {
             boolean cog = Boolean.parseBoolean(args[6]);
             var options = new RasterWriter.Options(RasterWriter.Container.valueOf(args[3]), cog,
                     TiffCompression.valueOf(args[4]), Integer.parseInt(args[5]), Integer.parseInt(args[8]),
-                    Integer.parseInt(args[9]), RasterWriter.Overview.valueOf(args[7]), false);
+                    Integer.parseInt(args[9]), RasterWriter.Overview.valueOf(args[7]), false,
+                    args.length > 10 ? Integer.parseInt(args[10]) : (args[4].equals("ZSTD") ? 3 : 0));
             try (var reader = open(args[1])) {
                 RasterWriter.write(Path.of(args[2]), reader, options);
             }
