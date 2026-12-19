@@ -66,6 +66,13 @@ Der ZSTD-Reader und die Standardstufe 3 des Writers verwenden `io.airlift:aircom
 Aircompressor initialisiert seinen direkt aufgerufenen Pure-Java-ZSTD-Codec
 intern über `sun.misc.Unsafe`. Die versionsgebundene
 Ausnahme für diesen reflektiven Zugriff steht in [AGENTS.md](../AGENTS.md#architektur).
+Für kleine ZSTD-Blöcke verwendet der Reader `ZstdDecompressor` direkt.
+Komprimierte und dekodierte Daten müssen in die [Arbeitspuffer](bibliothek.md#ressourcen-und-parallele-zugriffe)
+von je maximal 256 KiB passen. Das ZSTD-Fenster muss die gesamte Ausgabe
+abdecken, weil die Array-API Rückverweise bis zum Anfang des Ausgabearrays
+zulässt. Sonst bleibt der Reader bei `ZstdInputStream`. Beide Wege prüfen
+genau einen Frame und die vom TIFF-Layout vorgegebene Ausgabelänge.
+
 Die [schnellen Schreibstufen](bibliothek.md#zstd-stufen) verwenden
 JDK-Arrays und einen eigenen Encoder nach
 [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html).

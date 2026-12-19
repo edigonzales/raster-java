@@ -146,6 +146,14 @@ ZSTD-Fenstergrösse. ZSTD-Wörterbücher werden abgelehnt. Ein Strip oder Tile
 kann grösser als das ZSTD-Fenster sein. BigTIFF-Dateipositionen reichen bis
 zum adressierbaren Bereich eines Java-`long`.
 
+Für ZSTD nutzt jeder gleichzeitige Leseaufruf eigene Arbeitspuffer.
+Pro Reader bleibt höchstens ein freies Pufferpaar mit zusammen bis zu
+512 KiB für folgende Aufrufe erhalten. `close()` gibt die Referenz frei.
+Der Decoder beginnt jeden Frame mit frischem Zustand. Die Puffer kommen
+zum Speicher für das angeforderte Window und den Codec hinzu.
+Bei Predictor 3 rekonstruiert der Reader vollständige Float32-Zeilen mit
+einem Band direkt aus den vier Byte-Ebenen.
+
 ### HTTP(S) und interne Overviews
 
 `RasterReader.open(URI)` öffnet eine öffentliche HTTP(S)-Quelle. Ein

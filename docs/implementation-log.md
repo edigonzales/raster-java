@@ -3105,3 +3105,266 @@ UTF-8, lokale Links und Anker, Skill-Verweise und Frontmatter mit
 Temporäre Raster, fremde Quellen, Binaries und verworfene Varianten
 entfernt. Messprotokolle und ausgewählte Skizzen verbleiben temporär
 ausserhalb des Repositorys. Keine Produktübernahme.
+
+## R7.5 – Float32 und ZSTD lesen (20.12.2026)
+
+Start auf `codex/r75-reader` ab `fa42288` mit sauberem Index und
+Arbeitsbaum. Das Produkt entspricht R7.4, die installierte JVM-CLI vor
+dem Build nach `/tmp/r75/old` kopiert. Nur JVM gemäss Auftrag. Kein
+Native-Build, Native-Test oder Native-Vergleich.
+
+### Umsetzung
+
+- Die ersten drei Optimierungen aus der [Decoder-Untersuchung](#zstd-decoder-nach-r74-auf-der-jvm-20122026)
+  im gemeinsamen Reader implementiert. Für vollständige Zeilen mit
+  einem Float32-Band summiert `Transfer.copyFloatRows` die Differenzen
+  der ersten drei Byte-Ebenen als Startwerte der weiteren Ebenen.
+  Vier laufende Summen ergeben pro Zielpixel einen Float32-Rohwert.
+  Ein Fenster kann links und rechts beschnitten sein. Die Eingabebytes
+  bleiben für weitere Fenster unverändert. Bei geteilten Zeilen, anderen
+  Bandlayouts und Float64 bleibt die allgemeine Rückrechnung aktiv.
+- Kleine ZSTD-Blöcke über die öffentliche Array-API von Aircompressor
+  lesen, wenn Ein- und Ausgabe in die Puffer passen und das ZSTD-Fenster
+  den ganzen dekodierten Block umfasst. Obergrenze je Array 256 KiB
+  für ein Tile mit 256 × 256 Float32-Samples. `ZstdFrameInput` prüft
+  weiterhin Header, Blockgrenzen und das exakte Frame-Ende. Der Reader
+  prüft die Ausgabelänge, der Codec die vorhandene Prüfsumme.
+- Gegenüber dem Versuch die Array-API bei kleinerem ZSTD-Fenster
+  ausgeschlossen. In Aircompressor 2.0.3 kann der Array-Aufruf bis an
+  den Anfang der Ausgabe zurückgreifen. Der Stream schiebt die Grenze
+  für Rückverweise zwischen Blöcken nach. Mit `curl` und `jar xf` das
+  [Quellen-JAR](https://repo.maven.apache.org/maven2/io/airlift/aircompressor/2.0.3/aircompressor-2.0.3-sources.jar)
+  für den Abgleich von `ZstdFrameDecompressor` und
+  `ZstdIncrementalFrameDecompressor` geprüft. Keine Codeübernahme.
+  Der Stream bleibt auch für grosse Strips und Tiles verfügbar.
+  Kein eigener ZSTD-Decoder.
+- Die gleichzeitig laufenden Leseaufrufe verwenden getrennte Puffer.
+  Pro Reader wird höchstens ein unbenutztes Paar bis `close()` gehalten.
+  Der ZSTD-Ausgabepuffer dient auch beim Stream als Transferpuffer.
+  Bei den übrigen Codecs bleibt der bisherige 64-KiB-Puffer. Ein
+  Decoder je Frame vermeidet Zustandsübernahme auch nach Fehlern.
+  Keine Änderungen am öffentlichen Aufruf, CLI-Befehlen oder Writer.
+
+### JVM-Abnahme
+
+Apple M5, zehn Kerne, 24 GiB RAM, macOS 27.0.1 ARM64. GraalVM JDK
+25.0.4.1.1 für den Build, Temurin 21.0.10 für JAR und installierte
+CLI. GDAL 3.13.3 aus QGIS. `./gradlew dependencies --configuration runtimeClasspath`
+mit lokalem Maven-Snapshot bestätigte CRS Java 0.1.0-SNAPSHOT und
+Aircompressor 2.0.3. Keine neuen dynamischen Zugriffe.
+
+- `./gradlew test --tests '*RasterReaderTest'` und Testauswahl mit
+  zusätzlich `--tests '*RasterWriterTest' --tests '*MosaicTest'`,
+  `./gradlew clean check` (93 JVM-Tests, keine ausgelassen) sowie
+  `./gradlew installDist javadoc` bestanden. Bekannte Unsafe-Warnung
+  der Abhängigkeit. Neue Fälle für parallele Fenster, Prüfsummenfehler,
+  falsche dekodierte Längen ohne deklarierte Grösse und anschliessende
+  erfolgreiche Reads mit demselben Reader.
+- [Referenzabnahme](entwicklung.md#referenzabnahme) per
+  `gdalpython -u src/test/reference/verify.py` mit `--java21`, `--jar`,
+  `--runtime-lib-dir` und `--cli` der JVM-Installation bestanden.
+  Einschliesslich COG-Validierung und Overviews, HTTP(S), BigTIFF
+  über 4 GiB, gemischter ZSTD-Blöcke und Fehlerpfaden.
+- `gdalpython f.py`, externer Java-21-Aufruf `java -Xmx32m` mit
+  `Fixtures`. Acht ZSTD-BigTIFFs mit Predictor 3 aus GDAL, beide
+  Byte-Reihenfolgen, Tile-Kanten 16, 192, 256 und 512. Je 64 Windows
+  mit vier Threads am gleichen Reader, bitgenau einschliesslich NaNs,
+  Unendlichkeiten und negativer Null. Drei Durchgänge mit je 20
+  gleichzeitig offenen Readern für G1 und J3 mit demselben Heap,
+  abgeschlossene Reader weiter referenziert.
+
+### Vergleich mit R7.4 und GDAL
+
+Dieselben 16 [swissALTI3D-Quellen bei Solothurn](#swissalti3d--vergleich-mit-gdal-19122026)
+von 2025. `xargs -P4 -n1 curl -fsSL --retry 2 -O </tmp/r74/urls` und
+`python3 sha.py`, alle STAC-Prüfsummen bestätigt, 254’686’007 Bytes.
+Die Originale sind LZW-komprimiert. Wie im [Decoder-Versuch](#daten-und-vergleich)
+fünf ZSTD-Mosaike mit der R7.4-CLI (J1, J2, J3) und mit
+`gdal_translate` (G1, G3) erzeugt. 8000 × 8000 Pixel, Float32,
+0,5 m, Tiles 256 × 256, Predictor 3. `gdalpython check.py` bestätigte
+Rohwerte, Masken, Grid, PixelIsArea, EPSG:2056, NoData −9999, Meter
+und Bandattribute gegen alle 16 Eingaben. Alle Reader erhielten pro
+Quelle dieselbe Datei. Die Herstellung gehört zur Vorbereitung.
+
+Warmer Dateicache, `-Xmx32m`, `GDAL_CACHEMAX=16`. JVM-Heap und
+GDAL-Cache betreffen verschiedene Speicherbereiche. RSS aus
+`os.wait4` als Median/Maximum der Prozessspitzen in MiB.
+API pro Variante in drei neuen Prozessen mit je sechs Aufrufen,
+gemischte Reihenfolge. Kalt der erste Aufruf ohne Prozessstart, zwei
+weitere zum Aufwärmen, dann je drei warme Messungen. Insgesamt drei
+kalte und neun warme Werte mit `System.nanoTime` bzw. `perf_counter_ns`.
+Median und Min.–Max. inklusive Öffnen und Schliessen. Bei GDAL enthält
+der API-RSS auch Python. Keine konkurrierenden Builds oder Tests.
+
+### Vollständiges Lesen ohne Ausgabe
+
+`python3 read.py` mit Java-21-Programm `Read` bzw. `gdalpython readgd.py`.
+1024 auf die Tile-Grenzen ausgerichtete Windows mit beschnittenen
+Rändern. `readBands` gegen `ReadRaster`, bei vier Workern vier
+Zeilenbereiche mit eigenen Readern und Threadpool im Messumfang,
+GDAL intern je ein Thread. Nach einer Namenskollision beim Protokollieren
+des ersten Vorlaufs im temporären Python-Skript den Lesetest von vorn
+gestartet. 18 Vorläufe vollständig byteweise gegen die unabhängig
+geprüfte unkomprimierte Ausgabe verglichen, in den Messungen die
+Summe der ersten Rohwerte aller Windows kontrolliert.
+
+Ein Worker.
+
+| Quelle | Reader | Kalt s | Min.–Max. s | Warm s | Min.–Max. s | Warm Mio. Pixel/s | RSS MiB |
+|---|---|---|---|---|---|---|---|
+| J1 | R7.4 | 0,705 | 0,696–0,740 | 0,574 | 0,548–0,672 | 111,5 | 81,0/82,0 |
+| J1 | R7.5 | 0,422 | 0,416–0,436 | 0,247 | 0,244–0,258 | 259,0 | 88,4/89,1 |
+| J1 | GDAL | 0,243 | 0,243–0,245 | 0,242 | 0,241–0,243 | 264,0 | 72,8/72,9 |
+| J3 | R7.4 | 0,818 | 0,793–0,826 | 0,617 | 0,581–0,666 | 103,8 | 86,0/86,0 |
+| J3 | R7.5 | 0,499 | 0,451–0,526 | 0,264 | 0,259–0,280 | 242,3 | 94,7/95,2 |
+| J3 | GDAL | 0,282 | 0,281–0,297 | 0,279 | 0,279–0,281 | 229,0 | 72,9/73,0 |
+| G1 | R7.4 | 0,748 | 0,718–0,766 | 0,599 | 0,592–0,611 | 106,8 | 88,3/88,6 |
+| G1 | R7.5 | 0,394 | 0,385–0,406 | 0,252 | 0,250–0,261 | 254,3 | 83,5/93,7 |
+| G1 | GDAL | 0,261 | 0,254–0,272 | 0,250 | 0,247–0,254 | 256,0 | 72,1/73,9 |
+
+Vier Worker.
+
+| Quelle | Reader | Kalt s | Min.–Max. s | Warm s | Min.–Max. s | Warm Mio. Pixel/s | RSS MiB |
+|---|---|---|---|---|---|---|---|
+| J1 | R7.4 | 0,429 | 0,366–0,456 | 0,198 | 0,191–0,210 | 323,3 | 100,4/100,5 |
+| J1 | R7.5 | 0,317 | 0,257–0,344 | 0,096 | 0,093–0,101 | 668,2 | 100,8/105,7 |
+| J1 | GDAL | 0,076 | 0,074–0,078 | 0,077 | 0,072–0,152 | 830,3 | 79,1/96,2 |
+| J3 | R7.4 | 0,576 | 0,476–0,618 | 0,223 | 0,211–0,247 | 286,4 | 100,9/101,0 |
+| J3 | R7.5 | 0,389 | 0,331–0,450 | 0,094 | 0,088–0,097 | 678,4 | 100,3/101,6 |
+| J3 | GDAL | 0,087 | 0,086–0,088 | 0,088 | 0,086–0,092 | 731,3 | 79,2/80,7 |
+| G1 | R7.4 | 0,440 | 0,438–0,514 | 0,271 | 0,266–0,282 | 236,3 | 96,5/100,4 |
+| G1 | R7.5 | 0,258 | 0,245–0,281 | 0,090 | 0,085–0,095 | 708,3 | 93,1/97,9 |
+| G1 | GDAL | 0,079 | 0,078–0,084 | 0,077 | 0,074–0,080 | 830,1 | 82,3/86,4 |
+
+Mit einem Worker sparte R7.5 beim warmen Lesen gegenüber R7.4
+57,0 % (J1), 57,2 % (J3) und 58,0 % (G1) Zeit. Gegenüber GDAL
+brauchte der Reader bei J1 und G1 2,0 % bzw. 0,7 % länger, bei J3
+5,5 % weniger Zeit. Mit vier Workern betrug der Rückstand auf GDAL
+warm 7,8 bis 24,2 %. Kalt blieb GDAL in allen sechs Fällen schneller.
+
+Der Prozessspeicher folgte den Laufzeiten nicht einheitlich.
+Das RSS-Maximum mit einem Worker lag bei J1 und J3 um rund 7 bzw.
+9 MiB über R7.4, mit vier Workern bei G1 rund 2,5 MiB darunter.
+Jeder offene Reader hält höchstens ein freies Pufferpaar. Bei vielen
+gleichzeitig offenen Readern kann sich dieser Speicher summieren.
+
+### Lesen und Export als unkomprimiertes GeoTIFF
+
+`python3 measure.py pre` und `gdalpython check.py out/*.tif` verglichen
+alle 15 Vorläufe mit den Quellen. `python3 measure.py bench` mass
+die API mit dem externen Aufrufer `Warm` und `gdalpython gd.py`.
+Ein Worker, `RasterWriter.write` bzw. `gdal.Translate` auf einen
+neuen Pfad mit 256 × 256 Tiles ohne Overviews. Die Zeit umfasst
+das Öffnen, Lesen, Schreiben und Schliessen ohne explizites `fsync`.
+Allokation ist der Median der kumulierten warmen Java-Bytes je
+Mosaik im Hauptthread laut `ThreadMXBean`, unabhängig vom Spitzen-RSS.
+
+| Quelle | Reader | Kalt s | Min.–Max. s | Warm s | Min.–Max. s | Warm Mio. Pixel/s | RSS MiB | Allokation MiB |
+|---|---|---|---|---|---|---|---|---|
+| J1 | R7.4 | 0,766 | 0,761–0,838 | 0,614 | 0,603–0,617 | 104,3 | 84,8/84,8 | 780,1 |
+| J1 | R7.5 | 0,441 | 0,436–0,445 | 0,299 | 0,295–0,326 | 214,2 | 93,5/93,6 | 716,3 |
+| J1 | GDAL | 0,295 | 0,295–0,297 | 0,287 | 0,284–0,299 | 223,0 | 84,1/84,2 | – |
+| J2 | R7.4 | 0,748 | 0,743–0,762 | 0,608 | 0,601–0,645 | 105,3 | 84,8/85,3 | 780,1 |
+| J2 | R7.5 | 0,448 | 0,430–0,449 | 0,300 | 0,296–0,344 | 213,5 | 91,7/93,5 | 716,3 |
+| J2 | GDAL | 0,302 | 0,296–0,339 | 0,291 | 0,287–0,299 | 220,2 | 84,7/89,3 | – |
+| J3 | R7.4 | 0,845 | 0,838–0,853 | 0,658 | 0,650–0,673 | 97,3 | 94,6/96,0 | 798,8 |
+| J3 | R7.5 | 0,507 | 0,503–0,516 | 0,317 | 0,311–0,321 | 202,2 | 97,9/98,6 | 393,5 |
+| J3 | GDAL | 0,334 | 0,333–0,348 | 0,328 | 0,323–0,385 | 195,0 | 84,1/84,3 | – |
+| G1 | R7.4 | 0,804 | 0,796–0,807 | 0,659 | 0,644–0,671 | 97,1 | 98,2/98,5 | 1400,7 |
+| G1 | R7.5 | 0,442 | 0,438–0,444 | 0,305 | 0,302–0,308 | 210,0 | 89,5/90,7 | 394,2 |
+| G1 | GDAL | 0,305 | 0,299–0,317 | 0,307 | 0,296–0,339 | 208,4 | 83,2/83,4 | – |
+| G3 | R7.4 | 0,796 | 0,793–0,804 | 0,643 | 0,619–0,700 | 99,5 | 93,5/94,7 | 798,9 |
+| G3 | R7.5 | 0,466 | 0,462–0,466 | 0,303 | 0,298–0,331 | 211,4 | 96,7/97,4 | 393,7 |
+| G3 | GDAL | 0,312 | 0,312–0,312 | 0,308 | 0,306–0,323 | 207,5 | 84,2/84,4 | – |
+
+Mit `gdalpython details.py` alle 5120 Tile-Header und Blockgrössen
+geprüft. Die komprimierten Tiles sind höchstens 148’052 Bytes gross.
+J1 und J2 haben ein ZSTD-Fenster von 64 KiB für 256 KiB Ausgabedaten.
+Beide verwenden den Stream und sparen warm beim Export rund die
+Hälfte der bisherigen Zeit. J3, G1 und G3 mit Fenstern von 256,
+512 bzw. 2048 KiB nutzen den direkten Weg. Hier sinken die kumulierten
+Allokationen um 51 bis 72 %. Der Spitzen-RSS sinkt bei G1 um 7,8 MiB,
+steigt bei J3 und G3 um rund 3 MiB. Über alle fünf Dateien dauert der
+warme Export zwischen 3,6 % weniger und 4,1 % mehr als bei GDAL.
+Die Streubereiche überschneiden sich zum Teil.
+
+**CLI** mit sechs neuen Prozessen je Variante in rotierender Reihenfolge.
+`raster translate` mit `--tile 256,256 --predictor 1 --compression none`
+und `gdal_translate` wie im [Vorversuch](#lesen-und-unkomprimiertes-schreiben).
+Zeit einschliesslich Prozessstart und -ende per `perf_counter_ns`.
+Alle 321 Ergebnisse der API- und CLI-Serie einschliesslich der
+Vorläufe ausserhalb der Messung mit `cmp -s` byteweise gegen die
+jeweilige geprüfte Referenz von Java oder GDAL verglichen.
+
+| Quelle | CLI | Kalt s | Min.–Max. s | Mio. Pixel/s | RSS MiB |
+|---|---|---|---|---|---|
+| J1 | R7.4 | 0,807 | 0,790–0,838 | 79,3 | 82,4/84,5 |
+| J1 | R7.5 | 0,481 | 0,473–0,568 | 133,2 | 84,9/93,0 |
+| J1 | GDAL | 0,332 | 0,325–0,434 | 192,7 | 58,2/58,4 |
+| J3 | R7.4 | 0,921 | 0,896–0,947 | 69,5 | 90,6/91,0 |
+| J3 | R7.5 | 0,573 | 0,561–0,585 | 111,7 | 86,6/87,3 |
+| J3 | GDAL | 0,374 | 0,367–0,383 | 171,0 | 58,1/58,2 |
+
+Die CLI spart bei J1 rund 40 % und bei J3 rund 38 % der bisherigen
+Laufzeit. GDAL bleibt schneller und benötigt weniger Prozessspeicher.
+
+### Speicher bei kleinen Heaps und grossen Rastern
+
+`python3 serial.py` wiederholte den vollständigen Lesetest für J1
+und J3 mit einem Worker und denselben Prüfungen, einschliesslich
+sechs byteweise verglichener Vorläufe. Beide JVM-Versionen mit
+`-XX:+UseSerialGC` zusätzlich zu `-Xmx32m`, GDAL unverändert.
+
+| Quelle | Reader | Kalt s | Min.–Max. s | Warm s | Min.–Max. s | Warm Mio. Pixel/s | RSS MiB |
+|---|---|---|---|---|---|---|---|
+| J1 | R7.4 | 0,698 | 0,695–0,702 | 0,568 | 0,558–0,574 | 112,7 | 75,6/75,7 |
+| J1 | R7.5 | 0,408 | 0,403–0,408 | 0,243 | 0,239–0,253 | 263,8 | 81,7/82,0 |
+| J1 | GDAL | 0,244 | 0,243–0,249 | 0,241 | 0,241–0,241 | 265,5 | 72,8/73,2 |
+| J3 | R7.4 | 0,774 | 0,772–0,777 | 0,619 | 0,598–0,630 | 103,4 | 77,4/78,0 |
+| J3 | R7.5 | 0,433 | 0,426–0,444 | 0,268 | 0,260–0,274 | 239,1 | 81,4/81,5 |
+| J3 | GDAL | 0,280 | 0,280–0,318 | 0,280 | 0,279–0,283 | 228,9 | 72,9/83,9 |
+
+Mit Serial GC sank die höchste R7.5-Prozessspitze gegenüber dem
+Standardlauf bei J1 von 89,1 auf 82,0 MiB und bei J3 von 95,2 auf
+81,5 MiB. Die warmen Zeiten blieben ähnlich. Auch in diesem
+Vergleich benötigt R7.5 mehr RSS als R7.4 mit demselben Collector.
+Diese Messung gilt für einen Worker und 32 MiB Heap. Die
+Startoptionen der CLI bleiben unverändert.
+
+`zsh large` erzeugte mit `gdalpython details.py` zwei zusätzliche
+BigTIFFs, Float32, 66’560 × 102’400 Pixel, ZSTD und Predictor 3.
+Je 25,39 GiB unkomprimiert, grösser als der physische RAM. Die
+fast konstanten Testdaten belegen komprimiert nur 3’848’321 bzw.
+1’586’321 Bytes. `/usr/bin/time -l java -Xmx32m -cp ".:$LIB/*" Large …`
+prüfte je 512 verteilte Windows von 37 × 19 Pixeln und drei einzelne
+Kontrollpunkte einschliesslich des letzten Pixels. Alle Werte korrekt.
+RSS bei Tiles von 256 × 256 und 512 × 512 jeweils 70,4 und 94,7 MiB.
+Das prüft den begrenzten Zugriff auf Ausschnitte. Den vollständigen
+Durchsatz messen die swissALTI3D-Läufe.
+
+`python3 stats.py read1 read4 api cli final` und
+`python3 serial_stats.py read1 final` für die Auswertung im temporären
+Messverzeichnis `/tmp/r75`. `./gradlew check` nach Sortieren der
+Testimports erneut bestanden. `cmp` bestätigte die Übereinstimmung
+des installierten JARs mit dem vermessenen Stand.
+
+### Abschluss
+
+Unabhängiger Review am Baum `7e4b55e2` ohne offene Befunde. Alle
+45 Tabellenzeilen nachgerechnet, 456 vollständige Lesevorgänge und
+321 Exporte einschliesslich Vorläufen bestätigt. Vergleich mit
+einem GDAL-VRT aus den Originalen, 405 zusätzliche parallele
+Leseaufträge auf neun GDAL-Dateien sowie CLI-Tests für `translate`,
+Fehler ohne Zieldatei und paralleles ZSTD-Mosaik bestanden.
+
+Anschliessender Vereinfachungsreview am selben Baum ohne Befunde.
+Direkte Dekodierung und Stream nutzen dieselbe Frame-Prüfung und
+dieselbe Übertragung ins Zielfenster. Der private Pufferhalter
+vermeidet zusätzliche Optionen für `readBands`, Writer und CLI.
+Kein globaler Pool oder zusätzlicher Decoder nötig.
+
+UTF-8, lokale Links und Anker, Skill-Verweise und Frontmatter mit
+`python3 /tmp/r7-mosaic/docs.py` und beide Diff-Prüfungen bestanden.
+Temporäre Raster, fremde Quellen, Binaries und Versuchscode entfernt.
+R7.5 auf der JVM unter macOS ARM64 abgenommen. Linux und Native
+sind für diesen Stand ungeprüft.

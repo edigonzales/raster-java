@@ -16,9 +16,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Random;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -566,6 +570,48 @@ class RasterReaderTest {
             try (var reader = RasterReader.open(file)) {
                 assertTrue(assertThrows(IOException.class, () -> reader.readBand(0, 0, 0, 1, 1))
                         .getMessage().contains("ZSTD"));
+            }
+        }
+    }
+
+    @Test
+    void isolatesZstdStripsAfterBadChecksumsAndIncorrectDecodedLengths() throws IOException {
+        var hex = HexFormat.of();
+        // Frames without a declared content size. Each strip must produce six bytes.
+        var first = hex.parseHex("28b52ffd0000310000010203040506");
+        var last = hex.parseHex("28b52ffd00003300007f"); // RLE
+        for (String bad : List.of("28b52ffd00002900000102030405", "28b52ffd000039000001020304050607",
+                "28b52ffd040031000001020304050600000000")) {
+            Path file = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 6, 3)
+                    .shorts(258, 8).remove(339).shorts(259, 50000)
+                    .strips(1, first, hex.parseHex(bad), last).write(dir.resolve("zstd-strips.tif"));
+            try (var reader = RasterReader.open(file)) {
+                assertThrows(IOException.class, () -> reader.readBands(0, 0, 1, 3));
+                assertEquals(127, reader.readBands(5, 2, 1, 1).bytes()[0]);
+                assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6}, reader.readBands(0, 0, 6, 1).bytes());
+            }
+        }
+    }
+
+    @Test
+    void parallelZstdWindowsReconstructOffsetFloatRows() throws Exception {
+        // Two raw ZSTD frames with different, pre-differenced Float32 rows.
+        // Each row contains four copies of 1.0f or -2.0f respectively.
+        var hex = HexFormat.of();
+        String header = "28b52ffd2010810000";
+        byte[] one = hex.parseHex(header + "3f000000410000008000000000000000");
+        byte[] two = hex.parseHex(header + "c0000000400000000000000000000000");
+        Path file = new ClassicTiffFixture(ByteOrder.BIG_ENDIAN, 4, 3).shorts(259, 50000).shorts(317, 3)
+                .strips(1, one, two, one).write(dir.resolve("parallel-zstd.tif"));
+        try (var reader = RasterReader.open(file); var pool = Executors.newFixedThreadPool(4)) {
+            var reads = new ArrayList<Future<float[]>>();
+            for (int i = 0; i < 32; i++) {
+                int row = i % 2;
+                reads.add(pool.submit(() -> reader.readFloat(2 - row, row, 2, 2)));
+            }
+            for (int i = 0; i < reads.size(); i++) {
+                float[] expected = i % 2 == 0 ? new float[]{1, 1, -2, -2} : new float[]{-2, -2, 1, 1};
+                assertArrayEquals(expected, reads.get(i).get());
             }
         }
     }

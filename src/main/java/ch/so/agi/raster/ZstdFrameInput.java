@@ -18,6 +18,9 @@ final class ZstdFrameInput extends FilterInputStream {
     private final byte[] header = new byte[FRAME_PREFIX + 1 + Long.BYTES];
     private final int maxBlock;
     private final boolean checksum;
+    // The array decoder can look back to the start of its output. Only the
+    // streaming decoder retires earlier blocks as a smaller window moves.
+    final boolean windowCoversOutput;
     private int headerPosition;
     private int headerLength;
     private int payloadLeft;
@@ -61,6 +64,7 @@ final class ZstdFrameInput extends FilterInputStream {
         if (window > MAX_WINDOW) {
             throw new IOException("ZSTD frame window exceeds the supported 8 MiB");
         }
+        windowCoversOutput = window >= expected;
         maxBlock = (int) Math.min(MAX_BLOCK, window);
         checksum = (descriptor & 4) != 0;
     }

@@ -1,6 +1,6 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R7.4 ist auf der JVM unter macOS ARM64 mit lokalen Maven-Snapshots
+**Stand** — R7.5 ist auf der JVM unter macOS ARM64 mit lokalen Maven-Snapshots
 abgenommen. Die letzte Native-Abnahme erfolgte für R7.2. Java-API und CLI
 unterstützen parallele Mosaike und drei ZSTD-Stufen. R8 ist die nächste
 Etappe. R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
@@ -47,12 +47,25 @@ den Katalog. Aircompressor 2.0.3 liest ZSTD und schreibt die Standardstufe.
 | [R7.2](#r72--codec-performance) | LZW und Float32-Predictor beschleunigen und ZSTD-Arbeitsspeicher untersuchen. |
 | [R7.3](#r73--zstd-performance) | Schnellere ZSTD-Ausgabe mit begrenztem Speicher für Java-API und CLI. |
 | [R7.4](#r74--adaptive-zstd-kompression) | Bits bündeln, Literale mit Huffman kodieren und Nullfolgen erkennen. |
+| [R7.5](#r75--float32-und-zstd-lesen) | Float32-Predictor beschleunigen, kleine ZSTD-Blöcke direkt dekodieren und Arbeitspuffer wiederverwenden. |
 | R8 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
 | R9 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
 Umfang und Abnahme von R8 und R9 werden vor dem jeweiligen Auftrag
 konkretisiert. Änderungen an den Verbraucherprojekten benötigen einen
 ausdrücklichen Auftrag.
+
+## R7.5 – Float32 und ZSTD lesen
+
+- Die ersten drei Optimierungen aus der [Decoder-Untersuchung](implementation-log.md#zstd-decoder-nach-r74-auf-der-jvm-20122026)
+  im gemeinsamen Reader von Java-API und CLI umsetzen. Ganze Float32-Zeilen
+  mit Predictor 3 direkt rekonstruieren. Für kleine geeignete TIFF-Blöcke
+  die Array-API von Aircompressor nutzen. Arbeitspuffer begrenzt und
+  exklusiv wiederverwenden. Jeder ZSTD-Frame beginnt mit frischem Zustand.
+- Rohbits, Randfenster, parallele Zugriffe, Stream-Fallback und Fehlerfälle
+  prüfen. Dieselben 16 swissALTI3D-Kacheln wie bei R7.4 verwenden. Lesen
+  und Export kalt und warm mit R7.4 und GDAL auf Laufzeit und Spitzen-RSS
+  vergleichen. Abnahme auf der JVM.
 
 ## R7.4 – Adaptive ZSTD-Kompression
 
