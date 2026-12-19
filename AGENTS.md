@@ -88,8 +88,9 @@ mit den jeweils oben genannten Prüfungen.
 - Ein Gradle-Projekt mit Groovy DSL. Java 21 ist die Mindestversion für JAR
   und JVM-CLI. JDK 25 und GraalVM 25 sind die Build- und Native-Referenz.
   Eine Änderung der Mindestversion erfordert einen expliziten Projektentscheid.
-- Die einzige genehmigte externe Runtime-Dependency ist
-  `io.airlift:aircompressor:2.0.3` für Pure-Java-ZSTD. Begründe jede weitere
+- `ch.so.agi:crs-java:0.1.0-SNAPSHOT` ist die öffentliche API-Abhängigkeit
+  für GeoKeys, WKT und CRS-Identifikation in Raster und Pointcloud.
+  `io.airlift:aircompressor:2.0.3` liefert Pure-Java-ZSTD. Begründe jede weitere
   Dependency konkret. Kein GeoTools, ImageIO-Ext, ImageN, JTS, HSQLDB,
   SQLite, GDAL oder `java.desktop` im Raster-Core. Keine JNI/JNA oder
   zusätzlich zu installierenden nativen Drittbibliotheken.

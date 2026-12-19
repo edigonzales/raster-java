@@ -1,5 +1,6 @@
 package ch.so.agi.raster;
 
+import ch.so.agi.crs.GeoKeys;
 import java.util.Objects;
 
 /**

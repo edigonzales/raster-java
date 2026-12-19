@@ -38,7 +38,8 @@ unterstützten Teilumfang und prüfe die Ablehnung unzulässiger Eingaben.
 - Prüfe PixelIsArea und PixelIsPoint, Ecke und Zentrum, negative Y-Richtung,
   affine Transformation und GeoKeys getrennt von der CRS-Auflösung. Erhalte
   unbekannte gültige GeoKeys beim unterstützten Roundtrip.
-- Prüfe horizontale und vertikale CRS separat. Unterscheide fehlende,
+- Prüfe die Raster-Integration von `ch.so.agi.crs` anhand echter Dateien.
+  Prüfe horizontale und vertikale CRS separat. Unterscheide fehlende,
   deklarierte unaufgelöste, widersprüchliche und übereinstimmende Angaben.
   Bei HAG mit WKT und beim Alignment müssen zwei deklarierte Höhenbezüge
   nachweislich übereinstimmen. Prüfe auch den zulässigen Fall eines fehlenden

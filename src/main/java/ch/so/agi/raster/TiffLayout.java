@@ -2,6 +2,7 @@ package ch.so.agi.raster;
 
 import static ch.so.agi.raster.TiffTags.*;
 
+import ch.so.agi.crs.GeoKeys;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;

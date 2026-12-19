@@ -1,5 +1,7 @@
 package ch.so.agi.raster;
 
+import ch.so.agi.crs.CrsCatalog;
+import ch.so.agi.crs.GeoKeys;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.MathContext;

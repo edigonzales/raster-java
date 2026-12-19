@@ -4,7 +4,7 @@
 [Nachweise](implementation-log.md) trennen die lokalen Prüfungen von
 der Linux-CI für R5. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde lokal und mit einem manuellen Upload nach SOGEO geprüft. Die
-Integrationen ab R6 stehen aus. R5.1 und R5.2 basieren auf dem Audit von
+Integration ab R6 folgt in Teilschritten. R5.1 und R5.2 basieren auf dem Audit von
 `6f6418d`.
 
 ## Ziel und Grenzen
@@ -13,8 +13,8 @@ Das Hauptprodukt ist eine kleine Java-Bibliothek für numerische Georaster.
 Die [README](../README.md) beschreibt die Nutzung. Für Architektur,
 Abhängigkeiten, Pflichtprüfungen und Abschluss gilt [AGENTS.md](../AGENTS.md).
 JAR und JVM-CLI benötigen Java 21, Build und Native Image verwenden JDK 25
-bzw. GraalVM 25. Aircompressor 2.0.3 für ZSTD ist die einzige externe
-Runtime-Dependency.
+bzw. GraalVM 25. CRS Java liefert die öffentlichen GeoKeys und
+den Katalog. Aircompressor 2.0.3 liefert ZSTD.
 
 - GeoTIFF, BigTIFF und COG mit Strips oder Tiles, lokalen und HTTP(S)-Quellen,
   expliziten Overviews und speicherbegrenzten Windows. Numerische Bänder
@@ -43,9 +43,24 @@ Runtime-Dependency.
 | R7 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
 | R8 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
-Umfang und Abnahme von R6 bis R8 werden vor dem jeweiligen Auftrag
+Umfang und Abnahme von R7 und R8 werden vor dem jeweiligen Auftrag
 konkretisiert. Änderungen an den Verbraucherprojekten benötigen einen
 ausdrücklichen Auftrag.
+
+## R6 – Gemeinsame CRS und Pointcloud
+
+1. **R6.1** verwendet die [CRS-Bibliothek](https://github.com/edigonzales/crs-java)
+   für GeoKeys, WKT und Katalog. Prüfe öffentliche Maven-Abhängigkeit,
+   externe Java-21- und Native-Verbraucher, CLI, GDAL und bindist.
+2. **R6.2** liest in Pointcloud WKT und vollständige GeoKeys aus LAS-VLRs
+   und EVLRs. Ungeklärte Metadaten bleiben bei LAS-Kopien erhalten.
+3. **R6.3** erzeugt Float64-Raster, DTM und UInt8-Stützmaske mit Raster Java.
+   Die gemeinsame Publikation und die Punktzuordnung bleiben in Pointcloud.
+4. **R6.4** erhält den Höhenbezug absoluter Höhen und prüft Bandeinheiten.
+5. **R6.5** liest lokale DEMs mit Raster Java. Prüfe CRS und Einheiten vor
+   dem Sampling sowie NoData vor Scale und Offset. Entferne GeoTools.
+6. **R6.6** prüft die Kombination mit lokalen Maven-Artefakten, PDAL, GDAL
+   und den vereinbarten Realdaten. Externe Publikation erfolgt separat.
 
 ## R5.1 – Korrektheit und Regressionstests
 

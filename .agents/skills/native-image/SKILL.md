@@ -28,7 +28,7 @@ Zuständen. Beachte die [versionsgebundene ZSTD-Ausnahme](../../../AGENTS.md#arc
    aus dem gelieferten JAR und dessen Runtime-Dependencies als Native Image.
    Verwende weder die CLI-Buildkonfiguration noch zusätzliche Reachability-
    Metadaten beim Verbraucher. Starte das Binary, lade den eingebetteten
-   CRS-Katalog, prüfe EPSG:2056, einen ZSTD-Roundtrip mit bekannten Werten
+   CRS-Katalog aus dem transitiven `crs-java`-JAR, prüfe EPSG:2056, einen ZSTD-Roundtrip mit bekannten Werten
    und den geänderten API-Pfad. Die Bibliothek liefert nötige Konfiguration mit.
 
 macOS ARM64 ist Pflichtplattform für die Native-Abnahme. Die CI prüft zusätzlich

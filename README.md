@@ -30,6 +30,10 @@ du `.\bin\raster.bat` anstelle von `./bin/raster`.
 
 Binde `ch.so.agi:raster-java:0.1.0-SNAPSHOT` aus dem
 [SOGEO-Snapshot-Repository](https://jars.sogeo.services/snapshots) ein.
+Die öffentliche Abhängigkeit `crs-java` wird transitiv geladen. Importiere
+`GeoKeys` und `CrsCatalog` aus `ch.so.agi.crs` und kompiliere bestehende
+Aufrufer neu. Für lokale Builds vor dem Upload siehe
+[Entwicklung](docs/entwicklung.md#abhängigkeiten-und-sogeo-mirror).
 Mit dem [Java-Beispiel für ein Höhenmodell](docs/bibliothek.md#beispieldaten-erzeugen)
 kannst du die Dateien `heights.tif` und `maxima.tif` für die folgenden
 Beispiele selbst erzeugen.

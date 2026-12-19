@@ -13,6 +13,8 @@ kennzeichnet das Zählband als dimensionslos. Ohne sie kann GDAL auch für
 dieses Band die Einheit des Höhen-CRS anzeigen.
 
 ```java
+import ch.so.agi.crs.CrsCatalog;
+import ch.so.agi.crs.GeoKeys;
 import ch.so.agi.raster.*;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -338,6 +340,12 @@ printf '32632\tPROJECTED\tmetre\teast,north\tWGS 84 / UTM zone 32N\t%s\n' "$wkt"
 ## Migration auf die Bibliotheks-API
 
 Kompiliere Java-Aufrufer nach dem Wechsel auf diesen Snapshot neu.
+
+- `CrsCatalog` und `GeoKeys` stammen aus `ch.so.agi.crs`.
+  `CrsCatalog.Identity` ersetzt `WktIdentity`. Die Methoden `horizontal()`
+  und `vertical()` liefern optionale Definitionen mit `epsg()`, `unit()`
+  und `axes()`. `wkt()` liefert bei WKT-Eingaben den Originaltext als
+  `Optional<String>`. Dieselbe Identifikation ist mit GeoKeys möglich.
 
 - Ersetze den bisherigen `RasterMetadata`-Konstruktor mit 19 Argumenten
   für numerische Raster durch `RasterMetadata.numeric(grid, type, noData, bands)`.

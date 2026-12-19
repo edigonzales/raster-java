@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import ch.so.agi.crs.CrsCatalog;
+import ch.so.agi.crs.GeoKeys;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -23,6 +25,24 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class RasterOperationsTest {
+    // GeoTools WKT1 for the LV95 case used by pointcloud-java's HAG consumer.
+    private static final String LV95 = """
+            PROJCS["CH1903+ / LV95",
+              GEOGCS["CH1903+",
+                DATUM["CH1903+",
+                  SPHEROID["Bessel 1841",6377397.155,299.1528128,AUTHORITY["EPSG","7004"]],
+                  TOWGS84[674.374,15.056,405.346,0,0,0,0],AUTHORITY["EPSG","6150"]],
+                PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],
+                UNIT["degree",0.017453292519943295],
+                AXIS["Geodetic longitude",EAST],AXIS["Geodetic latitude",NORTH],AUTHORITY["EPSG","4150"]],
+              PROJECTION["Oblique_Mercator",AUTHORITY["EPSG","9815"]],
+              PARAMETER["longitude_of_center",7.439583333333333],PARAMETER["latitude_of_center",46.952405555555565],
+              PARAMETER["azimuth",90],PARAMETER["scale_factor",1],
+              PARAMETER["false_easting",2600000],PARAMETER["false_northing",1200000],
+              PARAMETER["rectified_grid_angle",90],UNIT["m",1],
+              AXIS["Easting",EAST],AXIS["Northing",NORTH],AUTHORITY["EPSG","2056"]]
+            """;
+
     @TempDir Path dir;
 
     @Test
@@ -189,11 +209,11 @@ class RasterOperationsTest {
     void rejectsUnresolvedHeightDeclaredOnBothSides() throws IOException {
         var catalog = CrsCatalog.load();
         try (var dem = RasterReader.open(doubles("dem.tif", 1, 1, 0, 1, 1, -1, 5728, -1, 400))) {
-            assertEquals(400, RasterOperations.sample(dem, 0, .5, .5, catalog, CrsCatalogTest.LV95).orElseThrow());
+            assertEquals(400, RasterOperations.sample(dem, 0, .5, .5, catalog, LV95).orElseThrow());
             for (String vertical : new String[]{"VERT_CS[\"Unknown\",AUTHORITY[\"EPSG\",\"5773\"]]",
                     "VERTCRS[\"Unsupported\",CS[vertical,2]]",
                     "BOUNDCRS[SOURCECRS[VERTCRS[\"Unresolved\",CS[vertical,1]]]]"}) {
-                String wkt = "COMPD_CS[\"Compound\"," + CrsCatalogTest.LV95 + "," + vertical + "]";
+                String wkt = "COMPD_CS[\"Compound\"," + LV95 + "," + vertical + "]";
                 assertThrows(IllegalArgumentException.class,
                         () -> RasterOperations.sample(dem, 0, .5, .5, catalog, wkt));
             }

@@ -1,4 +1,4 @@
-import ch.so.agi.raster.CrsCatalog;
+import ch.so.agi.crs.CrsCatalog;
 import ch.so.agi.raster.RasterGrid;
 import ch.so.agi.raster.RasterMetadata;
 import ch.so.agi.raster.RasterOperations;

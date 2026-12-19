@@ -1178,3 +1178,28 @@ Ein später fertiggestellter älterer Lauf kann damit zuletzt publizieren.
 YAML-Abgleich, `actionlint` mit bekannter Ausnahme für `queue`, lokale Links,
 Skill-Header, `git diff --check` und beide Reviews bestanden. Produkt und
 Gradle gegenüber der geprüften Version `a6f8dc4` unverändert.
+
+## R6.1 – CRS Java als öffentliche Abhängigkeit
+
+Basis 3d3a7bb, CRS Java 5b19648. Das isolierte Maven-Verzeichnis wurde
+über `ORG_GRADLE_PROJECT_sogeoSnapshotsUrl` eingebunden. Die vier
+Wrapper-Aufrufe `clean check`, `installDist distZip publishToMavenLocal`
+(mit isoliertem `-Dmaven.repo.local`), `nativeCompile` und `nativeTest`
+bestanden unter GraalVM 25 auf macOS ARM64. Je 82 erfolgreiche Tests.
+Die erste Native-Konfiguration erzeugte nach Aktivierung von java-library
+eine dylib. Mit `sharedLibrary = false` entstand wieder die ausführbare CLI.
+
+Der erste GDAL-Lauf mit Conda 3.13.3 erzeugte im Big-Endian-ZSTD-COG
+für die letzte Zelle 2.980263E-39 statt −243.125. Beide CLIs reproduzierten
+die Werte der jeweiligen Datei. Die vollständige Referenzabnahme mit
+`src/test/reference/verify.py` und der unter R0 beschriebenen QGIS-Umgebung
+(GDAL 3.13.3, Temurin 21, JVM- und Native-CLI) bestand einschliesslich
+COG, HTTP(S), CRS, ZSTD und der realen BigTIFF-Ausgabe über 4 GiB.
+
+Alle sechs lokalen Maven-Artefakte bytegleich zum Build. POM, Gradle-Metadaten,
+`jdeps`, `otool -L` und entpacktes bindist geprüft. Ein externes Projekt mit
+ausschliesslich Raster Java und dem Beispiel HeightRaster erzeugte mit Java
+21 und `native-image -Ob --no-fallback` bytegleiche COGs. GDAL bestätigte
+2056 + 5728, ZSTD und die Einheiten m und 1. Unabhängiger Review und
+Vereinfachungsreview ohne offene Befunde. Die frühere Katalog-Testsuite
+liegt in CRS Java. Externe CI und Publikation stehen aus.
