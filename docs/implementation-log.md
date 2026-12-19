@@ -1602,3 +1602,156 @@ ohne offene Befunde. Die Reader und geteilten Puffer sind auf den
 Mosaikaufruf begrenzt, die bestehende Writer-API bleibt unverändert.
 UTF-8, Links mit Ankern, Skill-Verweise, Frontmatter und
 `git diff --check` bestanden. R7.1 ist lokal abgenommen.
+
+## Codec-Versuch nach R7.1 (19.12.2026)
+
+Auf `codex/codec-experiment` ab `6bd1197`, Index und Arbeitsbaum anfangs
+sauber. Untersucht wurde, ob weniger Verzweigungen beim LZW-Lesen und
+weniger Kopien vor ZSTD die Mosaiklaufzeit bei gleichem oder kleinerem
+Spitzen-RSS verkürzen. Alle Versuche ausserhalb des Repositories mit
+den R7.1-Artefakten, keine Übernahme in Java-API, CLI oder Build.
+
+### Versuchsaufbau
+
+Daten, Maschine, Versionen, GDAL- und Mosaikbefehle wie im
+[R7-Vergleich](#swissalti3d--vergleich-mit-gdal-19122026).
+Alle 16 swissALTI3D-Dateien erneut mit `xargs -P4 -n1 curl -fsSL --retry 2 -O <urls`
+geladen und gegen die STAC-Prüfsummen geprüft. Zwei temporäre Varianten
+ohne zusätzliche Puffer, zusammen der «Versuch» in der Tabelle.
+
+- `TiffLzwInputStream` (Verzeichnis `back`) wählt beim Erweitern des
+  Wörterbuchs den gepackten Eintrag für Präfixlänge 1 oder 2 per Bitmaske.
+  Bei Platz für alle n Bytes eines kurzen Eintrags (1 bis 3) schreibt
+  er Byte 2, 1 und 0 in dieser Reihenfolge an die relativen Positionen
+  n−1, n/2 (abgerundet) und 0. Dadurch bleibt jeder Zugriff innerhalb
+  des Ergebnisses. Die Maske allein brachte keinen Gewinn. Einen schnelleren
+  Vorversuch mit Schreiben über die gelieferte Länge hinaus und geänderter
+  Behandlung kurzer Reads verworfen.
+- `TiffBlockEncoder` (`direct`) berechnet für einbandige Float32-Zeilen
+  voller Tile-Breite Predictor 3 direkt aus den Rohbits in den bestehenden
+  Bytepuffer. Die Differenzen laufen über die Grenzen der vier Byteebenen
+  weiter. Startwert pro Zeile sind die Rohbits der letzten Höhe logisch
+  um acht Bit nach rechts verschoben. Für schmale Randblöcke gilt R7.1.
+
+Mit `lib` als absolutem Pfad zu `build/install/raster/lib` je Variante
+`javac -cp "$lib/*" -d "$v" "$v"/*.java` (Temurin 21).
+JVM-Aufruf mit `java -Xmx128m -cp "back:direct:$lib/*" ch.so.agi.raster.RasterCli`,
+für R7.1 nur `$lib/*`. GraalVM 25 auf macOS ARM64 mit
+`native-image -cp "back:direct:$lib/*" -o proto ch.so.agi.raster.RasterCli`
+und R7.1 aus `build/native/nativeCompile/raster`. Unveränderte Abhängigkeiten
+crs-java 0.1.0-SNAPSHOT und Aircompressor 2.0.3.
+
+### Isolierte Codec-Zeiten
+
+Temporärer Java-Test mit `/usr/bin/time -l java -Xmx128m -cp "$v:.:$lib/*" ch.so.agi.raster.Micro "$v" swiss*2607-1228*.tif`
+(`v=.`, `back` oder `direct`). Ein Thread, zwei Aufwärmrunden und sechs
+Messungen à 64 MiB Rohdaten in derselben JVM, ohne Datei-I/O in der Schleife.
+LZW dekodierte alle 256 Blöcke einschliesslich Padding viermal aus dem
+Speicher. Der Encoder verarbeitete achtmal dieselben 32 vollständigen
+256 × 256 Windows, ab links oben mit sechs Fenstern je Zeile. Packen
+mit Predictor 3 wurde intern vor der Kompression gemessen, ZSTD
+separat auf vorbereiteten Bytes.
+
+| Verarbeitung | R7.1 Median (Min.–Max.) ms | Versuch Median (Min.–Max.) ms | MiB/s R7.1 → Versuch |
+|---|---|---|---|
+| LZW lesen | 152,80 (151,54–174,86) | 129,06 (128,93–129,23) | 419 → 496 |
+| Packen und Predictor 3 | 38,96 (38,77–39,27) | 10,29 (10,23–10,39) | 1643 → 6222 |
+| ZSTD allein | 258,47 (258,15–258,77) | unverändert, einmal vermessen | 248 |
+| Packen, Predictor 3 und ZSTD | 297,53 (297,00–300,09) | 268,01 (267,73–268,71) | 215 → 239 |
+
+`ThreadMXBean.getCurrentThreadAllocatedBytes()` ergab im Median rund
+56 Bytes je LZW-Block in beiden Varianten. ZSTD allein allokierte pro
+256 KiB Eingabe rund 1’173’575 Bytes. Mit Packen und Predictor waren es
+1’173’591 bzw. 1’173’631 Bytes. Hochgerechnet auf 1024 Ausgabetiles
+ergibt das rund 1,12 GiB über den Lauf verteilt. Der gleichzeitig
+belegte Speicher ist deutlich kleiner. Für den RSS zählen die folgenden
+vollständigen Läufe, da die isolierten JVMs unterschiedliche Daten halten.
+
+### Mosaik mit vier Workern
+
+`zsh bench` führte per `python3 run.py` die fünf Varianten in rotierender
+Reihenfolge aus. Je ein geprüfter Vorlauf und sechs Messungen mit neuen
+Prozessen, warmer lokaler Dateicache, keine konkurrierenden Tests, Builds
+oder Messungen. 64 Millionen Pixel, GeoTIFF ohne Overviews, 256 × 256,
+NONE oder ZSTD mit Predictor 3. Zeit einschliesslich Start und Abschluss
+bzw. VRT-Aufbau wie bei R7. Angegeben sind die mediane Wandzeit, ihre
+Spannweite, der daraus berechnete Durchsatz sowie Median und Maximum
+der Prozessspitzen (RSS). Raster mit `-Xmx128m` bzw. `-Xmx32m`, GDAL
+mit `GDAL_CACHEMAX=128` bzw. `16`. Heap und Blockcache sind verschiedene
+Grenzen. GDAL setzt die Threadzahl für Lesen und Schreiben separat.
+
+| Heap/Cache MiB | Ausgabe | Produkt | Median s | Min.–Max. s | MPixel/s | RSS Median/Max. MiB |
+|---|---|---|---|---|---|---|
+| 128 | NONE | GDAL | 0,392 | 0,374–0,481 | 163,3 | 191,5/192,1 |
+| 128 | NONE | JVM | 0,652 | 0,603–0,658 | 98,1 | 147,9/165,2 |
+| 128 | NONE | Native | 0,731 | 0,660–0,736 | 87,6 | 54,8/55,8 |
+| 128 | NONE | JVM Versuch | 0,602 | 0,590–0,629 | 106,3 | 148,0/149,3 |
+| 128 | NONE | Native Versuch | 0,612 | 0,551–0,660 | 104,5 | 54,4/55,7 |
+| 128 | ZSTD | GDAL | 0,520 | 0,502–0,530 | 123,1 | 202,8/203,1 |
+| 128 | ZSTD | JVM | 1,225 | 1,171–1,252 | 52,2 | 159,1/160,9 |
+| 128 | ZSTD | Native | 1,365 | 1,314–1,424 | 46,9 | 52,1/52,6 |
+| 128 | ZSTD | JVM Versuch | 1,134 | 1,087–1,162 | 56,5 | 158,2/160,1 |
+| 128 | ZSTD | Native Versuch | 1,260 | 1,183–1,294 | 50,8 | 53,2/56,7 |
+| 16 | ZSTD | GDAL | 0,750 | 0,735–0,789 | 85,3 | 86,3/87,8 |
+| 32 | ZSTD | JVM | 1,328 | 1,261–1,381 | 48,2 | 98,9/103,1 |
+| 32 | ZSTD | Native | 1,421 | 1,399–1,513 | 45,0 | 38,2/40,0 |
+| 32 | ZSTD | JVM Versuch | 1,203 | 1,166–1,230 | 53,2 | 98,4/99,4 |
+| 32 | ZSTD | Native Versuch | 1,308 | 1,291–1,487 | 48,9 | 38,0/39,1 |
+
+Zur Kontrolle der Native-Spitzen bei 128 MiB und zur Trennung der
+JVM-Effekte bei 32 MiB je eine weitere ZSTD-Serie mit `zsh extra`
+und `python3 extra.py`. Gleiche Methode mit je einem neuen Vorlauf.
+
+| Heap MiB | Variante | Läufe | Median s | Min.–Max. s | MPixel/s | RSS Median/Max. MiB |
+|---|---|---|---|---|---|---|
+| 128 | Native | 10 | 1,384 | 1,268–1,460 | 46,2 | 51,9/58,5 |
+| 128 | Native Versuch | 10 | 1,289 | 1,204–1,337 | 49,7 | 52,4/54,0 |
+| 32 | JVM | 6 | 1,307 | 1,284–1,377 | 49,0 | 97,8/103,2 |
+| 32 | JVM nur LZW geändert | 6 | 1,273 | 1,222–1,358 | 50,3 | 97,8/99,2 |
+| 32 | JVM nur Predictor geändert | 6 | 1,281 | 1,229–1,318 | 49,9 | 98,4/99,0 |
+| 32 | JVM Versuch | 6 | 1,262 | 1,233–1,315 | 50,7 | 98,0/103,8 |
+
+`gdalpython verify.py` verglich die 21 Vorläufe vor den jeweiligen
+Messungen und die 134 Messausgaben danach mit allen 16 Quellfenstern.
+Sämtliche Float32-Rohwerte und Masken stimmten bitgenau, ebenso Grid,
+EPSG:2056, Pixelkonvention, Bandsemantik und NoData. Keine ungültigen
+Pixel in den Quellen. `cmp` bestätigte zusätzlich für alle 74
+Versuchsausgaben Bytegleichheit mit der jeweiligen R7.1-Datei.
+
+### Einordnung
+
+- Ohne Ausgabekompression verkürzte sich die mediane Laufzeit auf der
+  JVM um 7,7 % und bei Native um 16,2 %. Mit ZSTD und 128 MiB Heap
+  sank sie um 7,5 bzw. 7,7 %. Das entspricht noch dem 2,18- bzw.
+  2,42-Fachen der GDAL-Zeit gegenüber 2,36 bzw. 2,63 zuvor.
+- Mit 32 MiB Heap betrug die Einsparung bei ZSTD 9,4 % auf der JVM und
+  7,9 % bei Native. Die separate JVM-Serie ergab nur 3,5 % für beide
+  Änderungen zusammen, die Zeitspannen der Einzelvarianten überlappen.
+  Bei Native mit 128 MiB Heap bestätigte die zweite Serie 6,9 %.
+- Die Speicherspitzen sind ähnlich, eine feste Zusicherung wäre zu
+  weitgehend. Bei Native mit ZSTD und 128 MiB Heap lag das Maximum zuerst
+  4,1 MiB höher, bei der Wiederholung 4,6 MiB tiefer. Der Median der
+  Spitzen stieg in beiden Serien leicht. Auf der JVM mit 32 MiB Heap
+  lag das Maximum in der zweiten Serie 0,5 MiB höher. Die Differenzen
+  sind aus den ungerundeten Messwerten berechnet.
+- LZW und direktes Packen sind Kandidaten für gezielte Regressionstests
+  mit kurzen Reads, defekten Streams, Randtiles und Float32-Sonderwerten.
+  Der grösste verbleibende Zeitanteil im isolierten Encoder ist ZSTD.
+  `javap -c -p` zeigt bei Aircompressor 2.0.3 für `ZstdCompressor.compress`
+  mit Byte-Arrays fest Stufe 3 und im `ZstdFrameCompressor` einen neuen
+  `CompressionContext` je Aufruf. Die öffentliche Methode bietet keinen
+  wiederverwendbaren Kontext. Dessen Wiederverwendung pro Worker wäre
+  erst mit passender Codec-Unterstützung zu prüfen. Zeitgewinn und
+  zusätzlicher dauerhaft belegter Speicher sind offen.
+
+Reines Experiment auf macOS ARM64. Keine Aussage zu kaltem Cache,
+anderen Codecs, HTTP, COG-Ausgabe oder Linux. Keine Produktübernahme,
+daher keine erneute vollständige Etappenabnahme.
+
+### Abschluss
+
+Fensterfolge präzisiert und RSS-Differenzen aus den Rohwerten gerundet.
+Erneuter unabhängiger Review auf Baum `b930f42b` und anschliessender
+Vereinfachungsreview am selben Stand ohne offene Befunde. UTF-8, lokale
+Links und Anker, Skill-Verweise, Frontmatter und `git diff --check`
+bestanden. Temporäre Raster und Versuchscode entfernt.
