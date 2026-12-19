@@ -1178,3 +1178,74 @@ Ein später fertiggestellter älterer Lauf kann damit zuletzt publizieren.
 YAML-Abgleich, `actionlint` mit bekannter Ausnahme für `queue`, lokale Links,
 Skill-Header, `git diff --check` und beide Reviews bestanden. Produkt und
 Gradle gegenüber der geprüften Version `a6f8dc4` unverändert.
+
+## R6.1 – CRS Java als öffentliche Abhängigkeit
+
+Basis 3d3a7bb, CRS Java 5b19648. Das isolierte Maven-Verzeichnis wurde
+über `ORG_GRADLE_PROJECT_sogeoSnapshotsUrl` eingebunden. Die vier
+Wrapper-Aufrufe `clean check`, `installDist distZip publishToMavenLocal`
+(mit isoliertem `-Dmaven.repo.local`), `nativeCompile` und `nativeTest`
+bestanden unter GraalVM 25 auf macOS ARM64. Je 82 erfolgreiche Tests.
+Die erste Native-Konfiguration erzeugte nach Aktivierung von java-library
+eine dylib. Mit `sharedLibrary = false` entstand wieder die ausführbare CLI.
+
+Der erste GDAL-Lauf mit Conda 3.13.3 erzeugte im Big-Endian-ZSTD-COG
+für die letzte Zelle 2.980263E-39 statt −243.125. Beide CLIs reproduzierten
+die Werte der jeweiligen Datei. Die vollständige Referenzabnahme mit
+`src/test/reference/verify.py` und der unter R0 beschriebenen QGIS-Umgebung
+(GDAL 3.13.3, Temurin 21, JVM- und Native-CLI) bestand einschliesslich
+COG, HTTP(S), CRS, ZSTD und der realen BigTIFF-Ausgabe über 4 GiB.
+
+Alle sechs lokalen Maven-Artefakte bytegleich zum Build. POM, Gradle-Metadaten,
+`jdeps`, `otool -L` und entpacktes bindist geprüft. Ein externes Projekt mit
+ausschliesslich Raster Java und dem Beispiel HeightRaster erzeugte mit Java
+21 und `native-image -Ob --no-fallback` bytegleiche COGs. GDAL bestätigte
+2056 + 5728, ZSTD und die Einheiten m und 1. Unabhängiger Review und
+Vereinfachungsreview ohne offene Befunde. Die frühere Katalog-Testsuite
+liegt in CRS Java. Externe CI und Publikation stehen aus.
+
+## R6.6 – Integration mit Pointcloud Java
+
+Stand vom 19. Dezember 2026 auf macOS ARM64. Die Produktstände CRS Java
+`5b19648` und Raster Java `807d65b` lagen als `0.1.0-SNAPSHOT` im isolierten
+Maven-Verzeichnis. Der nachfolgende CRS-Commit `bfed8ff` ergänzt nur die
+Arbeitsanweisungen, die vier Skills und das Protokoll. Pointcloud Java
+`b82b489` enthält R6.2 bis R6.6. Gradle meldete 387 erfolgreiche JVM-Tests.
+Die CLI mit neun JARs bestand die PDAL- und GDAL-Vergleiche. Details stehen
+dort in `docs/implementation-log.md` und `docs/experiments.md`.
+
+Die entpackte Pointcloud-CLI las beide ZSTD-COGs des externen Java-21-
+und Native-Verbrauchers aus R6.1. Fünf Punkte lieferten 94,75 bis
+293,75 m Höhe über Grund. Ein anderer Höhenbezug, das Zählband als DEM
+und NoData ohne Ersatz wurden abgelehnt.
+
+Der kantonale Server beantwortete Range-Anfragen mit HTTP 403. Für R6.6
+wurde auf Wunsch des Benutzers [swissALTI3D 2019](https://data.geo.admin.ch/browser/index.html#/collections/ch.swisstopo.swissalti3d)
+von swisstopo verwendet. `raster info` und `raster clip` aus dem Native
+Binary lasen den [Riedholzer COG](https://data.geo.admin.ch/ch.swisstopo.swissalti3d/swissalti3d_2019_2610-1232/swissalti3d_2019_2610-1232_0.5_2056_5728.tif)
+per HTTPS. `--bounds 2610109,1232539,2610311,1232741 --cog --compression
+deflate --tile 128,128` ergab 404 × 404 Float32-Zellen, alle identisch
+zum GDAL-Originalfenster. Der Dateiname enthält 5728, die gelesenen
+GeoKeys belegen nur EPSG:2056. Es wurde kein Höhen-CRS ergänzt.
+
+Mit den aus Originalzellen gemittelten 1-m-Fenstern stimmten in der Stadt
+3’466’291 und im Wald 10’266’547 ausgewählte Records mit PDAL 2.10.2
+überein. In Riedholz bestätigte PDAL alle 40’000 Anteilszellen sowohl für
+den 0,5-m-COG als auch für das 1-m-DEM. Der Vergleich mit dem kantonalen
+DTM und die externe Veröffentlichung der Snapshots wurden nicht durchgeführt.
+
+Für die abschliessende Raster-Abnahme bestanden `./gradlew clean check`,
+`./gradlew installDist distZip assemble`, `./gradlew nativeCompile` und
+`./gradlew nativeTest` mit GraalVM 25.0.4.1.1 (JVM und Native je 82/82).
+Die beiden CLIs lieferten mit `sample-world` 514,6017 für die Nordwestzelle
+des Riedholzer Ausschnitts und 606,25 für das ZSTD-Beispiel. Der Codec
+meldete die bekannte Unsafe-Warnung. Die vollständige GDAL-Prüfung mit
+`src/test/reference/verify.py` in der QGIS-Umgebung aus R6.1 bestand erneut
+einschliesslich Java 21, HTTP, COG und der BigTIFF-Datei mit 4’362’142’992
+Bytes. `cmp` bestätigte beide Bibliotheks-JARs und das Raster-bindist
+bytegleich zu den lokalen Maven-Artefakten.
+
+Unabhängiger Review und anschliessender Vereinfachungsreview ohne offene
+Befunde. Die Details zu Messungen und DEM-Aufbereitung verbleiben in
+Pointcloud Java. R6 ist mit der vereinbarten swisstopo-Referenz lokal
+abgenommen.

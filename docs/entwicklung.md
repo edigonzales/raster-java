@@ -49,13 +49,26 @@ vergleicht die beiden CLIs und das Bibliotheks-JAR mit GDAL.
 
 ## Abhängigkeiten und SOGEO-Mirror
 
-Die einzige externe Laufzeitabhängigkeit ist `io.airlift:aircompressor:2.0.3`
+[CRS Java](https://github.com/edigonzales/crs-java) stellt GeoKeys, WKT
+und den Katalog über `ch.so.agi:crs-java:0.1.0-SNAPSHOT` bereit. Diese
+API-Abhängigkeit kommt gezielt aus dem öffentlichen SOGEO-Snapshot-Repository.
+Für eine lokale Integration publiziere zuerst CRS Java in ein separates
+Maven-Verzeichnis und setze dessen Pfad für den Raster-Build.
+
+```sh
+export ORG_GRADLE_PROJECT_sogeoSnapshotsUrl="$(mktemp -d)"
+(cd ../crs-java && ./gradlew publishToMavenLocal -Dmaven.repo.local="$ORG_GRADLE_PROJECT_sogeoSnapshotsUrl")
+./gradlew clean check installDist
+```
+
+Die ZSTD-Kompression verwendet `io.airlift:aircompressor:2.0.3`
 (Apache-2.0). Die Distribution enthält auch Lizenz und Notices.
 Aircompressor initialisiert seinen direkt aufgerufenen Pure-Java-ZSTD-Codec
 intern über `sun.misc.Unsafe`. Die versionsgebundene
 Ausnahme für diesen reflektiven Zugriff steht in [AGENTS.md](../AGENTS.md#architektur).
 
 [settings.gradle](../settings.gradle) setzt mit vollständigen Zugangsdaten
+für Plugins und die weiteren Dependencies
 den [SOGEO-Mirror](https://jars.sogeo.services/maven-all/) an die erste
 Stelle. Gradle authentifiziert sich per HTTP Basic über HTTPS. Für fehlende
 Plugins folgt das Gradle Plugin Portal, für fehlende Projektabhängigkeiten

@@ -27,6 +27,17 @@ pluginManagement {
 dependencyResolutionManagement {
     repositories {
         settings.ext.addSogeoMirror(delegate)
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = 'sogeoLibraries'
+                    url = uri(providers.gradleProperty('sogeoSnapshotsUrl').getOrElse(
+                            'https://jars.sogeo.services/snapshots/'))
+                    mavenContent { snapshotsOnly() }
+                }
+            }
+            filter { includeModule 'ch.so.agi', 'crs-java' }
+        }
         mavenCentral()
     }
 }

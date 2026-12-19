@@ -2,6 +2,7 @@ package ch.so.agi.raster;
 
 import static ch.so.agi.raster.TiffTags.*;
 
+import ch.so.agi.crs.GeoKeys;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -449,7 +450,7 @@ final class TiffDirectory {
             }
             text = new String(bytes, StandardCharsets.US_ASCII);
         }
-        return new GeoKeys(shorts, values, text);
+        return GeoKeys.of(shorts, values, text);
     }
 
     private Optional<RasterMetadata.GeoReference> geoReference(int width, int height,

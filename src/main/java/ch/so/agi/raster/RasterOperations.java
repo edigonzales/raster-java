@@ -1,11 +1,12 @@
 package ch.so.agi.raster;
 
-import static ch.so.agi.raster.CrsCatalog.Compatibility.DIFFERENT;
-import static ch.so.agi.raster.CrsCatalog.Compatibility.MATCH;
+import static ch.so.agi.crs.CrsCatalog.Compatibility.DIFFERENT;
+import static ch.so.agi.crs.CrsCatalog.Compatibility.MATCH;
 
 import ch.so.agi.raster.RasterGrid.AxisWeights;
 import ch.so.agi.raster.RasterGrid.Bounds;
 import ch.so.agi.raster.RasterGrid.Window;
+import ch.so.agi.crs.CrsCatalog;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.BitSet;
