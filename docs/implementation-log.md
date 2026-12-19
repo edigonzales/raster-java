@@ -2166,3 +2166,346 @@ Anker, Skill-Verweise und Frontmatter mit `python3 /tmp/r7-mosaic/docs.py`
 sowie `git diff --check` und `git diff --cached --check` bestanden.
 R7.3 ist lokal auf der JVM unter macOS ARM64 abgenommen. Die letzte
 Native-Abnahme bleibt R7.2. Linux wurde lokal nicht geprüft.
+
+## ZSTD-Versuch nach R7.3 auf der JVM (19.12.2026)
+
+Performance-Untersuchung auf `codex/zstd-experiment` ab `597569e` mit
+sauberem Index und Arbeitsbaum. Gefragt waren kürzere Laufzeit und
+kleinere Dateien ohne höheren Speicherverbrauch sowie ein Kalt-Warm-Test.
+Nur JVM. Produktcode, API, CLI und Roadmap bleiben unverändert.
+Die Varianten sind temporäre Prototypen ausserhalb des Repositorys.
+
+### Was GDAL anders macht
+
+Der [GTiff-Treiber](https://gdal.org/en/stable/drivers/raster/gtiff.html)
+bietet Einstellungen für Threads, Predictor und ZSTD-Stufe. Die in
+[GDAL 3.13.3 enthaltene libtiff](https://github.com/OSGeo/gdal/blob/v3.13.3/frmts/gtiff/libtiff/tif_zstd.c)
+verwendet dafür einen wiederverwendbaren Stream von libzstd.
+[Zstandard 1.5.7](https://github.com/facebook/zstd/blob/v1.5.7/lib/compress/zstd_fast.c)
+verschachtelt bei der schnellen Suche die voneinander abhängigen
+Tabellenzugriffe für mehrere Positionen. Die
+[Kompression der Literale](https://github.com/facebook/zstd/blob/v1.5.7/lib/compress/zstd_compress_literals.c)
+kann vorherige Huffman-Tabellen nutzen. Das sind Referenzquellen,
+die genaue libzstd-Version des getesteten QGIS-Builds blieb offen.
+
+`gdalpython info.py` las über die GDAL-Tile-Offsets
+die ZSTD-Blockköpfe der Mosaike auf Stufe 1 gemäss
+[RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1.1.3).
+Angegeben sind MiB. Die Sequenzspalte umfasst auch Anzahl und
+Codiermodus, die Literalspalte gegebenenfalls Huffman-Baum und
+Sprungtabelle. Frame-, Block-, Literal- und TIFF-Köpfe sind ausgeklammert.
+
+| Encoder | Sequenzen | Literale vor Kodierung | Literale in Datei | Sequenzen in Datei |
+|---|---|---|---|---|
+| R7.3 | 4’693’916 | 108,68 | 108,68 | 14,34 |
+| GDAL | 2’053’074 | 114,85 | 100,05 | 4,32 |
+| 8-Byte-Suche | 1’704’492 | 116,17 | 102,11 | 5,48 |
+| Nullfolgen mit Auswahl | 1’439’610 | 120,91 | 105,59 | 3,21 |
+
+GDAL speichert mehr Einzelbytes vor der Entropiekodierung und spart
+mit Huffman rund 14,8 MiB daran. Weitere 10 MiB Unterschied zu R7.3
+entfallen auf die Sequenzen. Die Analyse fand bei GDAL 2489 Blöcke
+mit Huffman-Baum und 452 mit Wiederverwendung. Die 4000 komprimierten
+Blöcke von R7.3 enthielten ausschliesslich rohe Literale. Die Kodierung der
+Einzelbytes und die Kosten der Verweise sind beide entscheidend.
+
+### Varianten
+
+Die [1BRC-Lösung von Thomas Würthinger](https://github.com/gunnarmorling/1brc/blob/main/src/main/java/dev/morling/onebrc/CalculateAverage_thomaswue.java)
+bearbeitet mehrere unabhängige Wörter im selben Thread. Auch der
+[Huffman-Encoder von Zstandard](https://github.com/facebook/zstd/blob/v1.5.7/lib/compress/huf_compress.c)
+verbindet mehrere Zwischenergebnisse. Der Versuch erprobt dieses Prinzip
+mit JDK-Arrays und einem Little-Endian-`VarHandle`. Kein fremder
+Quelltext übernommen, keine neuen Abhängigkeiten.
+
+- **Bitpakete** bündeln die drei FSE-Zustandswechsel und, falls sie in
+  24 Bits passen, die Zusatzbits pro Sequenz. Ein 32-Bit-Schreibzugriff
+  legt auch die Restbits ab. Die Schreibposition rückt nur um ganze
+  Bytes vor. Ein Rest von weniger als zwölf freien Bytes vor der
+  Sequenz löst einen Rückfall auf den Rohblock aus.
+- **8-Byte-Suche** geht bei Fehltreffern zwei Bytes weiter. Sechs Bytes ergeben den
+  Hash für 4096 Plätze, acht gleiche Bytes einen Treffer. Die Suche
+  verlängert diesen in beide Richtungen. Dazu kommen Bitpakete und
+  Huffman für die Literale.
+- **Nullfolgen mit Auswahl** nutzt die vielen Nullen in den oberen
+  Byteebenen nach Predictor 3. Ab 4096 Bytes prüft die Variante jedes
+  509. Byte ab Blockanfang. Wenn die Stichprobe mindestens 20 % Nullen,
+  1/24 kleine Differenzen ohne null (−16 bis 16) und 1/8 grössere
+  Differenzen enthält, sucht sie in Viererschritten nach vier Nullbytes mit
+  vorangehender Null, verlängert die Folge und verwendet Abstand eins.
+  Der Offset-Code 2 wird einmal für den ganzen Block angegeben.
+  Sonst nutzt sie die Vier-Byte-Suche von Stufe 1 mit Bitpaketen und
+  rohen Literalen. Die Schwellen sind experimentell.
+
+Für Huffman standen drei vorab berechnete Tabellen für kleine
+vorzeichenbehaftete Differenzen mit gleichverteiltem Rauschanteil zur
+Wahl. Die Modellsymbole 0 bis 255 haben ein Gewicht proportional zu
+`exp(-min(i,256-i)/s)`, normiert auf Summe eins und mit Anteil p
+Gleichverteilung gemischt. Für s = 2, 5 und 9 war p
+jeweils 54 %, 56 % und 60 %. Bei s = 5 kamen 0,01 für null hinzu.
+Bei gleichen Gewichten entschied die lexikografische Folge der
+Symbolnummern. Ab dem ersten Literal bestimmt jedes 113. den geschätzten
+Bitbedarf mit. Ab 512 Literalen kodiert der Encoder vier Teilströme
+mit der günstigsten Tabelle. Er kombiniert je sechs Codes in drei
+unabhängigen Paaren und schreibt sie gemeinsam. Reicht der Platz samt
+Reserve nicht aus, bleiben die Literale unkomprimiert.
+
+Alle Varianten bleiben bei 64 KiB Blockgrösse und einem Frame pro
+Tile. `python3 gen.py`, `python3 tune.py` und `python3 guard.py`
+erzeugten aus `FastZstdEncoder.java` die Varianten. `zsh compile`
+kompilierte sie einzeln mit `javac -cp "$LIB/*"`, `LIB` war
+`build/install/raster/lib`. Für die CLI-Vergleiche ersetzte `zsh prepare`
+per `jar --update` nur diese Klasse in separaten Kopien der installierten
+Distribution. Die isolierten Tests nutzten einen vorangestellten Klassenpfad.
+
+### Grenzen und Gegenproben
+
+- Die ausschliessliche Suche nach Nullfolgen machte aus 256 KiB
+  periodischer Testdaten mit Periode 251 einen 262’166 Byte langen Frame
+  gegenüber 1070 Bytes bei R7.3. Die Blockauswahl erreichte wieder
+  1070 Bytes. Die Stichprobe kann andere Muster falsch einordnen.
+- Ein erster Prototyp übernahm beim Wechsel der Suchart den letzten
+  Abstand des vorigen Blocks. GDAL deckte abweichende Werte auf.
+  Nach Korrektur mit explizitem Abstand eins (Offset-Wert 4) gemäss
+  [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1.1.5)
+  bestanden die Vergleiche. Die fehlerhafte Fassung ging in keine
+  Ergebnistabelle ein.
+- `java -Xmx96m … ch.so.agi.raster.Stress` prüfte pro Variante und
+  R7.3 Stufe 1 je 1055 Frames mit Aircompressor bitgenau. 256 Bytes
+  bis 9 MiB, auch wechselnde Muster im selben Frame. Die Stichproben
+  ersetzen vor einer Übernahme keine Tests für weitere Rasterarten.
+
+### Vom Encoder zum Mosaik
+
+Apple M5, zehn Kerne, 24 GiB, macOS 27.0.1 ARM64. Installierte
+R7.3-Distribution aus dem Build mit JDK 25.0.4.1.1. Alle Messungen
+mit Temurin 21.0.10 und GDAL 3.13.3 aus QGIS. Dieselben 16
+[swissALTI3D-Quellen](#swissalti3d--vergleich-mit-gdal-19122026)
+von 2025 bei Solothurn. `xargs -P4 -n1 curl -fsSL --retry 2 -O <urls`,
+`python3 sha.py` bestätigte die 16 SHA-256-Werte aus STAC,
+254’686’007 Bytes. LZW, Float32, 0,5 m, EPSG:2056.
+
+`gdalpython data.py` entnahm einem validierten Mosaik aus rohen
+ZSTD-Blöcken 64 bereits mit Predictor 3 aufbereitete Tiles von
+256 × 256 Pixeln. Nullbasierte Tile-Indizes auf beiden Achsen von 1
+bis 29 in Viererschritten. `zsh cost` mit
+`java -Xmx96m -cp "$v:.:$LIB/*" ch.so.agi.raster.Cost` prüfte
+diese mit Aircompressor und wiederholte sie viermal je Messung
+(64 MiB, ein Thread, wiederverwendete Puffer). Fünf Aufwärmrunden,
+dann sieben Messungen mit `System.nanoTime` und dem Allokationszähler
+des ausführenden Threads aus `ThreadMXBean`. Nur die Frame-Kodierung,
+ohne I/O, Predictor und JVM-Start.
+
+| Encoder | Median ms | Min.–Max. ms | MiB/s | Max. allokierte Bytes je Messung |
+|---|---|---|---|---|
+| R7.3 Stufe 1 | 65,13 | 64,80–66,13 | 983 | 0 |
+| Bitpakete | 59,71 | 59,41–60,05 | 1072 | 0 |
+| 8-Byte-Suche | 41,18 | 40,91–41,89 | 1554 | 0 |
+| Nullfolgen mit Auswahl | 27,48 | 27,44–27,77 | 2329 | 0 |
+
+Bei der Blockauswahl sank die reine Kodierzeit um 57,8 %.
+`zsh more` verglich separat die Huffman-Implementierung mit derselben
+Variante bei Ausgabe einzelner Codes. Drei Prozesse pro Variante
+mit je fünf Aufwärm- und sieben Messrunden wie oben. Bei bytegleichem
+Mosaik sank der Median von 43,90 ms (43,09–45,45) auf 28,99 ms
+(27,36–31,56) durch das Bündeln von je sechs Codes. R7.3 benötigte
+in dieser zweiten Serie 65,19 ms (64,36–68,81), die 8-Byte-Suche
+42,66 ms (41,00–52,24). Keine zusätzlichen Allokationen im Messabschnitt.
+Der Vorteil bezieht sich auf die gesamte isolierte Kodierung.
+
+Ein weiterer Versuch (`zsh trial sw8`) prüfte acht Differenzen mit
+einer Addition und einer Bitmaske, bevor er nach Wiederholungen suchte.
+Bei grossen Abweichungen übersprang er acht Positionen. Das verkürzte
+die isolierte Zeit gegenüber der 8-Byte-Suche auf 37,85 ms
+(37,66–38,68), vergrösserte die Datei aber um 1,35 MiB. Eine auf
+kurze Literalfolgen ausgerichtete FSE-Tabelle (`zsh trial runll`)
+sparte gegenüber der reinen Nullfolgensuche nur 0,34 MiB. Beide
+Ansätze wurden nach dem GDAL-Gegencheck zurückgestellt.
+
+Die Such- und Sequenzpuffer von Stufe 1 enthalten bis zu 128 KiB
+je gleichzeitigem Encoder. Die Auswahl verwendet davon 64 KiB für
+Literale, 16 KiB für 16-Bit-Positionen und 48 KiB für die drei
+Sequenzarrays. Nach 8192 Sequenzen bleibt der Rest des vollen Blocks
+als Literale erhalten. Bei der 8-Byte-Suche genügen insgesamt 120 KiB.
+Beide Varianten kürzen die klassenweit geteilten Tabellen der Längencodes von je
+65’536 auf 256 Einträge und berechnen grössere Codes über die höchste
+gesetzte Bitposition. Die drei kleinen Huffman-Tabellen und Baumköpfe
+sind ebenfalls geteilt. Kein grösserer Tile- oder Ausgabepuffer.
+
+Für die kompletten CLI-Läufe nutzte `zsh bench` dieselben
+[Befehle und Messgrenzen wie R7.3](#r73--zstd-performance-auf-der-jvm-19122026).
+`python3 run.py 0` für einen mit GDAL geprüften Vorlauf je Kombination,
+dann `python3 run.py 1 2 3 4 5 6` für sechs rotierende Messrunden
+mit warmem Dateicache und jeweils frischem Prozess. Keine konkurrierenden
+Tests, Builds oder Benchmarks. Lokales TIFF ohne Overviews mit
+8000 × 8000 Pixeln, 256 × 256 Tiles, ZSTD und Predictor 3. Stufe 1
+ausser bei der Referenz R7.3 Stufe 3. Bei GDAL einschliesslich
+VRT-Aufbau, Einheit Meter und VRT-Löschung, Threadzahl für Lesen
+und Schreiben separat. Wandzeit mit `time.perf_counter()`, RSS per
+`os.wait4` als Median und Maximum der Prozessspitzen, bei GDAL je
+Lauf der höhere Wert beider Prozesse. Heap und GDAL-Cache begrenzen
+unterschiedliche Speicherbereiche.
+
+Heap 128 MiB, GDAL-Cache 128 MiB, vier Worker.
+
+| Variante | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB | Datei MiB |
+|---|---|---|---|---|---|
+| R7.3 Stufe 1 | 0,775 | 0,738–0,883 | 82,6 | 150,8/151,4 | 123,07 |
+| Bitpakete | 0,732 | 0,715–0,754 | 87,4 | 150,5/151,0 | 123,07 |
+| 8-Byte-Suche | 0,790 | 0,776–0,837 | 81,0 | 151,0/151,8 | 107,64 |
+| Nullfolgen mit Auswahl | 0,716 | 0,705–0,743 | 89,3 | 150,8/152,2 | 108,85 |
+| R7.3 Stufe 3 | 1,084 | 1,042–1,134 | 59,1 | 157,7/163,0 | 105,22 |
+| GDAL Stufe 1 | 0,470 | 0,458–0,475 | 136,1 | 207,7/208,9 | 104,41 |
+
+Heap 32 MiB, GDAL-Cache 16 MiB, vier Worker.
+
+| Variante | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB | Datei MiB |
+|---|---|---|---|---|---|
+| R7.3 Stufe 1 | 0,741 | 0,721–0,820 | 86,4 | 93,2/94,4 | 123,07 |
+| Bitpakete | 0,726 | 0,689–0,753 | 88,2 | 93,2/93,8 | 123,07 |
+| 8-Byte-Suche | 0,796 | 0,749–0,903 | 80,4 | 93,1/94,8 | 107,64 |
+| Nullfolgen mit Auswahl | 0,723 | 0,685–0,768 | 88,5 | 93,5/95,3 | 108,85 |
+| R7.3 Stufe 3 | 1,144 | 1,100–1,181 | 56,0 | 98,4/100,0 | 105,22 |
+| GDAL Stufe 1 | 0,700 | 0,682–0,719 | 91,5 | 89,7/96,4 | 104,41 |
+
+Heap 128 MiB, GDAL-Cache 128 MiB, ein Worker.
+
+| Variante | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB | Datei MiB |
+|---|---|---|---|---|---|
+| R7.3 Stufe 1 | 1,494 | 1,489–1,567 | 42,8 | 144,8/144,9 | 123,07 |
+| Bitpakete | 1,450 | 1,413–1,514 | 44,1 | 144,4/145,0 | 123,07 |
+| 8-Byte-Suche | 1,452 | 1,444–1,507 | 44,1 | 144,4/145,0 | 107,64 |
+| Nullfolgen mit Auswahl | 1,348 | 1,305–1,450 | 47,5 | 144,1/144,5 | 108,85 |
+| R7.3 Stufe 3 | 2,318 | 2,263–2,401 | 27,6 | 148,5/149,1 | 105,22 |
+| GDAL Stufe 1 | 1,177 | 1,146–1,233 | 54,4 | 181,2/181,4 | 104,41 |
+
+Mit vier Workern und 128 MiB Heap sparte die Blockauswahl gegenüber
+R7.3 Stufe 1 im Median 7,6 % Zeit und 11,6 % Dateigrösse. Der Abstand
+zu GDAL Stufe 1 sank damit bei der Zeit von 64,9 auf 52,4 % und bei
+der Grösse von 17,9 auf 4,3 %. Mit einem Worker dauerte das Mosaik
+noch 14,5 % länger als bei GDAL. Die 8-Byte-Suche kam bei der Grösse
+auf 3,1 % Abstand, war mit vier Workern langsamer als Stufe 1.
+
+Die Blockauswahl erreichte bei vier Workern mit 128 MiB Heap denselben
+medianen RSS wie R7.3 Stufe 1. Die gemessenen Maxima lagen um 0,8 MiB
+(128 MiB Heap) bzw. 0,9 MiB (32 MiB Heap) höher. Im kleinen Profil
+überlappen die Laufzeitspannen deutlich. Die Zeitersparnis von 2,4 %
+ist hier unsicher. Ein unveränderter Spitzen-RSS ist nicht belegt.
+
+### Kalt und warm im selben Prozess
+
+`zsh repeat` startete für jede Variante drei neue Prozesse mit
+`java -Xmx128m -cp ".:$lib/*" Warm … swiss*.tif` und je sieben
+vollständigen Aufrufen von `RasterOperations.mosaic` mit vier Workern.
+`System.nanoTime` direkt um die Operation, inklusive erneutem Öffnen
+der Eingaben und Publikation unter jeweils neuem Namen. Kalt ist der
+erste Aufruf im Prozess nach dem Start der JVM. Aufruf zwei und drei
+dienen dem Aufwärmen. Warm umfasst Aufruf vier bis sieben, also zwölf
+Werte je Variante. Der Dateicache ist durchgehend warm. Der Unterschied
+umfasst u. a. Klasseninitialisierung und JIT, keine isolierte JIT-Messung.
+
+| Variante | Kalt Median s | Min.–Max. s | Warm Median s | Min.–Max. s | Zeitersparnis |
+|---|---|---|---|---|---|
+| R7.3 Stufe 1 | 0,757 | 0,706–0,775 | 0,459 | 0,443–0,475 | 39,4 % |
+| Nullfolgen mit Auswahl | 0,685 | 0,682–0,705 | 0,416 | 0,409–0,437 | 39,2 % |
+| 8-Byte-Suche | 0,752 | 0,751–0,811 | 0,453 | 0,431–0,468 | 39,8 % |
+
+`/usr/bin/time -l` erfasste für die sieben Aufrufe zusammen maximal
+180,9 MiB RSS bei Stufe 1, 178,0 MiB mit Blockauswahl und 175,3 MiB
+mit 8-Byte-Suche. Die längere Lebensdauer des Prozesses kann den RSS
+gegenüber einem Einzelaufruf erhöhen. Bei wiederholten Mosaiken lässt
+sich der grössere Zeitgewinn bereits mit der bestehenden Java-API nutzen.
+
+`zsh gds` rief GDAL über die Python-Bindings dreimal in einem neuen
+Prozess mit je sieben Mosaiken auf. `gdal.BuildVRT`, Einheit,
+erneutes Öffnen mit vier Threads, `gdal.Translate`, Schliessen
+und Löschen des VRT wie bei der CLI. 128 MiB GDAL-Cache.
+Der Median betrug kalt 0,399 s (0,387–0,424), warm 0,373 s
+(0,367–0,381). Der Abstand zur warmen Blockauswahl betrug 11,5 %.
+Beim separaten Nachmessen des RSS mit `zsh gdmem` und `/usr/bin/time -l`
+lagen drei weitere GDAL-Prozesse bei maximal 272,9 MiB einschliesslich
+Python. Der Median der zwölf warmen Läufe sank dabei auf 0,339 s.
+Wegen dieser Schwankung folgte ein direkter Vergleich in rotierender
+Reihenfolge mit `zsh paired`. Gleiche Operation, gleicher Heap bzw.
+Cache, wieder drei Prozesse pro Variante und sieben Aufrufe je Prozess.
+
+| Variante | Erster Aufruf Median s | Min.–Max. s | Warm Median s | Min.–Max. s | RSS Median/Max. MiB |
+|---|---|---|---|---|---|
+| R7.3 Stufe 1 | 0,727 | 0,698–0,728 | 0,449 | 0,424–0,471 | 171,3/180,5 |
+| Nullfolgen mit Auswahl | 0,669 | 0,629–0,693 | 0,408 | 0,365–0,431 | 178,2/178,7 |
+| GDAL Stufe 1 | 0,368 | 0,366–0,377 | 0,360 | 0,343–0,387 | 255,8/275,4 |
+
+Warm dauerte die Blockauswahl 9,2 % weniger lang als R7.3 und 13,2 %
+länger als GDAL. Die Zeitdifferenz zur GDAL-CLI lässt sich also nicht
+allein dem Codec zuschreiben. In dieser Serie lag der mediane Spitzen-RSS
+der Blockauswahl 6,9 MiB über Stufe 1, das Maximum 1,8 MiB darunter.
+Drei Prozesse erlauben keine verlässliche Aussage über kleine Unterschiede.
+Der GDAL-RSS hier enthält die Python-Laufzeit. Die Zeiten schliessen den
+Prozessstart auf beiden Seiten aus.
+
+### Zusatzversuch mit kleinerem Heap
+
+`zsh smallbench` mit `python3 small.py`, dieselbe CLI-Aufgabe mit vier
+Workern. Je Profil ein geprüfter Vorlauf und sechs neue Messungen mit
+rotierenden Heap-Grössen und wechselnder Reihenfolge. `-Xmx` wie in der
+Tabelle, standardmässig G1 (`java -Xmx32m -Xlog:gc -version`), für die
+letzten beiden Zeilen zusätzlich `-XX:+UseSerialGC`.
+
+| Variante | Heap MiB | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB |
+|---|---|---|---|---|---|
+| R7.3 Stufe 1 | 64 | 0,814 | 0,791–0,874 | 78,6 | 112,3/112,9 |
+| Nullfolgen mit Auswahl | 64 | 0,757 | 0,753–0,817 | 84,5 | 112,2/113,7 |
+| R7.3 Stufe 1 | 32 | 0,852 | 0,701–0,878 | 75,1 | 93,4/104,4 |
+| Nullfolgen mit Auswahl | 32 | 0,775 | 0,718–0,908 | 82,5 | 93,9/94,2 |
+| R7.3 Stufe 1 | 28 | 0,843 | 0,793–0,981 | 75,9 | 93,4/94,3 |
+| Nullfolgen mit Auswahl | 28 | 0,775 | 0,748–0,787 | 82,6 | 92,7/93,7 |
+| R7.3 Stufe 1 | 32 Serial GC | 0,775 | 0,754–0,795 | 82,6 | 83,5/84,8 |
+| Nullfolgen mit Auswahl | 32 Serial GC | 0,778 | 0,735–0,899 | 82,2 | 85,0/85,9 |
+
+Mit 28 MiB Heap sank die Zeit bei der Blockauswahl in dieser Serie um
+8,1 %, das RSS-Maximum um 0,6 MiB. Die Varianten mit Serial GC brauchten
+am wenigsten Prozessspeicher und waren untereinander etwa gleich schnell.
+Der Ausreisser von 104,4 MiB bei 32 MiB Heap mit G1 und die langsameren
+Zeiten als in der Hauptserie zeigen die Streuung. Für die Bewertung
+des Encoders nur innerhalb derselben Serie und desselben Profils
+vergleichen. Die kleinen Heaps reichen für diese Eingaben, Tile-Grösse
+und Workerzahl. Sie sind keine allgemeine Empfehlung für andere Mosaike.
+
+### Auswertung
+
+`gdalpython verify.py` im Messverzeichnis verglich die 18 Vorläufe,
+108 CLI-Messungen, 63 Java- und 21 GDAL-API-Ausgaben sowie die acht
+Vorlaufdateien des Heap-Versuchs mit allen 16 Quellfenstern. Identische
+Float32-Rohwerte und Masken, passendes Grid, EPSG:2056, PixelIsArea,
+Bandattribute, Meter, NoData −9999, Tile-Grösse, Kompression und
+Predictor 3. Keine ungültigen Pixel in den Eingaben. `cmp` bestätigte die
+bytegleiche Ausgabe je Encoder über alle Workerzahlen, Heap-Grössen
+und Wiederholungen einschliesslich der 48 weiteren Heap-Messungen.
+Die Variante mit Bitpaketen allein blieb hier bytegleich mit Stufe 1.
+Auch die 21 Dateien des GDAL-RSS-Tests und die 63 der rotierenden
+API-Serie wurden per `cmp` geprüft. Für letztere musste im temporären
+Vergleichsskript der Aufrufindex im Java-Dateinamen ergänzt werden.
+
+Für eine nächste Etappe empfiehlt sich zuerst das Bündeln der Bits.
+Es wirkt ohne neue Puffer und ist separat prüfbar. Den grösseren
+gemeinsamen Gewinn bei Laufzeit und Dateigrösse bietet die Kombination
+mit Huffman und der Auswahl der Nullfolgensuche. Die 8-Byte-Suche
+lohnt sich bei diesen Daten nur, wenn die letzten 1,21 MiB wichtiger
+sind als die Zeit mit vier Workern. Vor einer Übernahme die Auswahl auf
+unabhängigen Geländedaten, Rauschen, periodischen Werten und NoData-Flächen
+prüfen, insbesondere beim Wechsel der Suchart und am Sequenzlimit.
+Die Ergebnisse gelten für diese Kacheln auf diesem Rechner. Kein
+Native-Build, Native-Test oder Native-Vergleich gemäss Auftrag.
+
+### Abschluss
+
+Unabhängiger Review des Baums `8b923919` ohne offene Befunde. Alle 40
+Tabellenzeilen nachgerechnet, fünf Mosaike vollständig mit GDAL geprüft
+und die drei abweichenden Encoder-Klassen in den Versuchskopien bestätigt.
+Anschliessender Vereinfachungsreview am selben Stand ohne Befunde.
+Die Versuche erfordern weder zusätzliche öffentliche Optionen noch
+Buildaufgaben. UTF-8, Links und Anker, Skill-Verweise und Frontmatter
+mit `python3 /tmp/r7-mosaic/docs.py` sowie beide Diff-Prüfungen bestanden.
+Temporäre Raster, Versuchsbinaries und verworfene Prototypen entfernt.
+Die drei gemessenen Varianten der CLI-Hauptserie und die Messprotokolle
+liegen nur temporär ausserhalb des Repositorys. Keine Produktübernahme.
