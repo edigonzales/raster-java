@@ -1,7 +1,8 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R6 ist auf macOS ARM64 mit lokalen Maven-Snapshots und
-swissALTI3D als Geländereferenz abgenommen. Die [Nachweise](implementation-log.md)
+**Stand** — R7 ist auf macOS ARM64 mit lokalen Maven-Snapshots abgenommen.
+Die Java-API und die CLI unterstützen parallele Mosaike. R8 ist die nächste
+Etappe. R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
 Die Veröffentlichung der neuen Stände von CRS Java und Raster Java steht aus.
@@ -40,12 +41,25 @@ den Katalog. Aircompressor 2.0.3 liefert ZSTD.
 | [R5.1](#r51--korrektheit-und-regressionstests) | Fehler aus dem Audit reproduzieren, beheben und mit unabhängigen Referenzen absichern. |
 | [R5.2](#r52--bibliotheks-api-und-distribution) | Java-API vereinfachen, Artefakte bereitstellen und externe Nutzung nachweisen. |
 | [R6](#r6--gemeinsame-crs-und-pointcloud) | `pointcloud-java` integrieren und gegen PDAL und GDAL prüfen. |
-| R7 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
-| R8 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
+| [R7](#r7--mosaik) | Lokale Raster parallel zu einer Datei zusammenfügen. |
+| R8 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
+| R9 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
-Umfang und Abnahme von R7 und R8 werden vor dem jeweiligen Auftrag
+Umfang und Abnahme von R8 und R9 werden vor dem jeweiligen Auftrag
 konkretisiert. Änderungen an den Verbraucherprojekten benötigen einen
 ausdrücklichen Auftrag.
+
+## R7 – Mosaik
+
+- Java-API und CLI schreiben aus lokalen, deckungsgleichen Pixelgittern
+  die rechteckige Gesamtausdehnung als TIFF, BigTIFF oder COG. Gleiche
+  CRS, Auflösung, Bandsemantik und Datentypen voraussetzen. Kein Resampling.
+- Lücken mit NoData füllen, Überlappungen in Eingabereihenfolge auflösen,
+  ungültige Ausgaben und Ersetzen einer Quelle verhindern.
+- Fensterweise lesen, gleichzeitig offene Dateien und laufende Arbeiten
+  begrenzen. Mehrere Prozessoren nutzen und seriellen Betrieb ermöglichen.
+- Mit GDAL, Java 21 und Native prüfen, einschliesslich Randkacheln, Fehlern,
+  serieller und paralleler Ausgabe sowie Daten grösser als der Arbeitsspeicher.
 
 ## R6 – Gemeinsame CRS und Pointcloud
 
@@ -197,7 +211,7 @@ bleiben in dieser Etappe unverändert.
   ohne Konfiguration aus der Raster-CLI.
 - Prüfe die folgenden Anwendungsfälle mit kleinen externen Beispielen.
   Halte Referenzstände, Wertevergleiche, Abweichungen und offene Aufgaben
-  je Verbraucher fest. Die vollständigen Integrationen folgen in R6 bis R8.
+  je Verbraucher fest. Die vollständigen Integrationen folgen in R6, R8 und R9.
 
 | Verbraucher | Nachweis in R5.2 | Grenze der späteren Integration |
 |---|---|---|

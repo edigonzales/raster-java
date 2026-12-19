@@ -1249,3 +1249,96 @@ Unabhängiger Review und anschliessender Vereinfachungsreview ohne offene
 Befunde. Die Details zu Messungen und DEM-Aufbereitung verbleiben in
 Pointcloud Java. R6 ist mit der vereinbarten swisstopo-Referenz lokal
 abgenommen.
+
+## R7 – Mosaik (19.12.2026)
+
+Basis `3cae697`, sauberer Index und Arbeitsbaum auf main, eigener Branch
+`codex/r7-mosaic`. Die bisherigen Integrationen R7 und R8 rücken auf R8
+und R9. Keine Änderungen in Verbraucherprojekten. Die neue API schreibt
+lokale Dateien direkt. Sie hält je Eingabe Lage und Dateiidentität und
+prüft die Überschneidung pro Ausgabekachel linear. Jeder Worker öffnet
+überlappende Quellen einzeln. Das begrenzt offene Dateien, kostet bei
+vielen Kacheln aber wiederholte Metadatenzugriffe. Die Schreibreihenfolge
+bleibt auch bei paralleler Kompression fest.
+
+### Produktprüfung
+
+macOS 27.0.1 ARM64, Apple M5, zehn Kerne und 24 GiB RAM. Mit GraalVM
+25.0.4.1.1 und dem lokalen Maven-Verzeichnis aus R6 über
+`ORG_GRADLE_PROJECT_sogeoSnapshotsUrl` bestätigte
+`./gradlew dependencies --configuration runtimeClasspath` CRS Java
+0.1.0-SNAPSHOT und Aircompressor 2.0.3. `./gradlew test --tests '*MosaicTest' installDist`,
+`./gradlew clean check`, `./gradlew installDist javadoc`,
+`./gradlew nativeCompile` und `./gradlew nativeTest` bestanden. Je 84 Tests
+auf JVM und Native, bekannte Unsafe-Warnung bei ZSTD.
+
+Externer Verbraucher im temporären Verzeichnis mit den drei installierten
+JARs. Das Beispiel HeightRaster erzeugte zusätzlich ein paralleles Mosaik
+aus zwei deckungsgleichen Quellen und prüfte darauf EPSG:2056 und 606,25 m.
+`javac -cp "lib/*" HeightRaster.java` und `java -cp ".:lib/*" HeightRaster demo.tif max.tif`
+mit Temurin 21.0.10 sowie `native-image -cp ".:lib/*" -o demo HeightRaster`
+und `./demo native.tif nmax.tif` bestanden ohne zusätzliche Konfiguration.
+`cmp` bestätigte identische ZSTD-COGs, `otool -L` bei CLI und Verbraucher
+nur Systembibliotheken. Beide CLIs und die Java-21-Beispiele aus README
+und Bibliotheksdokumentation setzten die 35 × 38 Hälften des Höhenmodells
+wieder zusammen. GDAL bestätigte beide Bänder bytegenau.
+
+Mit einem Dateideskriptorlimit von 48 pro Prozess setzten beide CLIs 256
+LZW-Quellen à 17 × 17 UInt16 mit `--threads 4 --tile 32,32 --replace`
+korrekt zusammen. Die Laufzeit konnte das Limit erwartungsgemäss nicht
+erhöhen. GDAL prüfte alle Pixel. Nach Kürzen der letzten Quelle um drei
+Bytes blieben die vorherigen Ausgaben intakt, keine temporären Reste.
+
+### Grössen und Parallelität
+
+GDAL erzeugte zwei dünn belegte, unkomprimierte UInt32-BigTIFFs mit
+65’536 bzw. 1’024 Spalten, 102’400 Zeilen und Randmarkierungen.
+Die installierte CLI unter Java 21 mit `JAVA_OPTS=-Xmx128m` schrieb mit
+`mosaic huge.tif large.tif edge.tif --threads 4 --tile 1024,1024 --compression none --replace`
+eine unkomprimierte Datei von 27’263’080’512 Bytes. GDAL bestätigte
+EPSG:2056, Grid, Dimensionen, erste und letzte Zelle sowie eine innere
+Null pro Teilfläche. Funktionstest ohne Zeitvergleich, Ausgabe gelöscht.
+
+Die vollständige Referenzabnahme gemäss
+[Entwicklung](entwicklung.md#referenzabnahme) mit `src/test/reference/verify.py`,
+QGIS-Python wie unter R0, GDAL 3.13.3, dem installierten JAR unter Java 21
+und beiden CLIs bestand. Für Mosaik verglich GDAL die Float64-Ausgabe mit
+einem VRT aus versetzten PixelIsPoint-Rastern. Werte, NoData, Masken und
+Extremwerte stimmten auf dem Hauptbild und beiden Overview-Stufen.
+COG-Validator, RGBA, HTTP(S) und BigTIFF mit echtem Offset über 4 GiB
+bestanden ebenfalls. Linux x86_64 wurde lokal nicht geprüft.
+
+Für den End-to-End-Vergleich dienten zwei benachbarte Float32-BigTIFFs
+in EPSG:2056 mit je 3072 × 2048 Pixeln, 1 m, NoData −9999, DEFLATE,
+Predictor 1 und 256 × 256 Tiles. Lokale Spalte x, Zeile y und Datei i
+ab null ergaben `((x*x + 13*y + x*y) % 4093 - 2046) / 8 + i`.
+Die installierte CLI lief je Aufruf in einer neuen Java-21-JVM mit
+`-Xmx128m` und GC-Log. Gemessen mit `/usr/bin/time -l` einschliesslich
+Start, Kompression, temporärer Dateien, Overviews und Publikation.
+`mosaic cog.tif bench0.tif bench1.tif --threads N --compression deflate --cog --overview average --replace`
+abwechselnd mit N = 1 und 4, je ein Vorlauf, Dateicache nicht geleert.
+GDAL verglich vor der Messreihe das gesamte Hauptbild mit den Quellen.
+`cmp` bestätigte bytegleiche COGs über alle Läufe.
+
+| Worker | Wandzeit in s | Median in Mio. Pixel/s | Max. RSS in MiB | Max. Heap vor GC in MiB |
+|---|---|---|---|---|
+| 1 | 9,30 / 8,47 / 9,86 | 1,35 | 141,4 | 76 |
+| 4 | 2,93 / 2,87 / 2,57 | 4,38 | 150,3 | 82 |
+
+Für diesen lokalen Fall verkürzten vier Worker die mediane Laufzeit um
+rund 69 % bei knapp 9 MiB zusätzlichem maximalem RSS. Daher standardmässig
+bis zu vier Worker, für grössere Tiles oder viele Bänder einzeln regelbar.
+UTF-8, lokale Markdown-Links und Anker, Skill-Verweise, Frontmatter,
+CLI-Hilfe und `git diff --check` geprüft.
+
+### Abschluss
+
+Unabhängiger Review von `b97ce980` ohne relevante Befunde. Fünf versetzte
+Big-Endian-BigTIFFs mit zwei Float64-Bändern ergaben unter Java 21 mit
+32 MiB Heap und Native mit je einem und vier Workern bytegleiche ZSTD-COGs.
+GDAL bestätigte Werte, Masken und Extremwerte aller Stufen. Bei einer
+NoData-Kollision blieb das Ziel unverändert. Anschliessender
+Vereinfachungsreview am selben Baum ohne offene Befunde. Gemeinsamer
+Writer für serielle und parallele Kacheln, ein wiederverwendbarer Encoder
+je gleichzeitig bearbeiteter Kachel, kein zusätzlicher Reader-Cache.
+R7 ist lokal abgenommen.

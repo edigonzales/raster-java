@@ -3,6 +3,7 @@ package ch.so.agi.raster;
 import ch.so.agi.crs.GeoKeys;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -11,9 +12,13 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 /**
  * Writes tiled TIFF, BigTIFF and COG in little-endian, pixel-interleaved order.
@@ -103,7 +108,8 @@ public final class RasterWriter {
      * @throws IOException for source, encoding or atomic publication failures
      */
     public static void write(Path target, RasterSource source, Options options) throws IOException {
-        write(target, source.metadata(), options, source::readBands, source.reader().localSource());
+        var input = source.reader().localSource();
+        write(target, source.metadata(), options, source::readBands, input == null ? List.of() : List.of(input), 1);
     }
 
     /**
@@ -119,11 +125,11 @@ public final class RasterWriter {
      * @throws IOException for source, encoding or atomic publication failures
      */
     public static void write(Path target, RasterMetadata metadata, Options options, Tiles source) throws IOException {
-        write(target, metadata, options, source, null);
+        write(target, metadata, options, source, List.of(), 1);
     }
 
-    private static void write(Path target, RasterMetadata metadata, Options options, Tiles source,
-            LocalTiffSource input) throws IOException {
+    static void write(Path target, RasterMetadata metadata, Options options, Tiles source,
+            List<LocalTiffSource.Identity> inputs, int workers) throws IOException {
         checkInterrupted();
         Objects.requireNonNull(source);
         int tileBytes = validate(metadata, options);
@@ -138,7 +144,7 @@ public final class RasterWriter {
         if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("TIFF output must be a file");
         }
-        checkTarget(target, input, options);
+        checkTarget(target, inputs, options);
         var shapes = shapes(metadata, options);
         boolean big = options.container == Container.BIGTIFF;
         var layout = new TiffLayout(shapes, metadata, options, big, true);
@@ -152,16 +158,17 @@ public final class RasterWriter {
 
         try (var temporary = new Temporary(Files.createTempFile(parent, ".raster-", ".tmp"))) {
             try (var output = FileChannel.open(temporary.path, StandardOpenOption.WRITE);
-                    var encoder = new TiffBlockEncoder(metadata, options, tileBytes, (int) codecBound)) {
+                    var encoders = new Encoders(workers, tileBytes, (int) codecBound)) {
                 layout.writeFront(output);
                 long position = layout.dataStart;
                 if (shapes.size() > 1) {
-                    position = writeOverviews(output, layout, shapes, metadata, options, source, encoder, parent);
+                    position = writeOverviews(output, layout, shapes, metadata, options, source, encoders, parent);
                 }
-                writeImage(output, layout, layout.directories.getFirst(), position, metadata, options, source, encoder);
+                writeImage(output, layout, layout.directories.getFirst(), position, metadata, options, source, encoders);
             }
             checkInterrupted();
-            checkTarget(target, input, options);
+            checkTarget(target, inputs, options);
+            checkInterrupted();
             if (options.replaceExisting) {
                 Files.move(temporary.path, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } else {
@@ -233,16 +240,16 @@ public final class RasterWriter {
         return shapes;
     }
 
-    private static void checkTarget(Path target, LocalTiffSource input, Options options) throws IOException {
+    private static void checkTarget(Path target, List<LocalTiffSource.Identity> inputs, Options options) throws IOException {
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-            checkAlias(target, input);
+            for (var input : inputs) checkAlias(target, input);
             if (!options.replaceExisting) {
                 throw new FileAlreadyExistsException(target.toString(), null, "TIFF output already exists");
             }
         }
     }
 
-    static void checkAlias(Path target, LocalTiffSource input) throws IOException {
+    static void checkAlias(Path target, LocalTiffSource.Identity input) throws IOException {
         if (input == null || !Files.exists(target)) return;
         Object targetKey = Files.readAttributes(target, BasicFileAttributes.class).fileKey();
         if ((input.fileKey() != null && input.fileKey().equals(targetKey))
@@ -251,22 +258,66 @@ public final class RasterWriter {
         }
     }
 
-    private static long writeImage(FileChannel output, TiffLayout layout, TiffLayout.Directory directory,
-            long position, RasterMetadata metadata, Options options, Tiles source, TiffBlockEncoder encoder) throws IOException {
-        var shape = directory.shape();
-        long tile = 0;
-        for (int row = 0; row < shape.down(); row++) {
-            int y = row * options.tileHeight;
-            int height = Math.min(options.tileHeight, shape.height() - y);
-            for (int column = 0; column < shape.across(); column++) {
-                checkInterrupted();
-                int x = column * options.tileWidth;
-                int width = Math.min(options.tileWidth, shape.width() - x);
-                var samples = tile(source, metadata, x, y, width, height);
-                position = layout.writeTile(output, directory, tile++, position, encoder.encode(samples, width, height));
-            }
+    // One reusable encoder per in-flight tile. Only the writer thread updates the TIFF index.
+    private static final class Encoders implements AutoCloseable {
+        final int workers, tileBytes, codecBound;
+        final List<TiffBlockEncoder> slots = new ArrayList<>();
+
+        Encoders(int workers, int tileBytes, int codecBound) {
+            this.workers = workers;
+            this.tileBytes = tileBytes;
+            this.codecBound = codecBound;
         }
-        return position;
+
+        @Override public void close() {
+            slots.forEach(TiffBlockEncoder::close);
+        }
+    }
+
+    private static void writeImage(FileChannel output, TiffLayout layout, TiffLayout.Directory directory,
+            long position, RasterMetadata metadata, Options options, Tiles source, Encoders encoders) throws IOException {
+        var shape = directory.shape();
+        int count = (int) Math.min(encoders.workers, shape.tiles());
+        while (encoders.slots.size() < count) {
+            encoders.slots.add(new TiffBlockEncoder(metadata, options, encoders.tileBytes, encoders.codecBound));
+        }
+        var pending = new ArrayDeque<Future<ByteBuffer>>();
+        try (var pool = count == 1 ? null : Executors.newFixedThreadPool(count)) {
+            long next = 0;
+            for (long tile = 0; tile < shape.tiles(); tile++) {
+                checkInterrupted();
+                ByteBuffer data;
+                if (pool == null) {
+                    data = encode(tile, shape, metadata, options, source, encoders.slots.getFirst());
+                } else {
+                    // Drain in submission order before reusing the associated buffer.
+                    while (next < shape.tiles() && pending.size() < count) {
+                        long index = next++;
+                        var encoder = encoders.slots.get((int) (index % count));
+                        pending.add(pool.submit(() -> encode(index, shape, metadata, options, source, encoder)));
+                    }
+                    data = pending.remove().get();
+                }
+                position = layout.writeTile(output, directory, tile, position, data);
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("Interrupted while writing TIFF");
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof IOException io) throw io;
+            if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
+            if (failure.getCause() instanceof Error error) throw error;
+            throw new IOException(failure.getCause());
+        }
+    }
+
+    private static ByteBuffer encode(long index, TiffLayout.Shape shape, RasterMetadata metadata, Options options,
+            Tiles source, TiffBlockEncoder encoder) throws IOException {
+        int x = (int) (index % shape.across()) * options.tileWidth;
+        int y = (int) (index / shape.across()) * options.tileHeight;
+        int width = Math.min(options.tileWidth, shape.width() - x);
+        int height = Math.min(options.tileHeight, shape.height() - y);
+        return encoder.encode(tile(source, metadata, x, y, width, height), width, height);
     }
 
     private static RasterSamples tile(Tiles source, RasterMetadata metadata, int x, int y, int width, int height)
@@ -281,7 +332,7 @@ public final class RasterWriter {
 
     /** Compressed temporary TIFF levels, following Hop CogOutput and OverviewPyramid. */
     private static long writeOverviews(FileChannel output, TiffLayout finalLayout, List<TiffLayout.Shape> shapes,
-            RasterMetadata metadata, Options options, Tiles source, TiffBlockEncoder encoder, Path parent)
+            RasterMetadata metadata, Options options, Tiles source, Encoders encoders, Path parent)
             throws IOException {
         try (var stores = new OverviewStores()) {
             for (int level = 1; level < shapes.size(); level++) {
@@ -296,7 +347,7 @@ public final class RasterWriter {
                     Tiles previous = preceding == null ? source : preceding::readBands;
                     var previousShape = shapes.get(level - 1);
                     writeImage(file, layout, layout.directories.getFirst(), layout.dataStart, metadata, options,
-                            (x, y, w, h) -> overviewTile(previous, previousShape, metadata, options, x, y, w, h), encoder);
+                            (x, y, w, h) -> overviewTile(previous, previousShape, metadata, options, x, y, w, h), encoders);
                 }
             }
 
@@ -382,7 +433,7 @@ public final class RasterWriter {
         if (metadata.isNoData(target.value(index))) throw new IOException("Overview average collides with NoData");
     }
 
-    private static void checkInterrupted() throws InterruptedIOException {
+    static void checkInterrupted() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("TIFF write interrupted");
     }
 

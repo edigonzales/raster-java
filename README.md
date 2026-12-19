@@ -3,8 +3,9 @@
 Mit Raster Java liest, verarbeitest und schreibst du numerische Georaster
 als TIFF, GeoTIFF, BigTIFF und Cloud Optimized GeoTIFF (COG). Über die
 [Java-API](#java-bibliothek) und die [Kommandozeile](#kommandozeile)
-kannst du Werte abfragen, Raster zuschneiden und auf ein gemeinsames
-Pixelraster ausrichten. Als Quelle dienen lokale Dateien oder HTTP(S)-URLs.
+kannst du Werte abfragen, Raster zuschneiden, auf ein gemeinsames
+Pixelraster ausrichten und lokale Kacheln zu einem Mosaik zusammenfügen.
+Die übrigen Rasterbefehle lesen lokale Dateien und HTTP(S)-URLs.
 
 Georeferenzierte Raster müssen nordorientiert sein. Rotation, Scherung,
 interne Masken und Reprojektion werden nicht unterstützt. TIFFs ohne
@@ -203,9 +204,31 @@ steht vor den Schreiboptionen. Ohne sie übernimmt `align` die NoData-Angabe
 der Quelle. Fehlt sie, verwendet es bei Gleitkommawerten NaN. Für Lücken
 in Ganzzahlrastern ist ein darstellbarer NoData-Wert erforderlich.
 
+### Lokale Raster zu einem Mosaik zusammenfügen
+
+Bei `mosaic` steht die Zieldatei zuerst. Dieses Beispiel teilt das
+Höhenmodell in zwei Hälften und setzt es als ZSTD-COG wieder zusammen.
+
+```sh
+./bin/raster clip heights.tif west.tif --window 0,0,35,38
+./bin/raster clip heights.tif ost.tif --window 35,0,35,38
+./bin/raster mosaic gesamt.tif west.tif ost.tif --cog --compression zstd --predictor 3 --nodata -9999 --threads 4
+```
+
+Alle Eingaben müssen auf demselben Pixelgitter liegen und in GeoKeys,
+Datentyp und Bandmetadaten übereinstimmen. Bei Überlappung gewinnt pro
+numerischem Band der letzte gültige Wert. Für Lücken gilt `--nodata`,
+sonst der Wert der ersten Datei oder bei Gleitkommazahlen ersatzweise NaN.
+Ganzzahlige Ausgaben mit Lücken brauchen einen NoData-Wert.
+
+`--threads 1` arbeitet seriell. Standard sind bis zu vier verfügbare
+Prozessoren. Du kannst auch mehr anfordern. Der Speicherbedarf hängt von
+Kachelgrösse, Bandzahl, parallelen Aufgaben und Anzahl der Dateien ab.
+Die [Java-API](docs/bibliothek.md#mosaik) beschreibt Grenzen und Farbwerte.
+
 ### Gemeinsame Schreiboptionen
 
-Diese Optionen gelten für `translate`, `clip` und `align`.
+Diese Optionen gelten für `translate`, `clip`, `align` und `mosaic`.
 
 | Option | Werte und Bedeutung | Standard |
 |---|---|---|

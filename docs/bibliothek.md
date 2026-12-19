@@ -294,6 +294,53 @@ braucht der Aufruf einen darstellbaren Sentinel. Eine Kollision eines
 gültigen Ergebnisses mit diesem Sentinel führt zum Fehler. RGB/RGBA
 unterstützen Clip und Nearest.
 
+## Mosaik
+
+`RasterOperations.mosaic` schreibt die rechteckige Gesamtausdehnung der
+lokalen Eingaben direkt in eine Datei. Mit den [beiden Hälften aus dem
+CLI-Beispiel](../README.md#lokale-raster-zu-einem-mosaik-zusammenfügen)
+und den Imports von `HeightRaster` genügt folgender Aufruf.
+
+```java
+var inputs = List.of(Path.of("west.tif"), Path.of("ost.tif"));
+RasterOperations.mosaic(inputs, Path.of("mosaik.tif"), RasterWriter.Options.DEFAULT);
+```
+
+Das folgende Beispiel wählt einen eigenen NoData-Wert und bis zu acht
+Worker. Die Obergrenze ist die Zahl der verfügbaren Prozessoren. Ohne
+Angabe verwendet die Methode bis zu vier, mit `1` arbeitet sie seriell.
+
+```java
+RasterOperations.mosaic(inputs, Path.of("parallel.tif"), RasterWriter.Options.DEFAULT,
+        OptionalDouble.of(-9999), 8);
+```
+
+- Die Auflösung muss je Achse identisch sein, die Ursprünge müssen sich
+  um ganze Pixel unterscheiden. Die Ausgabe hat höchstens 2³¹−1 Spalten
+  bzw. Zeilen. Der eingebettete Katalog muss das horizontale CRS und
+  einen allfällig deklarierten Höhenbezug bestätigen.
+  Die sortierten GeoKey-Verzeichnisse und Parameter müssen übereinstimmen,
+  ebenso Pixelkonvention, Z-Skalierung und Z-Offset, Datentyp, Farbmodell,
+  Alpha-Deklaration und Bandmetadaten. Die Dateikompression darf variieren.
+- Pro numerischem Band gewinnt der letzte endliche Rohwert, der in seiner
+  Quelle kein NoData ist. Für Lücken gilt der explizite Ersatzwert oder
+  die NoData-Angabe der ersten Quelle. Fehlen beide, verwenden Float32
+  und Float64 NaN. Fehlende Ganzzahl-Ersatzwerte bei Lücken und Kollisionen
+  gültiger Ergebnisse mit NoData brechen den Schreibvorgang ab.
+- Bei RGB und RGBA gewinnt das letzte vollständige Pixel einschliesslich
+  Alpha, auch bei Transparenz. Alle NoData-Angaben müssen dabei unverändert
+  übereinstimmen. Es findet keine Farbmischung statt.
+
+Die Methode öffnet und schliesst ihre Reader selbst. Halte die Dateien
+bis zur Rückkehr unverändert. Jede Aufgabe liest die überlappenden
+Quellfenster nacheinander und komprimiert eine Ausgabekachel. Pro Worker
+ist höchstens eine Originaldatei gleichzeitig offen. Die Ausgabe erfolgt
+in fester Reihenfolge. Die Liste der Eingaben und ihre Lage bleiben im
+Speicher. Pro Worker müssen Kacheln, Belegungsbits, Codec-Puffer und bei
+COG die Berechnung einer Overview-Kachel in den Speicher passen. Die
+Dateigrösse darf den RAM übersteigen. Für die Ausgabe und temporäre
+Overview-Dateien muss genügend Platz im Zielverzeichnis vorhanden sein.
+
 ## Koordinatenreferenzsysteme
 
 Der optionale `CrsCatalog` enthält EPSG:2056, 21781, 4326, 3857, 25832,

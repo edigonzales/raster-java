@@ -76,8 +76,8 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
         file.size();
     }
 
-    LocalTiffSource localSource() {
-        return file instanceof LocalTiffSource local ? local : null;
+    LocalTiffSource.Identity localSource() {
+        return file instanceof LocalTiffSource local ? local.identity() : null;
     }
 
     /**

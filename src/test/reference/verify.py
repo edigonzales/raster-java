@@ -1085,6 +1085,43 @@ def warp_grid(source, target, method, dtype, no_data):
                      errorThreshold=0)
 
 
+def verify_mosaic(root, producers):
+    left, right = root / "west.tif", root / "east.tif"
+    grid = (2600000, 0.5, 0, 1200000, 0, -0.5)
+    first = operation_grid(left, 19, 18, grid, values=[1 + 2**-30] * 342, no_data=-1, point=True)
+    second = operation_grid(right, 22, 16, (2600008, 0.5, 0, 1199998, 0, -0.5),
+                            values=[-2, 7] * 176, no_data=-2, point=True)
+    reference = gdal.BuildVRT("", [first, second], VRTNodata=-42)
+    raw = reference.ReadRaster()
+    for i, producer in enumerate(producers):
+        output = root / f"mosaic-{i}.tif"
+        if isinstance(producer, list):
+            subprocess.run([*producer, "--mosaic", output, left, right], check=True)
+        else:
+            run(producer, "mosaic", output, left, right, "--cog", "--tile", "16,16", "--threads", 3, "--nodata", -42)
+            reject(producer, "worker", "mosaic", output, left, "--threads", 0)
+            reject(producer, "same file", "mosaic", right, left, right, "--replace")
+        check_operation(output, first, grid, 38, 20, raw, gdal.GDT_Float64, -42)
+        with gdal.Open(str(output)) as result:
+            main = result.GetRasterBand(1)
+            assert main.GetOverviewCount() == 2
+            for level, size in enumerate(((38, 20), (19, 10), (10, 5))):
+                band = main if not level else main.GetOverview(level - 1)
+                assert (band.XSize, band.YSize) == size and band.GetNoDataValue() == -42
+                expected = [v for j, v in enumerate(struct.unpack("=760d", raw))
+                            if (j % 38) % (2**level) == 0 and (j // 38) % (2**level) == 0]
+                assert band.ReadRaster() == struct.pack(f"={len(expected)}d", *expected)
+                assert band.GetMaskBand().ReadRaster() == bytes(255 if v != -42 else 0 for v in expected)
+                assert band.ComputeRasterMinMax(False) == (1 + 2**-30, 7 if level == 0 else 1 + 2**-30)
+    rgba = root / "georeferenced-rgba.tif"
+    for i, cli in enumerate(producers[:-1]):
+        output = root / f"mosaic-rgba-{i}.tif"
+        run(cli, "mosaic", output, rgba, rgba, "--tile", "16,16")
+        compare_copy(rgba, output)
+        reject(cli, "Incompatible", "mosaic", output, left, rgba)
+    print("Parallel mosaic: GDAL VRT, Float64, PixelIsPoint, COG masks and values at every level")
+
+
 def verify_operations(root, cli_paths, java21, classpath):
     jar = [java21, "-cp", classpath, JAVA_SOURCE]
     producers = (*cli_paths, jar)
@@ -1349,6 +1386,7 @@ def main():
         verify_band_roles(root, producers)
         verify_geographic(root, producers)
         verify_writer(root, cli_paths, args.java21, classpath)
+        verify_mosaic(root, producers)
         verify_operations(root, cli_paths, args.java21, classpath)
 
 

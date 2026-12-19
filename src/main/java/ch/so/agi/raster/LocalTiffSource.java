@@ -6,7 +6,13 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 
-record LocalTiffSource(FileChannel channel, Path path, Object fileKey) implements TiffSource {
+record LocalTiffSource(FileChannel channel, Identity identity) implements TiffSource {
+    record Identity(Path path, Object fileKey) {}
+
+    LocalTiffSource(FileChannel channel, Path path, Object fileKey) {
+        this(channel, new Identity(path, fileKey));
+    }
+
     @Override
     public long size() throws IOException {
         return channel.size();

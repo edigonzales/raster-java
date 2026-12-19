@@ -69,6 +69,8 @@ class ReadRaster {
 
     private static boolean operation(String[] args) throws IOException {
         switch (args[0]) {
+            case "--mosaic" -> RasterOperations.mosaic(List.of(Path.of(args[2]), Path.of(args[3])),
+                    Path.of(args[1]), operationOptions(), OptionalDouble.of(-42), 3);
             case "--sample-world" -> {
                 try (var reader = open(args[1])) {
                     double x = Double.parseDouble(args[2]), y = Double.parseDouble(args[3]);

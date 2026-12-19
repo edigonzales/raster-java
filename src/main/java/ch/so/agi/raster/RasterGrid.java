@@ -207,14 +207,6 @@ public record RasterGrid(int width, int height, RasterMetadata.GeoReference refe
         return new Window(left, top, right - left, bottom - top);
     }
 
-    double columnPosition(double x) {
-        return position(x, reference.west(), reference.stepX());
-    }
-
-    double rowPosition(double y) {
-        return position(y, reference.north(), reference.stepY());
-    }
-
     AxisWeights columnWeights(double x) {
         return weights(x, reference.west(), reference.stepX(), width, column(x));
     }
@@ -246,7 +238,7 @@ public record RasterGrid(int width, int height, RasterMetadata.GeoReference refe
         return new AxisWeights(left, east - coordinate, coordinate - west);
     }
 
-    private static double position(double coordinate, double edge, double step) {
+    static double position(double coordinate, double edge, double step) {
         double delta = coordinate - edge;
         return Double.isFinite(delta) ? delta / step : coordinate / step - edge / step;
     }

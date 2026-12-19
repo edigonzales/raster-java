@@ -29,6 +29,7 @@ final class RasterCli {
               raster sample-world <file-or-url> --xy <x>,<y> [--band <index>] [--wkt <file>]
               raster clip <file-or-url> <output> --window <col>,<row>,<width>,<height> [writer options]
               raster clip <file-or-url> <output> --bounds <west>,<south>,<east>,<north> [writer options]
+              raster mosaic <output> <file>... [--nodata <value>] [--threads <count>] [writer options]
               raster align <file-or-url> <grid-file-or-url> <output> <nearest|bilinear|max>
                 [--nodata <value>] [writer options]
             Band and overview indices are zero-based. Omit --overview for full resolution.""";
@@ -119,6 +120,7 @@ final class RasterCli {
             case "sample-world" -> sampleWorld(args);
             case "clip" -> clip(args);
             case "align" -> align(args);
+            case "mosaic" -> mosaic(args);
             default -> throw new IllegalArgumentException(USAGE);
         };
     }
@@ -172,6 +174,33 @@ final class RasterCli {
         }
     }
 
+    private static String mosaic(String[] args) throws IOException {
+        int end = 2;
+        while (end < args.length && !args[end].startsWith("--")) end++;
+        require(end > 2);
+        var inputs = Arrays.stream(args, 2, end).map(Path::of).toList();
+        int workers = RasterOperations.DEFAULT_WORKERS;
+        OptionalDouble noData = OptionalDouble.empty();
+        var writer = new java.util.ArrayList<String>();
+        var seen = new HashSet<String>();
+        for (int i = end; i < args.length; i++) {
+            String flag = args[i];
+            if (flag.equals("--nodata") || flag.equals("--threads")) {
+                require(seen.add(flag) && ++i < args.length);
+                if (flag.equals("--threads")) workers = Integer.parseInt(args[i]);
+                else noData = noData(args[i]);
+            } else {
+                writer.add(flag);
+            }
+        }
+        RasterOperations.mosaic(inputs, Path.of(args[1]), writeOptions(writer.toArray(String[]::new), 0), noData, workers);
+        return "written=" + args[1];
+    }
+
+    private static OptionalDouble noData(String value) {
+        return OptionalDouble.of(value.equalsIgnoreCase("nan") ? Double.NaN : Double.parseDouble(value));
+    }
+
     private static String align(String[] args) throws IOException {
         require(args.length >= 5);
         var method = RasterOperations.Resampling.valueOf(args[4].toUpperCase(Locale.ROOT));
@@ -179,8 +208,7 @@ final class RasterCli {
         int options = 5;
         if (args.length > options && args[options].equals("--nodata")) {
             require(args.length > options + 1);
-            String value = args[options + 1];
-            noData = OptionalDouble.of(value.equalsIgnoreCase("nan") ? Double.NaN : Double.parseDouble(value));
+            noData = noData(args[options + 1]);
             options += 2;
         }
         var writer = writeOptions(args, options);

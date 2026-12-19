@@ -7,9 +7,13 @@ import ch.so.agi.raster.RasterGrid.AxisWeights;
 import ch.so.agi.raster.RasterGrid.Bounds;
 import ch.so.agi.raster.RasterGrid.Window;
 import ch.so.agi.crs.CrsCatalog;
+import ch.so.agi.crs.GeoKeys;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -28,6 +32,7 @@ public final class RasterOperations {
     }
 
     private static final int READ_SIDE = 256;
+    static final int DEFAULT_WORKERS = 4;
 
     private RasterOperations() {}
 
@@ -191,13 +196,7 @@ public final class RasterOperations {
             throw new IllegalArgumentException("RGB and RGBA support nearest-neighbor alignment");
         }
         var type = method == Resampling.BILINEAR ? SampleType.Float64 : input.sampleType();
-        OptionalDouble sentinel = outputNoData.isPresent() ? outputNoData : input.noData();
-        if (sentinel.isEmpty() && type.floatingPoint()) sentinel = OptionalDouble.of(Double.NaN);
-        if (sentinel.isPresent()
-                && !sentinel.equals(OptionalDouble.of(type.parseNoData(Double.toString(sentinel.getAsDouble()))))) {
-            throw new IllegalArgumentException("NoData is not representable in " + type);
-        }
-
+        var sentinel = sentinel(input, type, outputNoData);
         var ref = target.reference();
         var geo = new RasterMetadata.GeoReference(ref.west(), ref.north(), ref.east(), ref.south(),
                 ref.stepX(), ref.stepY(), grid.reference().scaleZ(), grid.reference().offsetZ());
@@ -210,6 +209,168 @@ public final class RasterOperations {
         var resampler = new Interpolation(source, grid, target, output, method == Resampling.BILINEAR,
                 outputNoData.isPresent());
         return new Result(output, source, (x, y, w, h) -> resampler.read(new Window(x, y, w, h)));
+    }
+
+    /**
+     * Writes a mosaic with default NoData and up to four available processors.
+     * See {@link #mosaic(List, Path, RasterWriter.Options, OptionalDouble, int)}.
+     * @param inputs local files in increasing priority order
+     * @param target destination file
+     * @param options output encoding and replacement policy
+     * @throws IllegalArgumentException for incompatible inputs or output settings
+     * @throws IOException for read, encoding or publication failures
+     */
+    public static void mosaic(List<Path> inputs, Path target, RasterWriter.Options options) throws IOException {
+        mosaic(inputs, target, options, OptionalDouble.empty(), DEFAULT_WORKERS);
+    }
+
+
+    /**
+     * Writes the rectangular union of aligned local rasters. Requires matching GeoKeys,
+     * CRS, pixel steps, Z transform, types and band metadata. The last finite, non-NoData
+     * sample wins per numeric band. RGB(A) pixels replace whole pixels including alpha
+     * and require unchanged NoData. Uncovered samples require an output sentinel.
+     * Keep files stable until return. Independent calls may write different targets
+     * concurrently. Memory covers input descriptors plus tile, decode and compression
+     * buffers per worker. Each worker opens at most one input at a time.
+     * @param inputs nonempty list of local files in increasing priority order
+     * @param target output file in an existing directory, distinct from every input
+     * @param options output encoding and replacement policy
+     * @param outputNoData exact sentinel, empty for the first file's value or NaN for floats without one
+     * @param workers positive maximum parallelism, capped at available processors
+     * @throws IllegalArgumentException for incompatible inputs, parallelism or output settings
+     * @throws IOException for I/O failures, missing or invalid sentinels, collisions or publication failures
+     */
+    public static void mosaic(List<Path> inputs, Path target, RasterWriter.Options options,
+            OptionalDouble outputNoData, int workers) throws IOException {
+        if (inputs.isEmpty() || workers < 1) {
+            throw new IllegalArgumentException("Mosaic requires input files and positive worker count");
+        }
+        var catalog = CrsCatalog.load();
+        var files = new ArrayList<LocalTiffSource.Identity>();
+        record Extent(int width, int height, double west, double north) {}
+        var extents = new ArrayList<Extent>();
+        RasterMetadata first = null;
+        double west = Double.POSITIVE_INFINITY, north = Double.NEGATIVE_INFINITY;
+        for (Path path : inputs) {
+            RasterWriter.checkInterrupted();
+            try (var reader = RasterReader.open(path)) {
+                var data = reader.metadata();
+                var grid = RasterGrid.from(data);
+                if (first == null) first = data;
+                requireCompatible(catalog.compare(first.geoKeys(), data.geoKeys()));
+                var base = first.geoReference().orElseThrow();
+                var ref = grid.reference();
+                if (base.stepX() != ref.stepX() || base.stepY() != ref.stepY()
+                        || base.scaleZ() != ref.scaleZ() || base.offsetZ() != ref.offsetZ()
+                        || first.rasterType() != data.rasterType() || !sameKeys(first.geoKeys(), data.geoKeys())
+                        || first.sampleType() != data.sampleType() || !first.bands().equals(data.bands())
+                        || first.photometricInterpretation() != data.photometricInterpretation()
+                        || first.alpha() != data.alpha()) {
+                    throw new IllegalArgumentException("Incompatible mosaic grid, GeoKeys or bands: " + path);
+                }
+                if (data.photometricInterpretation() == 2
+                        && !data.noData().equals(sentinel(first, first.sampleType(), outputNoData))) {
+                    throw new IllegalArgumentException("RGB mosaic requires unchanged NoData");
+                }
+                west = Math.min(west, ref.west());
+                north = Math.max(north, ref.north());
+                files.add(reader.localSource());
+                extents.add(new Extent(grid.width(), grid.height(), ref.west(), ref.north()));
+            }
+        }
+        var ref = first.geoReference().orElseThrow();
+        int width = 0, height = 0;
+        var windows = new ArrayList<Window>();
+        for (var extent : extents) {
+            long x = offset(extent.west(), west, ref.stepX());
+            long y = offset(extent.north(), north, ref.stepY());
+            if (x > Integer.MAX_VALUE || y > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("Mosaic exceeds supported grid dimensions");
+            }
+            var window = new Window((int) x, (int) y, extent.width(), extent.height());
+            width = Math.max(width, window.right());
+            height = Math.max(height, window.bottom());
+            windows.add(window);
+        }
+        var union = new RasterMetadata.GeoReference(west, north, Math.fma(width, ref.stepX(), west),
+                Math.fma(height, ref.stepY(), north), ref.stepX(), ref.stepY(), ref.scaleZ(), ref.offsetZ());
+        var output = first.withGrid(width, height, Optional.of(union), first.sampleType(),
+                sentinel(first, first.sampleType(), outputNoData));
+        RasterGrid.from(output);
+        RasterWriter.write(target, output, options,
+                (x, y, w, h) -> mosaicTile(files, windows, output, new Window(x, y, w, h)),
+                files, Math.min(workers, Runtime.getRuntime().availableProcessors()));
+    }
+
+    private static boolean sameKeys(GeoKeys a, GeoKeys b) {
+        return Arrays.equals(a.sortedDirectoryValues(), b.sortedDirectoryValues())
+                && Arrays.equals(a.parameterValues(), b.parameterValues()) && a.asciiValues().equals(b.asciiValues());
+    }
+
+    private static RasterSamples mosaicTile(List<LocalTiffSource.Identity> files, List<Window> windows,
+            RasterMetadata output, Window tile) throws IOException {
+        var result = samples(output, tile);
+        var filled = new BitSet(result.size());
+        int bands = output.bandCount();
+        boolean rgb = output.photometricInterpretation() == 2;
+        for (int i = 0; i < windows.size(); i++) {
+            var area = windows.get(i);
+            int left = Math.max(area.column(), tile.column()), top = Math.max(area.row(), tile.row());
+            int right = Math.min(area.right(), tile.right()), bottom = Math.min(area.bottom(), tile.bottom());
+            if (left >= right || top >= bottom) continue;
+            var file = files.get(i);
+            try (var reader = RasterReader.open(file.path())) {
+                if (!file.equals(reader.localSource())) throw new IOException("Mosaic input changed: " + file.path());
+                var data = reader.metadata();
+                var pixels = reader.readBands(left - area.column(), top - area.row(), right - left, bottom - top);
+                int rowSize = (right - left) * bands;
+                for (int row = top; row < bottom; row++) {
+                    int in = (row - top) * rowSize;
+                    int out = ((row - tile.row()) * tile.width() + left - tile.column()) * bands;
+                    if (rgb || (!data.sampleType().floatingPoint() && data.noData().isEmpty())) {
+                        pixels.copy(in, result, out, rowSize);
+                        filled.set(out, out + rowSize);
+                    } else {
+                        for (int j = 0; j < rowSize; j++) {
+                            double value = pixels.value(in + j);
+                            if (data.isValidSample(value)) {
+                                result.putValue(out + j, value);
+                                filled.set(out + j);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < result.size(); i++) {
+            if (!filled.get(i)) missing(result, output, i);
+            else if (!rgb && output.noData().isPresent()) checkCollision(output, result.value(i));
+        }
+        return result;
+    }
+
+    private static OptionalDouble sentinel(RasterMetadata input, SampleType type, OptionalDouble outputNoData)
+            throws IOException {
+        OptionalDouble sentinel = outputNoData.isPresent() ? outputNoData : input.noData();
+        if (sentinel.isEmpty() && type.floatingPoint()) sentinel = OptionalDouble.of(Double.NaN);
+        if (sentinel.isPresent()
+                && !sentinel.equals(OptionalDouble.of(type.parseNoData(Double.toString(sentinel.getAsDouble()))))) {
+            throw new IllegalArgumentException("NoData is not representable in " + type);
+        }
+        return sentinel;
+    }
+
+    private static long offset(double coordinate, double origin, double step) {
+        double rounded = Math.rint(RasterGrid.position(coordinate, origin, step));
+        double expected = Math.fma(rounded, step, origin);
+        double tolerance = 4 * Math.max(Math.max(Math.ulp(coordinate), Math.ulp(origin)),
+                Math.abs(rounded) * Math.ulp(step));
+        if (!(Math.abs(rounded) <= 0x1p53 && Double.isFinite(expected)
+                && Math.abs(coordinate - expected) <= Math.min(tolerance, Math.abs(step) * 1e-6))) {
+            throw new IllegalArgumentException("Incompatible grid origins");
+        }
+        return (long) rounded;
     }
 
     private static void requireCompatible(CrsCatalog.Comparison comparison) {
@@ -388,8 +549,8 @@ public final class RasterOperations {
         static MaxMapping between(RasterGrid source, RasterGrid target) {
             var from = source.reference();
             var to = target.reference();
-            return new MaxMapping(offset(target.columnPosition(from.west()), from.west(), to.west(), to.stepX()),
-                    offset(target.rowPosition(from.north()), from.north(), to.north(), to.stepY()),
+            return new MaxMapping(offset(from.west(), to.west(), to.stepX()),
+                    offset(from.north(), to.north(), to.stepY()),
                     factor(to.stepX() / from.stepX()), factor(to.stepY() / from.stepY()),
                     source.width(), source.height());
         }
@@ -400,18 +561,6 @@ public final class RasterOperations {
                 throw new IllegalArgumentException("Max requires an integer resolution factor in both axes");
             }
             return (int) rounded;
-        }
-
-        private static long offset(double index, double coordinate, double origin, double step) {
-            double rounded = Math.rint(index);
-            double expected = Math.fma(rounded, step, origin);
-            double tolerance = 4 * Math.max(Math.max(Math.ulp(coordinate), Math.ulp(origin)),
-                    Math.abs(rounded) * Math.ulp(step));
-            if (!(Math.abs(rounded) <= 0x1p53 && Double.isFinite(expected)
-                    && Math.abs(coordinate - expected) <= Math.min(tolerance, Math.abs(step) * 1e-6))) {
-                throw new IllegalArgumentException("Max requires compatible grid origins");
-            }
-            return (long) rounded;
         }
 
         private static int clippedFine(int targetEdge, long offset, int factor, int sourceSize) {
