@@ -1342,3 +1342,105 @@ Vereinfachungsreview am selben Baum ohne offene Befunde. Gemeinsamer
 Writer für serielle und parallele Kacheln, ein wiederverwendbarer Encoder
 je gleichzeitig bearbeiteter Kachel, kein zusätzlicher Reader-Cache.
 R7 ist lokal abgenommen.
+
+## swissALTI3D – Vergleich mit GDAL (19.12.2026)
+
+Eigenständiger Messauftrag zu R7 auf `codex/swissalti3d-benchmark`.
+Ausgangsstand `fa17241`, Index und Arbeitsbaum sauber. Verwendet wurden
+die installierte JVM-CLI und das Native Binary aus der R7-Abnahme.
+Kein Produkt- oder Buildwechsel. Fragestellung war, wie viel Zeit und
+Arbeitsspeicher das Zusammenfügen lokaler Höhenmodelle kostet und wie
+sich ein bzw. vier Worker auswirken.
+
+### Daten und Methode
+
+Quelle ist das Bundesamt für Landestopografie swisstopo,
+[swissALTI3D](https://www.swisstopo.admin.ch/de/hoehenmodell-swissalti3d)
+2025 im Raum Solothurn. Über die [STAC-Abfrage](https://data.geo.admin.ch/api/stac/v1/collections/ch.swisstopo.swissalti3d/items?bbox=7.52,47.193,7.568,47.223&limit=100)
+mit `curl -fsSL` die 16 TIFF-Assets
+`swissalti3d_2025_X-Y_0.5_2056_5728.tif` mit X = 2606…2609 und
+Y = 1227…1230 geladen und nach Dateinamen sortiert. Zusammen 254’686’007
+Bytes. LZW-COGs mit 128 × 128 Tiles, je 2000 × 2000 Float32-Höhen in
+Metern, PixelIsArea, 0,5 m, NoData −9999. Die GeoKeys deklarieren
+EPSG:2056 und keinen vertikalen EPSG-Code. Ziel war jeweils ein lokales
+GeoTIFF ohne Overviews, 8000 × 8000 Pixel, Nordwestecke 2606000/1231000.
+Keine Reprojektion und kein Resampling.
+
+Apple M5, zehn Kerne, 24 GiB RAM, macOS 27.0.1 ARM64. Temurin 21.0.10
+mit `JAVA_OPTS=-Xmx128m`, GraalVM 25.0.4.1.1 Native mit `-Xmx128m`,
+GDAL 3.13.3 aus QGIS mit `GDAL_CACHEMAX=128`. Heap und GDAL-Blockcache
+begrenzen unterschiedliche Speicherbereiche. Für den Vergleich zählt
+deshalb der maximale residente Prozessspeicher (RSS).
+
+- Raster lief mit `mosaic output.tif swiss*.tif --threads N --tile 256,256 --compression zstd --predictor 3`.
+- GDAL lief mit `gdalbuildvrt -q -resolution same temp.vrt swiss*.tif`,
+  danach `gdal_translate -q -of GTiff -oo NUM_THREADS=N -co TILED=YES -co BLOCKXSIZE=256 -co BLOCKYSIZE=256 -co NUM_THREADS=N -co COMPRESS=ZSTD -co PREDICTOR=3 -co ZSTD_LEVEL=3 temp.vrt output.tif`.
+  Da im erzeugten VRT die Bandeinheit fehlte, wurde vor dem Export
+  `UnitType` mit `metre` aus den Quellen per Python ElementTree ergänzt.
+  Der GDAL-Wert N gilt für VRT-Lesen und Ausgabekompression getrennt.
+  Die ZSTD-Encoder der beiden Produkte unterscheiden sich.
+- Unkomprimiert jeweils `none` bzw. `NONE` ohne Predictor und ZSTD-Stufe.
+  Python mass die Wandzeit mit `time.perf_counter()` und den Spitzen-RSS
+  mit `os.wait4` (macOS, Bytes). Für GDAL zählt die Gesamtzeit einschliesslich
+  VRT-Aufbau, Ergänzung und Löschen sowie der höhere RSS der zwei aufeinander
+  folgenden Prozesse. Start, Lesen, Dekodierung und Schreiben bis Dateischluss
+  sind enthalten. Kein erzwungenes Leeren des Schreibcaches, kein Download
+  oder Ergebnisvergleich in der Messzeit.
+
+### Ergebnisse
+
+Pro Variante ein geprüfter Vorlauf, anschliessend sechs Einzelmessungen
+mit neuem Prozess und warmem Dateicache. Reihenfolge der Produkte rotiert
+und Threadreihenfolge abgewechselt. Nach den ersten drei Messungen wegen
+der Streuung drei weitere durchgeführt. Keine parallelen Builds, Tests
+oder weiteren Benchmarks. Der Durchsatz bezieht sich auf die mediane
+Wandzeit, der RSS auf die höchste Spitze aller Messungen pro Variante.
+
+| Ausgabe | N | CLI | Median s | Min.–Max. s | Mio. Pixel/s | Max. RSS MiB |
+|---|---|---|---|---|---|---|
+| NONE | 1 | GDAL | 0,760 | 0,723–0,797 | 84,2 | 180,2 |
+| NONE | 1 | JVM | 2,585 | 2,537–3,291 | 24,8 | 147,9 |
+| NONE | 1 | Native | 2,860 | 2,820–5,284 | 22,4 | 48,6 |
+| NONE | 4 | GDAL | 0,366 | 0,361–0,561 | 174,8 | 191,8 |
+| NONE | 4 | JVM | 1,113 | 0,990–1,748 | 57,5 | 158,1 |
+| NONE | 4 | Native | 0,939 | 0,881–1,064 | 68,1 | 56,1 |
+| ZSTD | 1 | GDAL | 1,257 | 1,239–1,312 | 50,9 | 182,0 |
+| ZSTD | 1 | JVM | 3,903 | 3,815–3,999 | 16,4 | 154,7 |
+| ZSTD | 1 | Native | 5,230 | 5,036–5,325 | 12,2 | 43,0 |
+| ZSTD | 4 | GDAL | 0,477 | 0,463–0,569 | 134,1 | 204,2 |
+| ZSTD | 4 | JVM | 1,528 | 1,442–1,874 | 41,9 | 153,6 |
+| ZSTD | 4 | Native | 1,716 | 1,632–1,794 | 37,3 | 54,2 |
+
+Zusatzvergleich mit vier Workern und ZSTD. Beide Raster-CLIs mit
+`-Xmx32m`, GDAL mit `GDAL_CACHEMAX=16`. Ein geprüfter Vorlauf und drei
+Messungen pro Variante bei wechselnder Reihenfolge.
+
+| Ausgabe | N | CLI | Median s | Min.–Max. s | Mio. Pixel/s | Max. RSS MiB |
+|---|---|---|---|---|---|---|
+| ZSTD | 4 | GDAL | 0,722 | 0,708–0,738 | 88,6 | 86,8 |
+| ZSTD | 4 | JVM | 1,706 | 1,566–1,719 | 37,5 | 103,7 |
+| ZSTD | 4 | Native | 1,795 | 1,746–1,884 | 35,6 | 40,5 |
+
+Alle 96 Dateien einschliesslich Vorläufen wurden nach der jeweiligen
+Serie mit GDAL-Python geprüft. Die 16 Quellfenster je Datei stimmten
+bitgenau in sämtlichen Float32-Rohwerten und effektiven Masken überein.
+Grid, EPSG:2056, Pixelkonvention, NoData, Einheit, Beschreibung, Skalierung,
+Offset, Farbrolle, Blockgrösse und Kompression geprüft. Keine ungültigen
+Pixel in diesem Ausschnitt. Unkomprimiert rund 256 MiB einschliesslich
+Randblöcken, ZSTD bei Raster 105,22 MiB und GDAL 104,65 MiB. Bekannte
+Unsafe-Warnung des Raster-ZSTD-Codecs.
+
+GDAL war im gesamten Vergleich am schnellsten. Bei ZSTD verkürzten vier
+Worker gegenüber einem die Raster-Laufzeit um den Faktor 2,55 auf der JVM
+und 3,05 bei Native. Der niedrigste Spitzen-RSS kam jeweils von Native.
+Der kleinere GDAL-Cache senkte den Spitzen-RSS von 204,2 auf 86,8 MiB und
+erhöhte die mediane Zeit von 0,477 auf 0,722 s. Der Vergleich gilt für
+diese lokalen Dateien und Einstellungen. Er trennt die Kosten der
+LZW-Dekodierung, der Dateizugriffe und der Kompression nicht auf.
+Keine Aussage über kalte Datenträger, HTTP, COG-Ausgabe oder andere
+Plattformen. Keine Änderungen an Bibliothek, CLI oder Standardwerten.
+
+Der unabhängige Review rechnete alle 15 Tabellenzeilen nach und prüfte
+je eine ZSTD-Ausgabe pro Produkt erneut gegen die Quellen. Anschliessender
+Vereinfachungsreview am selben Stand ohne offene Befunde. UTF-8, lokale
+Links, Anker, Skill-Verweise, Frontmatter und `git diff --check` bestanden.
