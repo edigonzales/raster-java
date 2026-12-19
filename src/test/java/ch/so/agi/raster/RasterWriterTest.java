@@ -100,6 +100,30 @@ class RasterWriterTest {
     }
 
     @Test
+    void floatPredictorPreservesRawBitsAcrossRowsAndPartialTiles() throws IOException {
+        int[] bits = {0x7fc01234, 0x80000000, 0x3fbadced, 0xff800000, 0x00000001, 0x7f800000, 0xffc0abcd};
+        var metadata = RasterMetadata.numeric(19, 17, SampleType.Float32, OptionalDouble.empty(),
+                List.of(NO_BAND_METADATA));
+        var path = dir.resolve("float32.tif");
+        var options = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD,
+                3, 16, 16, RasterWriter.Overview.NEAREST, false);
+        RasterWriter.write(path, metadata, options, (x, y, w, h) -> {
+            var tile = new RasterSamples(SampleType.Float32, w * h);
+            for (int i = 0; i < tile.size(); i++) {
+                int pixel = (y + i / w) * 19 + x + i % w;
+                tile.floats()[i] = Float.intBitsToFloat(bits[pixel % bits.length]);
+            }
+            return tile;
+        });
+        try (var reader = RasterReader.open(path)) {
+            float[] values = reader.readBands(0, 0, 19, 17).floats();
+            for (int i = 0; i < values.length; i++) {
+                assertEquals(bits[i % bits.length], Float.floatToRawIntBits(values[i]));
+            }
+        }
+    }
+
+    @Test
     void checksTileCompletenessSourceFailuresAndInterruptBeforePublishing() throws Exception {
         var path = dir.resolve("target.tif");
         var metadata = metadata(33, 17, SampleType.Float32, OptionalDouble.empty(), projected(),

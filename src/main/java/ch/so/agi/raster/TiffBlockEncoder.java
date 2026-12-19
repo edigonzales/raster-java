@@ -56,15 +56,19 @@ final class TiffBlockEncoder implements AutoCloseable {
         byte[] bytes = raw.array();
         int rowSamples = width * bands;
         int lineBytes = rowSamples * sampleBytes;
-        raw.clear();
-        for (int row = 0; row < height; row++) {
-            int at = row * rowBytes;
-            raw.position(at);
-            samples.copyTo(raw, row * rowSamples, rowSamples);
-            if (lineBytes != rowBytes) Arrays.fill(bytes, at + lineBytes, at + rowBytes, (byte) 0);
+        if (predictor == 3 && bands == 1 && sampleBytes == Float.BYTES && lineBytes == rowBytes) {
+            predictFloat32(samples.floats(), width, height, bytes);
+        } else {
+            raw.clear();
+            for (int row = 0; row < height; row++) {
+                int at = row * rowBytes;
+                raw.position(at);
+                samples.copyTo(raw, row * rowSamples, rowSamples);
+                if (lineBytes != rowBytes) Arrays.fill(bytes, at + lineBytes, at + rowBytes, (byte) 0);
+            }
+            if (predictor != 1) predict(height);
         }
         if (height != bytes.length / rowBytes) Arrays.fill(bytes, height * rowBytes, bytes.length, (byte) 0);
-        if (predictor != 1) predict();
         int size = switch (compression) {
             case NONE -> bytes.length;
             case DEFLATE -> deflate(bytes);
@@ -74,9 +78,27 @@ final class TiffBlockEncoder implements AutoCloseable {
         return ByteBuffer.wrap(compressed == null ? bytes : compressed, 0, size);
     }
 
-    private void predict() {
+    private void predictFloat32(float[] values, int width, int height, byte[] bytes) {
+        for (int row = 0; row < height; row++) {
+            int base = row * width;
+            int at = row * rowBytes;
+            // Differences continue across byte planes. Seed each plane with the
+            // last byte of the preceding plane, and the most significant with zero.
+            int previous = Float.floatToRawIntBits(values[base + width - 1]) >>> 8;
+            for (int x = 0; x < width; x++) {
+                int bits = Float.floatToRawIntBits(values[base + x]);
+                bytes[at + x] = (byte) ((bits >>> 24) - (previous >>> 24));
+                bytes[at + width + x] = (byte) ((bits >>> 16) - (previous >>> 16));
+                bytes[at + 2 * width + x] = (byte) ((bits >>> 8) - (previous >>> 8));
+                bytes[at + 3 * width + x] = (byte) (bits - previous);
+                previous = bits;
+            }
+        }
+    }
+
+    private void predict(int height) {
         int stride = bands * sampleBytes;
-        for (int at = 0; at < raw.capacity(); at += rowBytes) {
+        for (int at = 0; at < height * rowBytes; at += rowBytes) {
             if (predictor == 3) {
                 byte[] bytes = raw.array();
                 int to = 0;

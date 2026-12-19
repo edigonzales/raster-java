@@ -505,6 +505,29 @@ class RasterReaderTest {
     }
 
     @Test
+    void shortLzwWordsRespectPartialReadsAndTheReturnedByteCount() throws IOException {
+        // Clear, 'A', 'B', 258 (AB), 260 (ABA), 259 (BA), EOI.
+        var file = Files.write(dir.resolve("words.lzw"), HexFormat.of().parseHex("8010485028240e02"));
+        try (var source = new LocalTiffSource(FileChannel.open(file), file, null)) {
+            var decoder = new TiffLzwInputStream();
+            byte[] expected = "ABABABABA".getBytes(StandardCharsets.US_ASCII);
+            for (int chunk = 1; chunk <= expected.length + 1; chunk++) {
+                decoder.resetBlock(new TiffInput(source, 0, source.size()));
+                byte[] buffer = new byte[chunk + 2];
+                for (int pos = 0; pos < expected.length; pos += chunk) {
+                    Arrays.fill(buffer, (byte) 0x55);
+                    int count = Math.min(chunk, expected.length - pos);
+                    assertEquals(count, decoder.read(buffer, 1, chunk));
+                    assertEquals(0x55, buffer[0]);
+                    for (int i = 0; i < count; i++) assertEquals(expected[pos + i], buffer[i + 1]);
+                    for (int i = count + 1; i < buffer.length; i++) assertEquals(0x55, buffer[i]);
+                }
+                assertEquals(-1, decoder.read());
+            }
+        }
+    }
+
+    @Test
     void lzwCrossesInputAndOutputBuffersAndResetsBetweenStrips() throws IOException {
         // Nine-bit Clear, 'A', 258..263 emit runs of one to seven bytes.
         // The first 64 KiB output buffer ends inside a six-byte run.

@@ -1,6 +1,6 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R7.1 ist auf macOS ARM64 mit lokalen Maven-Snapshots abgenommen.
+**Stand** — R7.2 ist auf macOS ARM64 mit lokalen Maven-Snapshots abgenommen.
 Die Java-API und die CLI unterstützen parallele Mosaike. R8 ist die nächste
 Etappe. R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
@@ -43,12 +43,25 @@ den Katalog. Aircompressor 2.0.3 liefert ZSTD.
 | [R6](#r6--gemeinsame-crs-und-pointcloud) | `pointcloud-java` integrieren und gegen PDAL und GDAL prüfen. |
 | [R7](#r7--mosaik) | Lokale Raster parallel zu einer Datei zusammenfügen. |
 | [R7.1](#r71--mosaik-performance) | Mosaike mit weniger Dekodierungen, Dateizugriffen und Kopien schreiben. |
+| [R7.2](#r72--codec-performance) | LZW und Float32-Predictor beschleunigen und ZSTD-Arbeitsspeicher untersuchen. |
 | R8 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
 | R9 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
 Umfang und Abnahme von R8 und R9 werden vor dem jeweiligen Auftrag
 konkretisiert. Änderungen an den Verbraucherprojekten benötigen einen
 ausdrücklichen Auftrag.
+
+## R7.2 – Codec-Performance
+
+- Die [Codec-Versuche](implementation-log.md#codec-versuch-nach-r71-19122026)
+  für kurze LZW-Wörter und Predictor 3 bei einbandigem Float32 übernehmen.
+  Teilreads, fehlerhafte Eingaben, Randkacheln und Rohbits absichern.
+- Wiederverwendung der ZSTD-Arbeitspuffer je Worker untersuchen und
+  Aufwand und Nutzen eines eigenen Encoders bewerten. Speicher begrenzen,
+  Pure Java und Native Image erhalten.
+- Dieselben 16 swissALTI3D-Kacheln mit R7.1, R7.2 und GDAL mosaikieren.
+  JVM und Native, unkomprimierte und ZSTD-Ausgabe, Laufzeit, Durchsatz
+  und Spitzen-RSS auch bei kleinem Heap vergleichen. Werte und Metadaten prüfen.
 
 ## R7.1 – Mosaik-Performance
 

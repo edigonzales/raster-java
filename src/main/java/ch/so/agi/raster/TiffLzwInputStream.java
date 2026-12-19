@@ -49,10 +49,12 @@ final class TiffLzwInputStream extends InputStream {
     private int extend(int value) {
         int head = table[previous];
         int length = head >>> 24;
-        if (length == 1 || length == 2) {
-            return (head + (1 << 24)) | (value << (length * 8));
-        }
-        return (previous << 8) | value;
+        // Only lengths 1 and 2 have room to append another byte inline.
+        // Select the prefix link without a data-dependent branch for lengths 0 and 3.
+        int linkMask = ((length - 1) | (2 - length)) >> 31;
+        int packed = (head + (1 << 24)) | (value << (length * 8));
+        int link = (previous << 8) | value;
+        return (packed & ~linkMask) | (link & linkMask);
     }
 
     @Override
@@ -90,9 +92,11 @@ final class TiffLzwInputStream extends InputStream {
             int entry = code == next ? extend(first) : table[code];
             int count = entry >>> 24;
             if (count > 0 && end - pos >= count) {
+                // Write backwards within the word. For one or two bytes the
+                // unused high bytes land on a slot overwritten by a lower byte.
+                output[pos + count - 1] = (byte) (entry >>> 16);
+                output[pos + (count >>> 1)] = (byte) (entry >>> 8);
                 output[pos] = (byte) entry;
-                if (count >= 2) output[pos + 1] = (byte) (entry >>> 8);
-                if (count == 3) output[pos + 2] = (byte) (entry >>> 16);
                 pos += count;
                 first = entry & 255;
             } else {

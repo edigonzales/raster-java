@@ -1755,3 +1755,228 @@ Erneuter unabhängiger Review auf Baum `b930f42b` und anschliessender
 Vereinfachungsreview am selben Stand ohne offene Befunde. UTF-8, lokale
 Links und Anker, Skill-Verweise, Frontmatter und `git diff --check`
 bestanden. Temporäre Raster und Versuchscode entfernt.
+
+## R7.2 – Codec-Performance (19.12.2026)
+
+Start auf `codex/r72-codecs` ab `c01fd5d` mit sauberem Index und
+Arbeitsbaum. Die installierten R7.1-Artefakte vor `clean` als Vergleich
+gesichert. Seit `6bd1197` war nur das Protokoll ergänzt worden.
+
+- `TiffLzwInputStream` wählt den gepackten Wörterbucheintrag oder
+  Präfixverweis per Maske. Die drei rückwärts ausgeführten Schreibzugriffe
+  für kurze Wörter bleiben innerhalb der zurückgegebenen Bytes. Es gilt
+  der im [Codec-Versuch](#codec-versuch-nach-r71-19122026) gemessene
+  Algorithmus mit unverändertem Pfad für lange und geteilte Wörter.
+- `TiffBlockEncoder` schreibt bei Predictor 3 für einbandiges Float32
+  in voller Kachelbreite die Differenzen der vier Byteebenen direkt aus
+  den Rohbits. Für schmale Randkacheln bleibt die allgemeine Umordnung.
+  Die unteren Füllzeilen werden direkt genullt. Kein zusätzlicher Puffer,
+  keine Änderung an öffentlicher API, CLI-Optionen oder Dateiformat.
+
+### Produktprüfung
+
+Apple M5, zehn Kerne, 24 GiB RAM, macOS 27.0.1 ARM64. GraalVM 25.0.4.1.1,
+lokales Maven-Verzeichnis aus R6. `./gradlew dependencies --configuration runtimeClasspath`
+bestätigte CRS Java 0.1.0-SNAPSHOT und Aircompressor 2.0.3.
+`./gradlew test --tests '*RasterReaderTest' --tests '*RasterWriterTest' --tests '*MosaicTest'`,
+`./gradlew clean check`, `./gradlew installDist`, `./gradlew nativeCompile`
+und `./gradlew nativeTest` bestanden. Je 88 JVM- und Native-Tests,
+darunter neue Fälle für kurze LZW-Wörter mit Teilreads, Puffergrenzen
+und Float32-Rohbits auf vollen und angeschnittenen Kacheln.
+
+- Externer HeightRaster-Verbraucher und Mosaikbeispiele wie bei R7.1
+  mit Temurin 21.0.10 und separatem Native Image erfolgreich. ZSTD-COGs
+  bytegleich, `otool -L` bei beiden Binaries nur Systembibliotheken.
+  Bekannte Unsafe-Warnung des Codecs.
+- `gdalpython float.py` mit zwei 131 × 83 grossen Float32-BigTIFFs
+  unterschiedlicher Byte-Reihenfolge, LZW und Predictor 3. Die erste
+  Erwartung für nicht endliche Werte im Mosaik war falsch. Getrennt
+  nach Vertrag geprüft. Beide CLIs erhielten mit `translate` auch die
+  NaN-Bitmuster und Unendlichkeiten. `mosaic --nodata -9999` ersetzte
+  nicht endliche Werte und erhielt alle endlichen Rohbits. LZW, DEFLATE
+  und ZSTD mit Predictor 3, 32 × 32, je ein und vier Worker. Alle Werte
+  gegen GDAL und je Codec bytegleiche Ausgaben. Bei zerstörtem LZW-Startcode
+  im letzten Block blieb die Zieldatei unverändert, keine temporären Reste.
+- `gdalpython edgecheck.py` und `gdalpython many.py` aus R7.1 bestanden
+  mit beiden CLIs. Gemischte UInt32- bzw. Float64-BigTIFFs als COG und
+  256 LZW-Quellen bei 48 Dateideskriptoren einschliesslich abgeschnittener
+  letzter Datei. Die Warnung beim Versuch, das Deskriptorlimit zu erhöhen,
+  blieb ohne Einfluss auf die Ausgabe.
+- Vollständige [Referenzabnahme](entwicklung.md#referenzabnahme) mit
+  `gdalpython src/test/reference/verify.py`, gebautem JAR auf Temurin 21,
+  installierter JVM-CLI, Native Binary und GDAL 3.13.3 aus QGIS bestanden.
+  Einschliesslich HTTP(S), COG-Validator, Werten und Masken der Overviews
+  und echtem BigTIFF-Offset über 4 GiB. Linux x86_64 bleibt der CI vorbehalten.
+- `gdalpython fixtures.py` und `zsh big` aus R7.1 für Float32 angepasst.
+  Dünn belegte BigTIFFs, erste Eingabe 26’843’622’912 Bytes logisch
+  (25 GiB, nur 12 MiB auf Platte). Installierte Java-21-CLI mit
+  `-Xmx128m -Xlog:gc:file=heap.log` und
+  `mosaic huge.tif large.tif edge.tif --threads 4 --tile 512,512 --compression zstd --predictor 3 --replace`.
+  66’560 × 102’400 Pixel, stark komprimierbar, 3’276’588 Bytes Ausgabe.
+  GDAL bestätigte Grid, EPSG:2056 und sechs Stichproben.
+  `/usr/bin/time -l` meldete 138,5 MiB maximalen RSS.
+
+### ZSTD-Arbeitspuffer
+
+Raster verwendet bereits pro gleichzeitig bearbeiteter Kachel einen
+eigenen Encoder mit wiederverwendeten Ein- und Ausgabepuffern. Über die
+öffentliche API von Aircompressor 2.0.3 lassen sich die internen Tabellen
+zwischen unabhängigen Frames nicht weiterreichen. Ein fortlaufender
+Stream über Kachelgrenzen würde den Einzelzugriff verhindern.
+
+Separater Versuch ausserhalb des Produktbaums mit dem Quellen-JAR
+`io.airlift:aircompressor:2.0.3:sources` aus Maven Central (Airlift,
+Tag 2.0.3, Apache-2.0, Lizenzköpfe beibehalten). `javap -c -p` und
+Quelltext verglichen. Für den Versuch teilte ein einzelner
+`ZstdCompressor` über `ZstdFrameCompressor` den Speicher für
+`SequenceStore` und `BlockCompressionState` zwischen seinen seriellen
+Aufrufen. Hash- und Verkettungstabellen, Fensterposition und
+Sequenzzähler zurückgesetzt. Offsets und Entropiezustand blieben je
+Frame getrennt. Keine globale Ablage. Die vier temporär angepassten
+Klassen mit `javac -cp "$lib/*" -d reuse scratch/*.java` kompiliert,
+`lib` wie im Codec-Versuch. Diese Variante ist nur für exklusiv genutzte
+Encoder ausgelegt.
+
+`/usr/bin/time -l java -Xmx128m -cp "$v:.:$lib/*" ch.so.agi.raster.Cost swiss*2607-1228*.tif`
+mit und ohne vorangestellte Versuchsklassen. Gleiche 32 vorbereitete
+Windows wie im Codec-Versuch, ZSTD-Roundtrip vorab geprüft. Ein Thread,
+zwei Aufwärmrunden und sechs Messungen à 64 MiB. Median 258,69 ms
+(258,33–270,78) gegenüber 252,79 ms (252,41–253,34), 247,4 gegenüber
+253,2 MiB/s. Spitzen-RSS der Testprozesse 153,6 bzw. 124,8 MiB.
+Laut `ThreadMXBean` sank die pro 256-KiB-Tile allokierte Menge von
+1’173’575 auf 26’463 Bytes (−97,7 %), die Zeit um 2,3 %.
+
+Separater Vergleich mit dem vollständigen swissALTI3D-Mosaik und
+vier Workern wie unten, ausschliesslich ZSTD. `zsh trial` startete
+`java -cp` mit dem RasterCli-Haupteinstieg, `zsh bintrial` das Produkt
+bzw. den Versuch aus `native-image -cp "reuse:$lib/*" -o prototype ch.so.agi.raster.RasterCli`.
+Die beiden Serien liefen unabhängig vom Produktvergleich. Je ein
+geprüfter Vorlauf und sechs neue Prozesse pro Variante bei abwechselnder
+Reihenfolge. GDAL prüfte alle 56 Ausgaben gegen die Quellen. In allen
+28 Paaren waren die Dateien laut `cmp` bytegleich.
+
+| Heap MiB | CLI | ZSTD | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB |
+|---|---|---|---|---|---|---|
+| 128 | JVM | 2.0.3 | 1,076 | 0,981–1,085 | 59,5 | 159,8/170,0 |
+| 128 | JVM | Versuch | 1,072 | 0,994–1,114 | 59,7 | 156,0/167,1 |
+| 128 | Native | 2.0.3 | 1,289 | 1,240–1,320 | 49,7 | 52,4/55,1 |
+| 128 | Native | Versuch | 1,263 | 1,254–1,272 | 50,7 | 50,9/51,4 |
+| 32 | JVM | 2.0.3 | 1,170 | 1,156–1,202 | 54,7 | 97,9/102,6 |
+| 32 | JVM | Versuch | 1,133 | 1,062–1,163 | 56,5 | 96,4/97,2 |
+| 32 | Native | 2.0.3 | 1,357 | 1,320–1,422 | 47,2 | 38,1/39,1 |
+| 32 | Native | Versuch | 1,307 | 1,268–1,336 | 49,0 | 32,7/34,6 |
+
+Im separaten Profil des unveränderten Codecs mit
+`-XX:StartFlightRecording=filename=cost.jfr,settings=profile`,
+`jfr view hot-methods` und `jfr view allocation-by-site` unterschieden
+sich die Schwerpunkte. Die Konstruktoren von `SequenceStore` und
+`BlockCompressionState` dominierten die Allokationen. Auf
+`DoubleFastBlockCompressor.compressBlock` entfielen 147 von 204
+Java-Methodenstichproben im isolierten JVM-Test. Diese Stichproben
+betreffen den Testprozess inklusive Vorbereitung, kein ganzes Mosaik.
+
+Die Zeitersparnis von 0,35 bis 3,65 % liegt teils innerhalb der
+Streuung. Bei 32 MiB Heap ist auch der geringere Speicherbedarf
+interessant. Der Versuch rechtfertigt eine wiederverwendbare,
+explizit einem Encoder zugeordnete Arbeitsfläche im Codec. Eine
+solche öffentliche Schnittstelle müsste Aircompressor erst anbieten.
+Die Versuchsänderungen werden wegen der Bindung an interne Klassen und
+der abweichenden Thread-Sicherheit nicht ausgeliefert. Ein eigener
+ZSTD-Encoder würde zusätzlich die Suche nach Übereinstimmungen,
+Entropiekodierung, Frame-Grenzen und Kompatibilität in unsere Wartung
+ziehen. Die Messungen belegen keinen entsprechenden Gewinn. R7.2
+behält die unveränderte Pure-Java-Abhängigkeit.
+
+### swissALTI3D gegen R7.1 und GDAL
+
+Die 16 [R7-Quellen](#swissalti3d--vergleich-mit-gdal-19122026) mit
+`xargs -P4 -n1 curl -fsSL --retry 2 -O <urls` neu geladen. Beim ersten
+Prüfsummenvergleich war die Grossschreibung der STAC-Hexwerte übersehen
+worden. Nach Vereinheitlichung mit `python3 sha.py` alle 16 SHA-256-Werte
+bestätigt. Gleiche Befehle und Messmethode wie bei R7, inklusive VRT-Aufbau,
+Bandeinheit und Publikation. 64 Millionen Float32-Pixel, warme lokale Dateien,
+neue Prozesse, rotierende Reihenfolge, keine konkurrierenden Builds, Tests
+oder Benchmarks. Ausgabe als GeoTIFF mit 256 × 256 Tiles ohne Overviews.
+ZSTD jeweils mit Predictor 3 und Stufe 3. N ist die Workerzahl, bei GDAL
+jeweils separat für Lesen und Schreiben. Die installierten JVM-CLIs liefen
+auf Temurin 21. Raster mit `-Xmx128m`, GDAL mit `GDAL_CACHEMAX=128`.
+Heap und Blockcache sind unterschiedliche Grenzen.
+
+`zsh bench` mit `python3 run.py`, `gdalpython verify.py` und anschliessend
+`python3 stats.py` und `python3 compare.py`. Je Variante ein geprüfter
+Vorlauf und sechs Messungen. RSS als Median und Maximum der Prozessspitzen,
+Durchsatz aus der medianen Wandzeit. Prozentangaben aus den Rohdaten.
+
+| Ausgabe | N | CLI | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB |
+|---|---|---|---|---|---|---|
+| NONE | 1 | GDAL | 0,754 | 0,724–0,855 | 84,9 | 180,2/180,4 |
+| NONE | 1 | R7.2 JVM | 1,220 | 1,138–1,366 | 52,4 | 142,8/143,6 |
+| NONE | 1 | R7.2 Native | 1,631 | 1,529–1,727 | 39,2 | 51,3/51,3 |
+| NONE | 1 | R7.1 JVM | 1,362 | 1,269–1,405 | 47,0 | 143,0/143,4 |
+| NONE | 1 | R7.1 Native | 1,808 | 1,712–1,922 | 35,4 | 51,4/51,5 |
+| NONE | 4 | GDAL | 0,391 | 0,361–0,410 | 163,7 | 191,8/192,0 |
+| NONE | 4 | R7.2 JVM | 0,604 | 0,572–0,738 | 106,0 | 148,0/148,9 |
+| NONE | 4 | R7.2 Native | 0,629 | 0,534–0,720 | 101,7 | 54,0/54,2 |
+| NONE | 4 | R7.1 JVM | 0,673 | 0,649–0,736 | 95,1 | 147,7/153,7 |
+| NONE | 4 | R7.1 Native | 0,673 | 0,615–0,788 | 95,0 | 54,2/55,0 |
+| ZSTD | 1 | GDAL | 1,291 | 1,247–1,334 | 49,6 | 182,1/182,2 |
+| ZSTD | 1 | R7.2 JVM | 2,455 | 2,371–2,559 | 26,1 | 148,8/148,9 |
+| ZSTD | 1 | R7.2 Native | 3,683 | 3,589–3,760 | 17,4 | 44,4/44,8 |
+| ZSTD | 1 | R7.1 JVM | 2,638 | 2,549–2,730 | 24,3 | 148,2/148,4 |
+| ZSTD | 1 | R7.1 Native | 3,968 | 3,820–4,101 | 16,1 | 44,4/44,5 |
+| ZSTD | 4 | GDAL | 0,511 | 0,470–0,528 | 125,1 | 203,1/203,6 |
+| ZSTD | 4 | R7.2 JVM | 1,106 | 1,053–1,195 | 57,9 | 158,0/163,0 |
+| ZSTD | 4 | R7.2 Native | 1,275 | 1,129–1,356 | 50,2 | 53,3/56,0 |
+| ZSTD | 4 | R7.1 JVM | 1,200 | 1,125–1,250 | 53,3 | 158,5/162,6 |
+| ZSTD | 4 | R7.1 Native | 1,374 | 1,320–1,444 | 46,6 | 51,2/56,7 |
+
+Zusatzvergleich bei 32 MiB Heap bzw. 16 MiB GDAL-Cache mit vier Workern.
+
+| Ausgabe | N | CLI | Median s | Min.–Max. s | Mio. Pixel/s | RSS Median/Max. MiB |
+|---|---|---|---|---|---|---|
+| ZSTD | 4 | GDAL | 0,773 | 0,719–0,849 | 82,8 | 86,2/87,9 |
+| ZSTD | 4 | R7.2 JVM | 1,287 | 1,198–1,365 | 49,7 | 98,5/102,3 |
+| ZSTD | 4 | R7.2 Native | 1,320 | 1,221–1,496 | 48,5 | 37,8/39,9 |
+| ZSTD | 4 | R7.1 JVM | 1,260 | 1,219–1,486 | 50,8 | 99,6/104,4 |
+| ZSTD | 4 | R7.1 Native | 1,480 | 1,395–1,513 | 43,2 | 37,7/38,5 |
+
+Ohne Ausgabekompression sank die mediane Wandzeit mit vier Workern
+gegenüber R7.1 um 10,3 % auf der JVM und 6,5 % bei Native. Mit ZSTD
+und 128 MiB Heap waren es 7,9 bzw. 7,2 %. Das entspricht noch der
+2,16- bzw. 2,49-fachen Zeit von GDAL. Der maximale RSS bei ZSTD
+änderte sich dabei um +0,4 bzw. −0,8 MiB. Mit 32 MiB Heap benötigte
+Native 10,8 % weniger Zeit bei 1,4 MiB höherem Maximum. Auf der JVM
+stieg die mediane Zeit in dieser Serie um 2,1 % bei 2,1 MiB geringerem
+Maximum.
+
+Wegen der abweichenden JVM-Zeit bei 32 MiB Heap folgte mit
+`zsh repeat-series` ein direkter Vergleich der beiden JVM-Versionen
+unter denselben Einstellungen. Je ein neuer Vorlauf, dann zwölf
+Messungen pro Version, abwechselnd ohne weitere Produkte. Bei R7.1
+ergaben sich 1,306 s (1,268–1,356), 49,0 Mio. Pixel/s und 98,4/102,2 MiB
+RSS (Median/Maximum), bei R7.2 1,222 s (1,167–1,273), 52,4 Mio. Pixel/s
+und 98,6/104,2 MiB. Über alle 18 Messungen je Version sank die mediane
+Zeit von 1,295 auf 1,229 s (−5,2 %), das RSS-Maximum von 104,4 auf
+104,2 MiB. Keine Garantie für eine unveränderte Spitze in jedem Lauf.
+
+GDAL-Python prüfte alle 27 Vorläufe und 174 Messausgaben dieses
+Produktvergleichs gegen sämtliche Quellfenster. Float32-Rohwerte und
+Masken stimmten bitgenau, ebenso Grid, EPSG:2056, Pixelkonvention,
+Bandsemantik und NoData. Die Originale enthalten keine ungültigen Pixel.
+`cmp` bestätigte alle 83 R7.2-Dateien als bytegleich mit R7.1.
+Die beiden Optimierungen werden wegen der insgesamt kürzeren Laufzeiten
+und des weiterhin begrenzten Speicherbedarfs übernommen. GDAL blieb in
+allen direkten Vergleichen schneller. Keine Übertragung der Ergebnisse
+auf andere Plattformen, kalten Cache, HTTP oder COG-Ausgabe.
+
+### Abschluss
+
+Unabhängiger Review des Baums `a884e440` ohne offene Befunde. Alle 33
+Tabellenzeilen nachgerechnet, zusätzlich vier vollständige Mosaike und
+LZW-BigTIFFs beider Byte-Reihenfolgen mit zufälligen Float32-Rohbits
+gegen GDAL geprüft. Anschliessender Vereinfachungsreview am selben Stand
+ohne Befunde. Die Optimierungen bleiben lokal in Decoder und Encoder,
+ohne neue Abstraktionen oder Anforderungen an Aufrufer. Temporäre Raster
+und Versuchscode entfernt. UTF-8, lokale Links und Anker, Skill-Verweise,
+Frontmatter und `git diff --check` bestanden. R7.2 ist auf macOS ARM64
+lokal abgenommen.
