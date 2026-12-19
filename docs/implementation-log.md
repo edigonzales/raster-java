@@ -1444,3 +1444,161 @@ Der unabhängige Review rechnete alle 15 Tabellenzeilen nach und prüfte
 je eine ZSTD-Ausgabe pro Produkt erneut gegen die Quellen. Anschliessender
 Vereinfachungsreview am selben Stand ohne offene Befunde. UTF-8, lokale
 Links, Anker, Skill-Verweise, Frontmatter und `git diff --check` bestanden.
+
+## R7.1 – Mosaik-Performance (19.12.2026)
+
+Basis `78762c9`, sauberer Index und Arbeitsbaum. Für die Messung auf
+`codex/r71-mosaic-performance` wurden die installierte R7-CLI und ihr
+Native Binary vor dem Neubau separat gesichert. Ziel war weniger Zeit
+für lokale Mosaike bei weiterhin niedrigem Speicherbedarf. Öffentliche
+Methoden, Eingabereihenfolge, NoData-Regeln und Ausgabeformate bleiben
+gleich. Keine neue Abhängigkeit und keine Migration der Aufrufer.
+
+### Untersuchung
+
+- Dieselben 16 swissALTI3D-TIFFs über die gespeicherten STAC-URLs erneut
+  mit `curl` geladen. Alle SHA-256-Prüfsummen stimmen mit den ursprünglichen
+  STAC-Angaben überein. Die 256er-Ausgabekacheln schneiden die 128er-
+  Quellblöcke wegen der 2000er-Bildbreiten und -höhen versetzt. R7
+  öffnete dafür 1225 Quellfenster und dekodierte 7744 Blöcke bei 4096
+  verschiedenen Blöcken.
+- `-XX:StartFlightRecording=filename=base.jfr,settings=profile` und
+  `jfr view hot-methods` bzw. `allocation-by-site` für einen seriellen
+  ZSTD-Lauf der R7-CLI. Von 269 Java-Methodensamples entfielen 142 auf
+  LZW. Ein erster Decoder-Versuch brach wegen eines fehlenden Updates
+  des Vorgängercodes ab. Nach Korrektur stimmten die ZSTD-Ausgaben mit
+  R7 per `cmp` überein. Der Decoder liest Codes aus gepufferten Wörtern,
+  speichert kurze Zeichenfolgen direkt und verwendet seine Tabellen
+  innerhalb eines Fensters erneut. Längere Wörter bleiben begrenzt.
+- Offene Reader werden unter den Workern weitergereicht, vor Publikation
+  geschlossen und bei einem Wechsel der Dateiidentität abgelehnt.
+  Vollständig aus einer Quelle gelesene Kacheln verwenden den gelieferten
+  Sample-Puffer. Für Mischkacheln bleibt die Belegung pro Sample erhalten.
+- Ein Versuch mit 96 gepufferten Blöcken brachte gegenüber 16 keinen
+  klaren Zeitgewinn und führte bei 32 MiB Heap zu mehr GC-Aufwand.
+  Für horizontal geteilte Blöcke verwendet die Endfassung 17 Plätze
+  (Primzahl gegen Kollisionen bei Zweierpotenzen als Zeilenbreite) mit
+  höchstens 1088 KiB Nutzdaten insgesamt. Ein Platz wird erst nach
+  erfolgreicher vollständiger Dekodierung gültig. Verdrängte oder grössere
+  Blöcke werden bei Bedarf erneut dekodiert.
+- Predictor 3 bildet bei einem Band die Differenzen direkt beim Sortieren
+  der Bytes. Isolierter JVM-Versuch mit 32 Fenstern aus 2607-1228, 320
+  ZSTD-Kodierungen je Runde, je zwei Prozessstarts, ein Vorlauf und
+  sechs Runden pro Start. Rund 0,38 s vorher und 0,37 s danach bei
+  gleicher Ausgabelänge. Der Pure-Java-ZSTD-Codec bleibt unverändert.
+
+### Produktprüfung
+
+macOS 27.0.1 ARM64, Apple M5, zehn Kerne, 24 GiB RAM, GraalVM
+25.0.4.1.1 und lokales Maven-Verzeichnis aus R6. `./gradlew dependencies
+--configuration runtimeClasspath` bestätigte CRS Java 0.1.0-SNAPSHOT und
+Aircompressor 2.0.3. `./gradlew test --tests '*MosaicTest' --tests '*RasterReaderTest'`,
+`./gradlew clean check`, `./gradlew installDist javadoc`,
+`./gradlew nativeCompile` und `./gradlew nativeTest` bestanden mit je 86
+Tests in den vollständigen Läufen. Neue Fälle prüfen insbesondere
+LZW-Wörter über Puffergrenzen, einen abgeschnittenen Folgestrip und
+geteilte Float32-Blöcke mit Sentinelwechsel und Kollision.
+
+Der externe HeightRaster-Verbraucher aus R7 bestand mit den neu
+installierten JARs unter Temurin 21.0.10 und als separates Native Image
+(`javac -cp "lib/*" HeightRaster.java`, `java -cp ".:lib/*" HeightRaster demo.tif max.tif`,
+`native-image -cp ".:lib/*" -o demo HeightRaster`, `./demo native.tif nmax.tif`).
+EPSG:2056 und 606,25 m korrekt, ZSTD-COGs nach `cmp` identisch,
+`otool -L` bei beiden Binaries nur Systembibliotheken. Bekannte Unsafe-Warnung
+bei ZSTD. Mosaikbeispiele aus README und Bibliotheksdokumentation bestanden.
+
+Mit den Befehlen und Fixtures aus R7 erneut erfolgreich geprüft:
+
+- JVM-CLI unter Java 21 mit 128 MiB Heap und vier Workern, dünn belegte
+  Eingabe über RAM-Grösse und unkomprimierte BigTIFF-Ausgabe mit
+  27’263’080’512 Bytes. GDAL bestätigte Grid und sechs Stichproben.
+- Beide CLIs mit 256 LZW-Dateien, 48 Dateideskriptoren und anschliessend
+  abgeschnittener letzter Quelle. Alle Pixel korrekt, im Fehlerfall
+  bestehendes Ziel erhalten, keine temporären Reste.
+- Zusätzlich je drei BigTIFFs mit 275 × 163 Pixeln in UInt32 bzw. Float64,
+  je zwei Bänder, beide Byte-Reihenfolgen, getrennte und verschachtelte
+  Bänder, LZW, DEFLATE und ZSTD. Bei 128 × 32 Quellblöcken und
+  `--tile 32,32 --threads 4 --cog --compression lzw` mit Predictor 2 bzw. 3
+  prüfte GDAL alle Hauptbildwerte und der externe Validator die COGs.
+  Die Ausgaben von JVM und Native waren bytegleich.
+
+Die vollständige [Referenzabnahme](entwicklung.md#referenzabnahme) mit
+`src/test/reference/verify.py`, Temurin 21, beiden CLIs und GDAL 3.13.3
+aus der QGIS-Umgebung bestand einschliesslich HTTP(S), COG-Validierung,
+Overview-Werten und -Masken sowie BigTIFF-Offset über 4 GiB. Linux
+x86_64 bleibt der CI vorbehalten.
+
+### Direkter Vergleich
+
+Die Befehle, Kacheln, Messgrössen und GDAL-Optionen entsprechen dem
+[swissALTI3D-Vergleich](#swissalti3d--vergleich-mit-gdal-19122026).
+R7 und R7.1 auf JVM und Native sowie GDAL wurden diesmal im selben
+Versuch abwechselnd gestartet. VRT-Aufbau und explizite Bandeinheit
+bei GDAL eingeschlossen. Neue Prozesse, lokaler warmer Dateicache,
+keine parallelen Builds, Tests oder Messungen. Je ein geprüftes
+Aufwärmen pro Variante. Hauptreihe mit sechs Messungen pro Variante,
+128 MiB Heap bei Raster und 128 MiB Blockcache bei GDAL. Das sind
+verschiedene Speichergrenzen. Angegeben ist der höchste gemessene
+Prozess-RSS. Die Ausgabe ist ein GeoTIFF ohne Overviews.
+
+| Ausgabe | N | CLI | Median s | Min.–Max. s | Mio. Pixel/s | Max. RSS MiB |
+|---|---|---|---|---|---|---|
+| NONE | 1 | GDAL | 0,733 | 0,719–0,852 | 87,3 | 180,3 |
+| NONE | 1 | R7.1 JVM | 1,320 | 1,271–1,334 | 48,5 | 145,6 |
+| NONE | 1 | R7.1 Native | 1,741 | 1,683–1,876 | 36,8 | 51,4 |
+| NONE | 1 | R7 JVM | 2,662 | 2,634–2,726 | 24,0 | 148,2 |
+| NONE | 1 | R7 Native | 3,005 | 2,850–3,092 | 21,3 | 48,6 |
+| NONE | 4 | GDAL | 0,379 | 0,367–0,397 | 169,1 | 191,9 |
+| NONE | 4 | R7.1 JVM | 0,654 | 0,622–0,664 | 97,9 | 148,6 |
+| NONE | 4 | R7.1 Native | 0,660 | 0,631–0,720 | 97,0 | 56,3 |
+| NONE | 4 | R7 JVM | 1,082 | 1,031–1,212 | 59,1 | 156,7 |
+| NONE | 4 | R7 Native | 1,024 | 1,001–1,063 | 62,5 | 56,7 |
+| ZSTD | 1 | GDAL | 1,254 | 1,243–1,270 | 51,0 | 182,0 |
+| ZSTD | 1 | R7.1 JVM | 2,612 | 2,551–2,680 | 24,5 | 148,7 |
+| ZSTD | 1 | R7.1 Native | 3,865 | 3,765–3,927 | 16,6 | 44,3 |
+| ZSTD | 1 | R7 JVM | 3,985 | 3,941–4,046 | 16,1 | 151,6 |
+| ZSTD | 1 | R7 Native | 5,222 | 5,191–5,327 | 12,3 | 43,1 |
+| ZSTD | 4 | GDAL | 0,502 | 0,472–0,523 | 127,4 | 202,9 |
+| ZSTD | 4 | R7.1 JVM | 1,177 | 1,100–1,195 | 54,4 | 161,2 |
+| ZSTD | 4 | R7.1 Native | 1,357 | 1,289–1,437 | 47,2 | 55,1 |
+| ZSTD | 4 | R7 JVM | 1,588 | 1,544–1,726 | 40,3 | 161,7 |
+| ZSTD | 4 | R7 Native | 1,775 | 1,671–1,813 | 36,1 | 57,5 |
+
+Zusatzvergleich bei 32 MiB Heap bzw. 16 MiB GDAL-Cache mit vier Workern und drei Messungen je Variante.
+
+| Ausgabe | N | CLI | Median s | Min.–Max. s | Mio. Pixel/s | Max. RSS MiB |
+|---|---|---|---|---|---|---|
+| ZSTD | 4 | GDAL | 0,744 | 0,711–0,753 | 86,0 | 87,8 |
+| ZSTD | 4 | R7.1 JVM | 1,255 | 1,235–1,340 | 51,0 | 100,2 |
+| ZSTD | 4 | R7.1 Native | 1,371 | 1,314–1,383 | 46,7 | 38,4 |
+| ZSTD | 4 | R7 JVM | 1,654 | 1,622–1,748 | 38,7 | 107,4 |
+| ZSTD | 4 | R7 Native | 1,830 | 1,810–1,876 | 35,0 | 41,1 |
+
+GDAL-Python verglich alle 25 Vorläufe vor der Messreihe und alle 135
+Messausgaben danach mit sämtlichen Quellfenstern. Die 64 Millionen
+Float32-Rohwerte und Masken pro Datei stimmten bitgenau überein, ebenso
+Grid, EPSG:2056, Pixelkonvention, NoData und Bandsemantik. Keine Lücken
+in den Originaldaten. Die Speichergrenzen der Reader und des Writers
+gelten weiterhin unabhängig von der Gesamtausdehnung des Mosaiks.
+
+Für diese Last verkürzte R7.1 die mediane Wandzeit gegenüber R7 mit vier
+Workern um 40 % auf der JVM und 36 % bei Native ohne Kompression,
+mit ZSTD um 26 % bzw. 24 %. Dabei blieb der maximale RSS in allen
+Vier-Worker-Vergleichen unter dem jeweiligen R7-Wert. Seriell stieg
+er bei Native um bis zu 2,8 MiB. Die Änderungen werden wegen der
+kürzeren Laufzeiten und des weiterhin geringen Speicherbedarfs
+übernommen. GDAL blieb schneller. Der kleinste Spitzen-RSS im
+Zusatzvergleich lag bei 38,4 MiB für R7.1 Native. Keine Übertragung
+der Messwerte auf HTTP, kalten Dateicache oder COG-Ausgaben.
+
+### Abschluss
+
+Unabhängiger Review des Baums `ef5b4b4b` ohne relevante Befunde.
+Zusätzliche GDAL-Prüfung mit überlappenden UInt16-Quellen, LZW,
+Predictor 2 und NoData-Lücken in beiden CLIs bei einem und vier
+Workern bestanden. STAC-Prüfsummen und 25 Tabellenzeilen unabhängig
+nachgerechnet. Anschliessender Vereinfachungsreview am selben Stand
+ohne offene Befunde. Die Reader und geteilten Puffer sind auf den
+Mosaikaufruf begrenzt, die bestehende Writer-API bleibt unverändert.
+UTF-8, Links mit Ankern, Skill-Verweise, Frontmatter und
+`git diff --check` bestanden. R7.1 ist lokal abgenommen.

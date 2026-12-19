@@ -331,12 +331,19 @@ RasterOperations.mosaic(inputs, Path.of("parallel.tif"), RasterWriter.Options.DE
   Alpha, auch bei Transparenz. Alle NoData-Angaben müssen dabei unverändert
   übereinstimmen. Es findet keine Farbmischung statt.
 
-Die Methode öffnet und schliesst ihre Reader selbst. Halte die Dateien
-bis zur Rückkehr unverändert. Jede Aufgabe liest die überlappenden
-Quellfenster nacheinander und komprimiert eine Ausgabekachel. Pro Worker
-ist höchstens eine Originaldatei gleichzeitig offen. Die Ausgabe erfolgt
-in fester Reihenfolge. Die Liste der Eingaben und ihre Lage bleiben im
-Speicher. Pro Worker müssen Kacheln, Belegungsbits, Codec-Puffer und bei
+Halte die Dateien bis zur Rückkehr unverändert. Die Methode verwendet
+Reader für nachfolgende Kacheln wieder und schliesst sie vor der
+Veröffentlichung. Gleichzeitig sind höchstens so viele Originaldateien
+offen wie Worker. Jeder Worker liest die überlappenden Quellfenster
+nacheinander und komprimiert eine Ausgabekachel. Die Schreibreihenfolge
+ist fest. Deckt genau eine Quelle die Kachel vollständig ab, verwendet
+die Methode das gelesene Fenster direkt.
+
+Die Liste der Eingaben und ihre Lage bleiben im Speicher. Für seitlich
+benachbarte Kacheln teilen sich alle Worker pro Mosaik bis zu 17 Puffer
+à 64 KiB. Darin bleiben bereits geprüfte, entpackte Quellblöcke verfügbar.
+Grössere komprimierte Blöcke werden abschnittsweise dekodiert. Pro Worker
+müssen Reader, Kacheln, gegebenenfalls Belegungsbits, Codec-Puffer und bei
 COG die Berechnung einer Overview-Kachel in den Speicher passen. Die
 Dateigrösse darf den RAM übersteigen. Für die Ausgabe und temporäre
 Overview-Dateien muss genügend Platz im Zielverzeichnis vorhanden sein.

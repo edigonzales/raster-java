@@ -170,7 +170,11 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
 
     @Override
     public RasterSamples readBands(int column, int row, int width, int height) throws IOException {
-        return readWindow(images.main(), 0, metadata().bandCount(), column, row, width, height);
+        return readBands(column, row, width, height, null);
+    }
+
+    RasterSamples readBands(int column, int row, int width, int height, SharedBlocks cache) throws IOException {
+        return readWindow(images.main(), 0, metadata().bandCount(), column, row, width, height, cache);
     }
 
     /** {@return immutable list of compatible internal overview descriptions, largest first} */
@@ -200,7 +204,7 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
      */
     public RasterSamples readOverview(int index, int column, int row, int width, int height) throws IOException {
         TiffDirectory.Image image = overview(index);
-        return readWindow(image, 0, image.metadata().bandCount(), column, row, width, height);
+        return readWindow(image, 0, image.metadata().bandCount(), column, row, width, height, null);
     }
 
     /**
@@ -232,11 +236,11 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
         if (band < 0 || band >= image.metadata().bandCount()) {
             throw new IllegalArgumentException("Band index outside the raster: " + band);
         }
-        return readWindow(image, band, 1, column, row, width, height);
+        return readWindow(image, band, 1, column, row, width, height, null);
     }
 
     private RasterSamples readWindow(TiffDirectory.Image image, int band, int bands,
-            int column, int row, int width, int height) throws IOException {
+            int column, int row, int width, int height, SharedBlocks cache) throws IOException {
         RasterMetadata metadata = image.metadata();
         var window = new Window(column, row, width, height);
         window.checkInside(metadata.width(), metadata.height());
@@ -245,7 +249,8 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
         readBlocks(image, window, band, bands, fileSize, null, null);
         var output = new RasterSamples(metadata.sampleType(), count);
         var compression = TiffCompression.fromTag(image.storage().compression());
-        try (var decoder = compression == TiffCompression.NONE ? null : new BlockDecoder(compression)) {
+        try (var decoder = compression == TiffCompression.NONE ? null
+                : new BlockDecoder(compression, cache, localSource())) {
             readBlocks(image, window, band, bands, fileSize, output, decoder);
         }
         file.size(); // Check for a source change reported during a concurrent read.
@@ -302,6 +307,26 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
                     }
                 }
             }
+        }
+    }
+
+    // Only horizontal neighbours in the same local mosaic share these blocks.
+    // A prime slot count avoids mapping power-of-two row strides to one slot.
+    static final class SharedBlocks {
+        private static final class Slot {
+            LocalTiffSource.Identity file;
+            long index;
+            ByteBuffer data;
+        }
+
+        private final Slot[] slots = new Slot[17];
+
+        SharedBlocks() {
+            for (int i = 0; i < slots.length; i++) slots[i] = new Slot();
+        }
+
+        private Slot slot(LocalTiffSource.Identity file, long index) {
+            return slots[Math.floorMod(index + file.hashCode(), slots.length)];
         }
     }
 
@@ -464,22 +489,50 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
     private static final class BlockDecoder implements AutoCloseable {
         private final TiffCompression compression;
         private final Inflater inflater;
+        private final TiffLzwInputStream lzw;
         private final byte[] compressed;
 
-        BlockDecoder(TiffCompression compression) {
+        private final SharedBlocks cache;
+        private final LocalTiffSource.Identity file;
+
+        BlockDecoder(TiffCompression compression, SharedBlocks cache, LocalTiffSource.Identity file) {
+            this.cache = file == null ? null : cache;
+            this.file = file;
             this.compression = compression;
-            compressed = switch (compression) {
-                case LZW -> new byte[8192];
-                case DEFLATE -> new byte[BUFFER_BYTES];
-                default -> null;
-            };
+            lzw = compression == TiffCompression.LZW ? new TiffLzwInputStream() : null;
+            compressed = compression == TiffCompression.DEFLATE ? new byte[BUFFER_BYTES] : null;
             inflater = compression == TiffCompression.DEFLATE ? new Inflater() : null;
         }
 
         void read(TiffInput input, long expected, long index, int predictor,
                 ByteBuffer buffer, int[] previous, Transfer transfer) throws IOException {
+            // A full-width block will not be needed by the next tile in this row.
+            if (cache == null || expected > BUFFER_BYTES
+                    || (transfer.left == 0 && (long) transfer.right * transfer.sourceBands == transfer.rowSamples)) {
+                decode(input, expected, index, predictor, buffer, previous, transfer);
+                return;
+            }
+            var slot = cache.slot(file, index);
+            synchronized (slot) {
+                if (index != slot.index || !file.equals(slot.file)) {
+                    slot.file = null; // A failed decode must not leave a usable entry.
+                    if (slot.data == null) slot.data = ByteBuffer.allocate(BUFFER_BYTES);
+                    decode(input, expected, index, predictor, slot.data.order(buffer.order()), previous, transfer);
+                    slot.file = file;
+                    slot.index = index;
+                } else if (predictor == 3) {
+                    // Floating prediction is reversed during transfer, integer prediction in the buffer.
+                    transfer.copyFloating(slot.data.array(), 0, (int) expected, previous);
+                } else {
+                    transfer.copy(slot.data, 0, (int) expected / transfer.output.type().bytes());
+                }
+            }
+        }
+
+        private void decode(TiffInput input, long expected, long index, int predictor,
+                ByteBuffer buffer, int[] previous, Transfer transfer) throws IOException {
             try (InputStream decoder = switch (compression) {
-                case LZW -> new TiffLzwInputStream(input, compressed);
+                case LZW -> lzw.resetBlock(input);
                 case DEFLATE -> new DeflateInput(input, inflater, compressed);
                 case ZSTD -> new ZstdInputStream(new ZstdFrameInput(input, expected));
                 default -> throw new AssertionError(compression);

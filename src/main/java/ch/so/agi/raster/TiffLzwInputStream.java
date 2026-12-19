@@ -2,6 +2,8 @@ package ch.so.agi.raster;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.util.Objects;
 
 /** TIFF 6.0 LZW, with MSB-first codes and the TIFF early width change. */
 final class TiffLzwInputStream extends InputStream {
@@ -10,105 +12,123 @@ final class TiffLzwInputStream extends InputStream {
     static final int FIRST = 258;
     static final int TABLE_SIZE = 4096;
 
-    private final InputStream input;
-    private final byte[] compressed;
-    private final short[] prefix = new short[TABLE_SIZE];
-    private final byte[] suffix = new byte[TABLE_SIZE];
+    private TiffInput input;
+    private final ByteBuffer compressed = ByteBuffer.allocate(8192 + 3);
+    // Strings of one to three bytes fit in an int with the length in the high byte.
+    // Longer strings have a zero length field, a prefix code and one final byte.
+    private final int[] table = new int[TABLE_SIZE];
     private final byte[] stack = new byte[TABLE_SIZE];
-    private int next = FIRST;
-    private int width = 9;
-    private int previous = -1;
+    private int next;
+    private int width;
+    private int previous;
     private int first;
     private int pending;
-    private int bits;
-    private int bitCount;
-    private int inputPosition;
-    private int inputLimit;
-    private boolean initialized;
+    private int bitPosition;
+    private int bitLimit;
     private boolean finished;
 
-    TiffLzwInputStream(InputStream input, byte[] compressed) {
+    TiffLzwInputStream() {
+        for (int i = 0; i < CLEAR; i++) table[i] = (1 << 24) | i;
+    }
+
+    TiffLzwInputStream resetBlock(TiffInput input) throws IOException {
         this.input = input;
-        this.compressed = compressed;
+        bitPosition = bitLimit = pending = 0;
+        finished = false;
+        clearTable();
+        if (readCode() != CLEAR) throw new IOException("LZW block must start with a clear code");
+        return this;
+    }
+
+    private void clearTable() {
+        next = FIRST;
+        width = 9;
+        previous = -1;
+    }
+
+    private int extend(int value) {
+        int head = table[previous];
+        int length = head >>> 24;
+        if (length == 1 || length == 2) {
+            return (head + (1 << 24)) | (value << (length * 8));
+        }
+        return (previous << 8) | value;
     }
 
     @Override
     public int read() throws IOException {
-        while (pending == 0) {
-            if (finished) return -1;
+        byte[] one = new byte[1];
+        return read(one, 0, 1) < 0 ? -1 : Byte.toUnsignedInt(one[0]);
+    }
+
+    @Override
+    public int read(byte[] output, int offset, int length) throws IOException {
+        Objects.checkFromIndexSize(offset, length, output.length);
+        if (length == 0) return 0;
+        if (finished) return -1;
+        int end = offset + length;
+        int pos = offset;
+        while (pending > 0 && pos < end) output[pos++] = stack[--pending];
+        while (pos < end) {
             int code = readCode();
-            if (!initialized && code != CLEAR) {
-                throw new IOException("LZW block must start with a clear code");
-            }
             if (code == CLEAR) {
-                initialized = true;
-                next = FIRST;
-                width = 9;
-                previous = -1;
+                clearTable();
                 continue;
             }
             if (code == EOI) {
-                if (readByte() != -1) {
+                if (bitLimit - bitPosition >= 8 || input.remaining() != 0) {
                     throw new IOException("Trailing data after LZW end code");
                 }
                 finished = true;
-                return -1;
+                break;
             }
             if (code > next || (previous < 0 && code >= CLEAR)) {
                 throw new IOException("Invalid LZW code " + code);
             }
 
-            int entry = code;
-            if (code == next) {
-                // The next dictionary entry is the previous string plus its first byte.
-                stack[pending++] = (byte) first;
-                entry = previous;
+            // The code being defined denotes the previous string plus its first byte.
+            int entry = code == next ? extend(first) : table[code];
+            int count = entry >>> 24;
+            if (count > 0 && end - pos >= count) {
+                output[pos] = (byte) entry;
+                if (count >= 2) output[pos + 1] = (byte) (entry >>> 8);
+                if (count == 3) output[pos + 2] = (byte) (entry >>> 16);
+                pos += count;
+                first = entry & 255;
+            } else {
+                while ((entry >>> 24) == 0) {
+                    stack[pending++] = (byte) entry;
+                    entry = table[entry >>> 8];
+                }
+                first = entry & 255;
+                for (int i = (entry >>> 24) - 1; i >= 0; i--) stack[pending++] = (byte) (entry >>> (i * 8));
+                while (pending > 0 && pos < end) output[pos++] = stack[--pending];
             }
-            while (entry >= FIRST) {
-                stack[pending++] = suffix[entry];
-                entry = prefix[entry];
-            }
-            first = entry;
-            stack[pending++] = (byte) first;
             if (previous >= 0 && next < TABLE_SIZE) {
-                prefix[next] = (short) previous;
-                suffix[next++] = (byte) first;
+                table[next++] = extend(first);
                 if (width < 12 && next == (1 << width) - 1) width++;
             }
             previous = code;
         }
-        return Byte.toUnsignedInt(stack[--pending]);
-    }
-
-    @Override
-    public int read(byte[] output, int offset, int length) throws IOException {
-        int read = 0;
-        while (read < length) {
-            int value = read();
-            if (value < 0) return read == 0 ? -1 : read;
-            output[offset + read++] = (byte) value;
-        }
-        return read;
+        return pos == offset ? -1 : pos - offset;
     }
 
     private int readCode() throws IOException {
-        while (bitCount < width) {
-            int nextByte = readByte();
-            if (nextByte < 0) throw new IOException("Missing LZW end code");
-            bits = (bits << Byte.SIZE) | nextByte;
-            bitCount += Byte.SIZE;
+        while (bitPosition + width > bitLimit) {
+            int start = bitPosition >>> 3;
+            int keep = (bitLimit >>> 3) - start;
+            byte[] data = compressed.array();
+            System.arraycopy(data, start, data, 0, keep);
+            int n = input.read(data, keep, data.length - 3 - keep);
+            if (n < 0) throw new IOException("Missing LZW end code");
+            bitPosition &= 7;
+            bitLimit = (keep + n) << 3;
         }
-        bitCount -= width;
-        return (bits >>> bitCount) & ((1 << width) - 1);
-    }
-
-    private int readByte() throws IOException {
-        if (inputPosition == inputLimit) {
-            int read = input.read(compressed, 0, compressed.length);
-            if (read < 0) return -1;
-            inputPosition = 0;
-            inputLimit = read;
-        }
-        return Byte.toUnsignedInt(compressed[inputPosition++]);
+        // Three padding bytes allow a big-endian word load at the last byte.
+        // Only the checked bits of the next code are consumed.
+        int word = compressed.getInt(bitPosition >>> 3);
+        int code = (word << (bitPosition & 7)) >>> (32 - width);
+        bitPosition += width;
+        return code;
     }
 }

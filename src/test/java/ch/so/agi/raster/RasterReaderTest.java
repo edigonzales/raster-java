@@ -505,6 +505,28 @@ class RasterReaderTest {
     }
 
     @Test
+    void lzwCrossesInputAndOutputBuffersAndResetsBetweenStrips() throws IOException {
+        // Nine-bit Clear, 'A', 258..263 emit runs of one to seven bytes.
+        // The first 64 KiB output buffer ends inside a six-byte run.
+        var hex = HexFormat.of();
+        byte[] a = hex.parseHex("801060503824160d07".repeat(2400) + "8080");
+        byte[] b = hex.parseHex("8010a0503824160d07".repeat(2400) + "8080");
+        var fixture = new ClassicTiffFixture(ByteOrder.BIG_ENDIAN, 67200, 2)
+                .shorts(258, 8).remove(339).shorts(259, 5);
+        var file = fixture.strips(1, a, b).write(dir.resolve("long-lzw.tif"));
+        try (var reader = RasterReader.open(file)) {
+            byte[] expected = new byte[134400];
+            Arrays.fill(expected, 0, 67200, (byte) 'A');
+            Arrays.fill(expected, 67200, 134400, (byte) 'B');
+            assertArrayEquals(expected, reader.readBands(0, 0, 67200, 2).bytes());
+        }
+        fixture.strips(1, a, Arrays.copyOf(b, b.length - 1)).write(file);
+        try (var reader = RasterReader.open(file)) {
+            assertThrows(IOException.class, () -> reader.readBands(0, 0, 1, 2));
+        }
+    }
+
+    @Test
     void boundsZstdOutputAndRejectsTruncatedFramesAndTrailingBytes() throws IOException {
         var hex = HexFormat.of();
         // One Zstandard frame with a final raw block of six bytes.

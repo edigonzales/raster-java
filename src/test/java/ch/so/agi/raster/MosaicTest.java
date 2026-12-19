@@ -54,6 +54,53 @@ class MosaicTest {
     }
 
     @Test
+    void reusesSplitFloatingBlocksAcrossTilesWithoutMixingSourcesOrSentinels() throws Exception {
+        var keys = GeoKeys.projected(2056, OptionalInt.empty());
+        var options = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.LZW,
+                3, 64, 32, RasterWriter.Overview.NEAREST, false);
+        var files = List.of(dir.resolve("a"), dir.resolve("b"));
+        for (int i = 0; i < files.size(); i++) {
+            int origin = i * 67;
+            var grid = RasterGrid.of(67, 37, origin, 100, 1, -1, keys);
+            var data = RasterMetadata.numeric(grid, SampleType.Float32, OptionalDouble.of(-1),
+                    List.of(RasterMetadata.BandMetadata.EMPTY));
+            RasterWriter.write(files.get(i), data, options, (x, y, w, h) -> {
+                var samples = new RasterSamples(SampleType.Float32, w * h);
+                for (int j = 0; j < samples.size(); j++) {
+                    int col = origin + x + j % w;
+                    samples.floats()[j] = switch (col) {
+                        case 1 -> Float.NaN;
+                        case 33 -> Float.POSITIVE_INFINITY;
+                        case 67 -> -1;
+                        case 98 -> -0.0f;
+                        default -> (y + j / w) * 256 + col;
+                    };
+                }
+                return samples;
+            });
+        }
+        var cog = new RasterWriter.Options(RasterWriter.Container.AUTO, true, TiffCompression.ZSTD,
+                3, 16, 16, RasterWriter.Overview.NEAREST, false);
+        var target = dir.resolve("out");
+        assertThrows(IOException.class, () -> RasterOperations.mosaic(files, target, cog, OptionalDouble.of(7), 4));
+        assertFalse(Files.exists(target));
+        RasterOperations.mosaic(files, target, cog, OptionalDouble.of(-42), 4);
+        try (var reader = RasterReader.open(target)) {
+            var actual = reader.readBands(0, 0, 134, 37).floats();
+            for (int y = 0; y < 37; y++) {
+                for (int x = 0; x < 134; x++) {
+                    float expected = switch (x) {
+                        case 1, 33, 67 -> -42;
+                        case 98 -> -0.0f;
+                        default -> y * 256 + x;
+                    };
+                    assertEquals(expected, actual[y * 134 + x]);
+                }
+            }
+        }
+    }
+
+    @Test
     void rejectsInvalidLayoutsAndProtectsInputsAndExistingOutput() throws Exception {
         var none = OptionalDouble.empty();
         var left = write("left", 0, 100, 2056, none, 1, 2);

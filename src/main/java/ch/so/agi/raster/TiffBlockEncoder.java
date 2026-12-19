@@ -78,14 +78,19 @@ final class TiffBlockEncoder implements AutoCloseable {
         int stride = bands * sampleBytes;
         for (int at = 0; at < raw.capacity(); at += rowBytes) {
             if (predictor == 3) {
-                int rowSamples = rowBytes / sampleBytes;
+                byte[] bytes = raw.array();
                 int to = 0;
+                int previous = 0;
                 for (int lane = sampleBytes - 1; lane >= 0; lane--) {
-                    for (int i = 0; i < rowSamples; i++) {
-                        shuffled[to++] = raw.get(at + i * sampleBytes + lane);
+                    for (int from = at + lane; from < at + rowBytes; from += sampleBytes) {
+                        int value = bytes[from];
+                        shuffled[to++] = (byte) (value - previous);
+                        if (bands == 1) previous = value;
                     }
                 }
-                for (int i = rowBytes - 1; i >= bands; i--) shuffled[i] -= shuffled[i - bands];
+                if (bands > 1) {
+                    for (int i = rowBytes - 1; i >= bands; i--) shuffled[i] -= shuffled[i - bands];
+                }
                 System.arraycopy(shuffled, 0, raw.array(), at, rowBytes);
             } else {
                 for (int i = at + rowBytes - sampleBytes; i >= at + stride; i -= sampleBytes) {

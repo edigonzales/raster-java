@@ -1,6 +1,7 @@
 package ch.so.agi.raster;
 
 import ch.so.agi.crs.GeoKeys;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
@@ -109,7 +110,7 @@ public final class RasterWriter {
      */
     public static void write(Path target, RasterSource source, Options options) throws IOException {
         var input = source.reader().localSource();
-        write(target, source.metadata(), options, source::readBands, input == null ? List.of() : List.of(input), 1);
+        write(target, source.metadata(), options, source::readBands, input == null ? List.of() : List.of(input), 1, null);
     }
 
     /**
@@ -125,11 +126,11 @@ public final class RasterWriter {
      * @throws IOException for source, encoding or atomic publication failures
      */
     public static void write(Path target, RasterMetadata metadata, Options options, Tiles source) throws IOException {
-        write(target, metadata, options, source, List.of(), 1);
+        write(target, metadata, options, source, List.of(), 1, null);
     }
 
     static void write(Path target, RasterMetadata metadata, Options options, Tiles source,
-            List<LocalTiffSource.Identity> inputs, int workers) throws IOException {
+            List<LocalTiffSource.Identity> inputs, int workers, Closeable resources) throws IOException {
         checkInterrupted();
         Objects.requireNonNull(source);
         int tileBytes = validate(metadata, options);
@@ -157,7 +158,7 @@ public final class RasterWriter {
         }
 
         try (var temporary = new Temporary(Files.createTempFile(parent, ".raster-", ".tmp"))) {
-            try (var output = FileChannel.open(temporary.path, StandardOpenOption.WRITE);
+            try (resources; var output = FileChannel.open(temporary.path, StandardOpenOption.WRITE);
                     var encoders = new Encoders(workers, tileBytes, (int) codecBound)) {
                 layout.writeFront(output);
                 long position = layout.dataStart;
