@@ -123,8 +123,8 @@ public final class RasterWriter {
 
     /**
      * Streams a reader or operation result, retaining raw values and supported
-     * metadata. The original reader and its file aliases are protected from
-     * replacement. The caller keeps the reader open until this method returns.
+     * metadata. All original readers and their file aliases are protected from
+     * replacement. The caller keeps the readers open until this method returns.
      * @param target output file in an existing directory
      * @param source reader or derived view
      * @param options output encoding and replacement policy
@@ -132,8 +132,8 @@ public final class RasterWriter {
      * @throws IOException for source, encoding or atomic publication failures
      */
     public static void write(Path target, RasterSource source, Options options) throws IOException {
-        var input = source.reader().localSource();
-        write(target, source.metadata(), options, source::readBands, input == null ? List.of() : List.of(input), 1, null);
+        var inputs = source.readers().stream().map(RasterReader::localSource).filter(Objects::nonNull).toList();
+        write(target, source.metadata(), options, source::readBands, inputs, 1, null);
     }
 
     /**

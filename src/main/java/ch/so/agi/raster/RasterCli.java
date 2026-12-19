@@ -29,6 +29,7 @@ final class RasterCli {
               raster sample-world <file-or-url> --xy <x>,<y> [--band <index>] [--wkt <file>]
               raster clip <file-or-url> <output> --window <col>,<row>,<width>,<height> [writer options]
               raster clip <file-or-url> <output> --bounds <west>,<south>,<east>,<north> [writer options]
+              raster calc <output> <formula> <name>=<file-or-url>... [writer options]
               raster mosaic <output> <file>... [--nodata <value>] [--threads <count>] [writer options]
               raster align <file-or-url> <grid-file-or-url> <output> <nearest|bilinear|max>
                 [--nodata <value>] [writer options]
@@ -120,6 +121,7 @@ final class RasterCli {
             case "sample-world" -> sampleWorld(args);
             case "clip" -> clip(args);
             case "align" -> align(args);
+            case "calc" -> calc(args);
             case "mosaic" -> mosaic(args);
             default -> throw new IllegalArgumentException(USAGE);
         };
@@ -172,6 +174,34 @@ final class RasterCli {
             result.write(Path.of(args[2]), options);
             return "written=" + args[2];
         }
+    }
+
+    private static String calc(String[] args) throws IOException {
+        require(args.length >= 4);
+        var inputs = new TreeMap<String, RasterReader>();
+        try (java.io.Closeable readers = () -> {
+            IOException failure = null;
+            for (var reader : inputs.values()) {
+                try {
+                    reader.close();
+                } catch (IOException e) {
+                    if (failure == null) failure = e;
+                    else failure.addSuppressed(e);
+                }
+            }
+            if (failure != null) throw failure;
+        }) {
+            int i = 3;
+            for (; i < args.length && !args[i].startsWith("--"); i++) {
+                int split = args[i].indexOf('=');
+                require(split > 0 && split < args[i].length() - 1);
+                String name = args[i].substring(0, split);
+                require(!inputs.containsKey(name));
+                inputs.put(name, open(args[i].substring(split + 1)));
+            }
+            RasterOperations.calc(args[2], inputs).write(Path.of(args[1]), writeOptions(args, i));
+        }
+        return "written=" + args[1];
     }
 
     private static String mosaic(String[] args) throws IOException {

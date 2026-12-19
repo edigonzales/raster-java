@@ -73,8 +73,8 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
     }
 
     @Override
-    RasterReader reader() {
-        return this;
+    List<RasterReader> readers() {
+        return List.of(this);
     }
 
     void checkOpen() throws IOException {

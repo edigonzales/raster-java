@@ -70,6 +70,12 @@ class ReadRaster {
 
     private static boolean operation(String[] args) throws IOException {
         switch (args[0]) {
+            case "--calc" -> {
+                try (var a = open(args[2]); var b = open(args[3])) {
+                    RasterOperations.calc(args[4], java.util.Map.of("DOM", a, "DTM", b))
+                            .write(Path.of(args[1]), operationOptions());
+                }
+            }
             case "--mosaic" -> RasterOperations.mosaic(List.of(Path.of(args[2]), Path.of(args[3])),
                     Path.of(args[1]), operationOptions(), OptionalDouble.of(-42), 3);
             case "--sample-world" -> {

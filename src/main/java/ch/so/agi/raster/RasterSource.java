@@ -1,16 +1,17 @@
 package ch.so.agi.raster;
 
 import java.io.IOException;
+import java.util.List;
 
 /**
  * A reader or a lazy view of its pixels. Independent windows can be read
- * concurrently. The caller keeps the original reader open and its contents
+ * concurrently. The caller keeps the original readers open and their contents
  * stable until all reads and writes have completed.
  */
 public abstract sealed class RasterSource permits RasterReader, RasterOperations.Result {
     RasterSource() {}
 
-    abstract RasterReader reader();
+    abstract List<RasterReader> readers();
 
     /** {@return immutable full-resolution metadata, available even after close} */
     public abstract RasterMetadata metadata();

@@ -1,9 +1,8 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R7.5 ist auf der JVM unter macOS ARM64 mit lokalen Maven-Snapshots
-abgenommen. Die letzte Native-Abnahme erfolgte für R7.2. Java-API und CLI
-unterstützen parallele Mosaike und drei ZSTD-Stufen. R8 ist die nächste
-Etappe. R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
+**Stand** — R8 ist auf JVM und Native Image unter macOS ARM64 mit lokalen
+Maven-Snapshots abgenommen. Java-API und CLI unterstützen Rasterformeln.
+R9 ist die nächste Etappe. R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
 Die Veröffentlichung der neuen Stände von CRS Java und Raster Java steht aus.
@@ -48,12 +47,32 @@ den Katalog. Aircompressor 2.0.3 liest ZSTD und schreibt die Standardstufe.
 | [R7.3](#r73--zstd-performance) | Schnellere ZSTD-Ausgabe mit begrenztem Speicher für Java-API und CLI. |
 | [R7.4](#r74--adaptive-zstd-kompression) | Bits bündeln, Literale mit Huffman kodieren und Nullfolgen erkennen. |
 | [R7.5](#r75--float32-und-zstd-lesen) | Float32-Predictor beschleunigen, kleine ZSTD-Blöcke direkt dekodieren und Arbeitspuffer wiederverwenden. |
-| R8 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
-| R9 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
+| [R8](#r8--rasterrechner) | Pixelweise Formeln in Java und CLI. |
+| [R9](#r9--jpeg-und-ycbcr) | JPEG für RGB-Orthofotos lesen und schreiben. |
+| R10 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
+| R11 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
-Umfang und Abnahme von R8 und R9 werden vor dem jeweiligen Auftrag
+Umfang und Abnahme von R10 und R11 werden vor dem jeweiligen Auftrag
 konkretisiert. Änderungen an den Verbraucherprojekten benötigen einen
 ausdrücklichen Auftrag.
+
+## R8 – Rasterrechner
+
+- Eine gemeinsame Formelsprache für Java und CLI ohne neue Abhängigkeit.
+  Deckungsgleiche Eingaben fensterweise zu einem Float64-Band mit NaN
+  verarbeiten. Verkettete Sichten und Schutz aller Quellen erhalten.
+- Arithmetik, Bandwahl, Bedingungen, NoData, falsche Grids, CRS, parallele
+  Fenster und COG-Ausgaben mit JVM, Native und GDAL prüfen.
+
+## R9 – JPEG und YCbCr
+
+- Baseline-JPEG für dreikanalige UInt8-Orthofotos in reinem Java.
+  RGB und YCbCr lesen, explizit mit YCbCr 4:2:0 schreiben.
+- Gemeinsame JPEG-Tabellen, Randkacheln, Farbabweichungen und jede
+  Overview mit GDAL prüfen. SWISSIMAGE zusätzlich per HTTP lesen.
+
+Interne Masken, LERC, PackBits und ASCII Grid bleiben mögliche spätere
+Erweiterungen ohne Etappenzuteilung.
 
 ## R7.5 – Float32 und ZSTD lesen
 
@@ -277,7 +296,7 @@ bleiben in dieser Etappe unverändert.
   ohne Konfiguration aus der Raster-CLI.
 - Prüfe die folgenden Anwendungsfälle mit kleinen externen Beispielen.
   Halte Referenzstände, Wertevergleiche, Abweichungen und offene Aufgaben
-  je Verbraucher fest. Die vollständigen Integrationen folgen in R6, R8 und R9.
+  je Verbraucher fest. Die vollständigen Integrationen folgen in R6, R10 und R11.
 
 | Verbraucher | Nachweis in R5.2 | Grenze der späteren Integration |
 |---|---|---|

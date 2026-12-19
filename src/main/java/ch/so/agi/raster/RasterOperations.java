@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -40,21 +41,25 @@ public final class RasterOperations {
 
     private RasterOperations() {}
 
-    /** A read-only result backed by the caller's open source reader. */
+    /** A read-only result backed by the caller's open source readers. */
     public static final class Result extends RasterSource {
         private final RasterMetadata metadata;
-        private final RasterReader source;
+        private final List<RasterReader> readers;
         private final RasterWriter.Tiles tiles;
 
         private Result(RasterMetadata metadata, RasterSource source, RasterWriter.Tiles tiles) {
+            this(metadata, source.readers(), tiles);
+        }
+
+        private Result(RasterMetadata metadata, List<RasterReader> readers, RasterWriter.Tiles tiles) {
             this.metadata = metadata;
-            this.source = source.reader();
+            this.readers = readers;
             this.tiles = tiles;
         }
 
         @Override
-        RasterReader reader() {
-            return source;
+        List<RasterReader> readers() {
+            return readers;
         }
 
         @Override
@@ -65,7 +70,7 @@ public final class RasterOperations {
         @Override
         public RasterSamples readBands(int column, int row, int width, int height) throws IOException {
             new Window(column, row, width, height).checkInside(metadata.width(), metadata.height());
-            source.checkOpen();
+            for (var reader : readers) reader.checkOpen();
             return tiles.read(column, row, width, height);
         }
 
@@ -79,6 +84,83 @@ public final class RasterOperations {
         public void write(Path target, RasterWriter.Options options) throws IOException {
             RasterWriter.write(target, this, options);
         }
+    }
+
+    /**
+     * Evaluates a pixel formula such as {@code max(0, DOM - DTM)} on coincident grids.
+     * Names select raw band zero by default, {@code A[2]} selects the third band.
+     * Arithmetic propagates invalid samples and nonfinite results as NaN. Use
+     * {@code if(isNoData(A), B, A)} to substitute values. The first referenced
+     * input supplies horizontal georeferencing. No units or height datum are inferred.
+     * Keep all readers open and stable. Concurrent reads allocate independent input
+     * windows and one output array per request.
+     * @param expression case-sensitive formula, up to 128 operands and operators combined
+     * @param inputs named readers or views, all referenced in the expression
+     * @return lazy single-band Float64 view with NaN NoData
+     * @throws IllegalArgumentException for invalid expressions, grids, bands or CRS
+     * @throws IOException if loading CRS definitions or constructing GeoKeys fails
+     */
+    public static Result calc(String expression, Map<String, ? extends RasterSource> inputs) throws IOException {
+        var formula = new RasterFormula(expression, inputs);
+        var sources = formula.sources();
+        var first = sources.getFirst().metadata();
+        var catalog = CrsCatalog.load();
+        var horizontal = catalog.identify(first.geoKeys());
+        var vertical = horizontal.verticalDeclared() ? horizontal : null;
+        for (int i = 1; i < sources.size(); i++) {
+            var data = sources.get(i).metadata();
+            if (first.width() != data.width() || first.height() != data.height()
+                    || first.rasterType() != data.rasterType()
+                    || !samePixels(first.geoReference(), data.geoReference())) {
+                throw new IllegalArgumentException("Different pixel grids. Use align or clip before calc");
+            }
+            if (first.geoReference().isPresent()
+                    || !first.geoKeys().entries().isEmpty() || !data.geoKeys().entries().isEmpty()) {
+                var current = catalog.identify(data.geoKeys());
+                requireCompatible(horizontal.compare(current));
+                if (current.verticalDeclared()) {
+                    if (vertical != null) requireCompatible(vertical.compare(current));
+                    vertical = current;
+                }
+            }
+        }
+        var reference = first.geoReference().map(g -> new RasterMetadata.GeoReference(
+                g.west(), g.north(), g.east(), g.south(), g.stepX(), g.stepY()));
+        var output = new RasterMetadata(first.width(), first.height(), SampleType.Float64, 1,
+                RasterMetadata.Alpha.NONE, horizontalKeys(first.geoKeys()), first.rasterType(), reference,
+                OptionalDouble.of(Double.NaN), List.of(RasterMetadata.BandMetadata.EMPTY));
+        var readers = sources.stream().flatMap(s -> s.readers().stream()).distinct().toList();
+        return new Result(output, readers, formula);
+    }
+
+    private static boolean samePixels(Optional<RasterMetadata.GeoReference> a, Optional<RasterMetadata.GeoReference> b) {
+        if (a.isEmpty() || b.isEmpty()) return a.isEmpty() && b.isEmpty();
+        var x = a.get();
+        var y = b.get();
+        return x.west() == y.west() && x.north() == y.north()
+                && x.stepX() == y.stepX() && x.stepY() == y.stepY();
+    }
+
+    private static GeoKeys horizontalKeys(GeoKeys keys) throws IOException {
+        short[] directory = keys.sortedDirectoryValues();
+        if (directory.length == 0) return keys;
+        int end = 4 + 4 * Short.toUnsignedInt(directory[3]);
+        int target = 4;
+        for (int pos = 4; pos < end; pos += 4) {
+            int id = Short.toUnsignedInt(directory[pos]);
+            if (id >= 4096 && id <= 4099) continue;
+            System.arraycopy(directory, pos, directory, target, 4);
+            target += 4;
+        }
+        if (target == end) return keys;
+        // Relocate out-of-line SHORT parameters after removing the vertical entries.
+        directory[3] = (short) (target / 4 - 1);
+        for (int pos = 4; pos < target; pos += 4) {
+            if (Short.toUnsignedInt(directory[pos + 1]) == GeoKeys.DIRECTORY) directory[pos + 3] -= end - target;
+        }
+        System.arraycopy(directory, end, directory, target, directory.length - end);
+        return GeoKeys.of(Arrays.copyOf(directory, directory.length - end + target),
+                keys.parameterValues(), keys.asciiValues());
     }
 
     /**

@@ -1159,6 +1159,37 @@ def verify_mosaic(root, producers):
     print("Parallel mosaic: GDAL VRT, Float64, PixelIsPoint, COG masks and values at every level")
 
 
+def verify_calc(root, producers):
+    grid = (2607000, 1, 0, 1229000, 0, -1)
+    dom, dtm = root / "dom.tif", root / "dtm.tif"
+    operation_grid(dom, 17, 2, grid, values=[101.5, 81, -9999, 150] * 8 + [10, 22], no_data=-9999)
+    operation_grid(dtm, 17, 2, grid, gdal.GDT_UInt32, [100, 90, 110, 999] * 8 + [6, 21], 999)
+    formula = "max(0, DOM - DTM)"
+    with serve_ranges(root) as (port, ranges):
+        url = f"http://127.0.0.1:{port}/{dtm.name}"
+        for i, producer in enumerate(producers):
+            target = root / f"calculated-{i}.tif"
+            if isinstance(producer, list):
+                subprocess.run([*producer, "--calc", target, dom, url, formula], check=True)
+            else:
+                run(producer, "calc", target, formula, f"DOM={dom}", f"DTM={url}", "--cog", "--tile", "16,16")
+                reject(producer, "Unknown raster", "calc", target, "X", f"DOM={dom}", "--replace")
+            ds = gdal.Open(str(target))
+            assert ds.GetGeoTransform() == grid and ds.GetSpatialRef().IsSame(crs(2056))
+            band = ds.GetRasterBand(1)
+            assert ds.RasterCount == 1 and band.DataType == gdal.GDT_Float64
+            assert band.GetScale() is None and band.GetOffset() is None and not band.GetDescription()
+            assert math.isnan(band.GetNoDataValue()) and band.GetOverviewCount() == 1
+            expected = [1.5, 0, math.nan, math.nan] * 8 + [4, 1]
+            for level, values in [(band, expected), (band.GetOverview(0), expected[:17:2])]:
+                assert math.isnan(level.GetNoDataValue())
+                for a, b in zip(struct.unpack(f"={len(values)}d", level.ReadRaster()), values):
+                    assert a == b or math.isnan(a) and math.isnan(b)
+                assert level.GetMaskBand().ReadRaster() == bytes(0 if math.isnan(x) else 255 for x in values)
+        assert ranges
+    print("calc: local DOM minus HTTP DTM, raw values, NoData and overview")
+
+
 def verify_operations(root, cli_paths, java21, classpath):
     jar = [java21, "-cp", classpath, JAVA_SOURCE]
     producers = (*cli_paths, jar)
@@ -1425,6 +1456,7 @@ def main():
         verify_writer(root, cli_paths, args.java21, classpath)
         verify_mosaic(root, producers)
         verify_operations(root, cli_paths, args.java21, classpath)
+        verify_calc(root, producers)
 
 
 if __name__ == "__main__":

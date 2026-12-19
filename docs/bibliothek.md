@@ -338,6 +338,47 @@ braucht der Aufruf einen darstellbaren Sentinel. Eine Kollision eines
 gültigen Ergebnisses mit diesem Sentinel führt zum Fehler. RGB/RGBA
 unterstützen Clip und Nearest.
 
+## Rasterrechner
+
+`RasterOperations.calc` verbindet Reader und berechnete Sichten auf dem
+gleichen Pixelgitter. Mit den Imports aus `HeightRaster` kannst du die
+Höhe über Grund ohne Zwischendatei berechnen.
+
+```java
+try (var dom = RasterReader.open(Path.of("dom.tif"));
+     var dtm = RasterReader.open(Path.of("dtm.tif"))) {
+    var height = RasterOperations.calc("max(0, DOM - DTM)", Map.of("DOM", dom, "DTM", dtm));
+    height.write(Path.of("ndom.tif"), RasterWriter.Options.DEFAULT);
+}
+```
+
+- Verwende alle übergebenen Namen. Sie unterscheiden Gross- und
+  Kleinschreibung. Verwende für portable Namen ASCII-Buchstaben,
+  Unterstriche und ab der zweiten Stelle auch Ziffern. `A` entspricht `A[0]`.
+- Die Formel erlaubt Dezimalzahlen mit Punkt und Exponent sowie bis zu
+  128 Operanden und Operatoren zusammen und 128 Verschachtelungsstufen.
+  Potenz `^` bindet rechts und vor unärem Vorzeichen und `!`. Danach folgen
+  `* / %`, `+ -`, die Vergleiche `== != < <= > >=`, `&&` und `||`.
+  Null ist falsch, jeder andere gültige Wert wahr. Logik und Vergleiche
+  ergeben 0 oder 1.
+- Funktionen mit einem Argument sind `abs`, `sqrt`, `log` (natürlich),
+  `exp`, `round` (zur geraden Zahl bei Gleichstand), `floor`, `ceil`,
+  `sin`, `cos` und `tan` (Bogenmass). `min`, `max` und `pow` nehmen zwei.
+- Berechnet werden Rohwerte in Float64. NoData, NaN und unendliche
+  Zwischenwerte propagieren als NaN, auch bei Vergleichen und Logik.
+  `nodata()` erzeugt NaN. `if(isNoData(A), B, A)` füllt Lücken aus B.
+  `if` wertet pro Pixel nur den gewählten Zweig aus. Eine ungültige
+  Bedingung ergibt NaN. Lesefehler brechen die Operation ab.
+- Abmessungen, Ursprung, Schritte und Pixelkonvention müssen übereinstimmen.
+  Für mehrere georeferenzierte Quellen gilt die CRS-Prüfung wie bei
+  `align`. Reine Pixelraster ohne CRS lassen sich untereinander kombinieren.
+  Richte abweichende Grids vorher mit `align` oder `clip` aus.
+- Das erste in der Formel verwendete Raster liefert das horizontale Grid.
+  Das neue Band übernimmt keine Bandeigenschaften, Höhenreferenz oder Z-Abbildung.
+  Halte sämtliche Reader bis zum Ende offen und unverändert. Jedes parallel
+  lesbare Fenster benötigt die Bänder jeder Quelle und ein Ergebnisarray.
+  Der Writer schützt alle lokalen Eingaben auch bei verketteten Operationen.
+
 ## Mosaik
 
 `RasterOperations.mosaic` schreibt die rechteckige Gesamtausdehnung der

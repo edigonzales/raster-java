@@ -3368,3 +3368,49 @@ UTF-8, lokale Links und Anker, Skill-Verweise und Frontmatter mit
 Temporäre Raster, fremde Quellen, Binaries und Versuchscode entfernt.
 R7.5 auf der JVM unter macOS ARM64 abgenommen. Linux und Native
 sind für diesen Stand ungeprüft.
+
+## R8 – Rasterrechner (20.12.2026)
+
+Eigener Branch `codex/r8-r9` ab `dd1026e`, anfangs Index und Baum sauber.
+Die Integrationen wechseln auf R10 und R11. Keine Änderung an Verbrauchern.
+`calc` parst einmal und liest pro Fenster jede benutzte Sicht einmal mit
+allen Bändern. Der Speicherbedarf wächst mit Fensterfläche und Bandzahl.
+Die Tiefe und Anzahl der Ausdrucksknoten begrenzen die Rekursion.
+Höhen-GeoKeys und Z-Abbildung entfallen, da etwa eine Differenz keine
+absolute Höhe ergibt.
+
+macOS ARM64, GraalVM 25.0.4.1.1, Temurin 21.0.10 und GDAL 3.13.3 aus
+QGIS wie unter R0. Lokales Maven-Repository wie R7. Mit
+`./gradlew dependencies --configuration runtimeClasspath` unverändert
+CRS Java 0.1.0-SNAPSHOT und Aircompressor 2.0.3. Erste Testkompilierung
+wegen falschem Zugriff auf den vertikalen EPSG-Code korrigiert.
+`./gradlew clean check`, `./gradlew installDist javadoc` und
+`./gradlew nativeCompile` bestanden. Bekannte Unsafe-Warnung bei ZSTD.
+
+Externer HeightRaster-Verbraucher in einem temporären Verzeichnis mit
+den installierten JARs. `javac -cp "lib/*" HeightRaster.java` und
+`java -cp ".:lib/*" HeightRaster demo.tif max.tif` (Java 21), danach
+`native-image -Ob --no-fallback -cp ".:lib/*" -o demo HeightRaster`
+und `./demo native.tif nmax.tif` ohne Zusatzkonfiguration. EPSG:2056,
+ZSTD-COG, 606,25 und berechnete 603,25 bestätigt, Max-Ausgaben mit
+`cmp` gleich. `jdeps` ohne java.desktop, `otool -L` nur Systembibliotheken.
+
+Beide gebauten CLIs mit den README-Formeln und Beispieldaten geprüft.
+60625 cm, Differenz 0 und NaN. GDAL bestätigte COG-Struktur, Extremwerte
+und Masken aller Stufen. Fünf zusätzliche BigTIFF-Formeln mit
+`gdalpython algebra.py` gegen analytische Werte geprüft, darunter
+Unendlichkeit, NaN, numerisches NoData, Potenzen, Rundung und Logik.
+
+`./gradlew nativeTest` bestanden, JVM und Native je 95 Tests. Vollständiger
+Lauf von `src/test/reference/verify.py` gemäss Entwicklung mit dem
+Java-21-JAR und beiden CLIs bestanden, einschliesslich lokalem DOM
+minus HTTP-DTM, NoData und Overview, HTTPS und BigTIFF über 4 GiB.
+`python3 /tmp/r7-mosaic/docs.py`, `git diff --check` und
+`git diff --cached --check` bestanden. Linux-CI hier nicht ausgeführt.
+
+Unabhängiger Review von `7e0b67b5` mit eigenen GDAL-Prüfungen beider
+CLIs ohne relevante Beanstandungen. Optionaler Hinweis zur Annahme
+einzelner weiterer Buchstaben in Namen, ASCII als portable Schreibweise
+dokumentiert. Anschliessender Vereinfachungsreview am selben Baum
+ohne offene Befunde. Ein Parser, bestehende Result- und Writer-Pfade,
+keine zusätzliche öffentliche Abstraktion. R8 lokal abgenommen.

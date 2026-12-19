@@ -3,7 +3,7 @@
 Mit Raster Java liest, verarbeitest und schreibst du numerische Georaster
 als TIFF, GeoTIFF, BigTIFF und Cloud Optimized GeoTIFF (COG). Über die
 [Java-API](#java-bibliothek) und die [Kommandozeile](#kommandozeile)
-kannst du Werte abfragen, Raster zuschneiden, auf ein gemeinsames
+kannst du Werte abfragen, Formeln auswerten, Raster zuschneiden, auf ein gemeinsames
 Pixelraster ausrichten und lokale Kacheln zu einem Mosaik zusammenfügen.
 Die übrigen Rasterbefehle lesen lokale Dateien und HTTP(S)-URLs.
 
@@ -227,9 +227,26 @@ Prozessoren. Du kannst auch mehr anfordern. Der Speicherbedarf hängt von
 Kachelgrösse, Bandzahl, parallelen Aufgaben und Anzahl der Dateien ab.
 Die [Java-API](docs/bibliothek.md#mosaik) beschreibt Grenzen und Farbwerte.
 
+### Mit Rasterwerten rechnen
+
+`calc` wertet pro Pixel eine Formel aus. Das erste Beispiel wandelt das
+Höhenband der Beispieldatei von Metern in Zentimeter um. Das zweite
+berechnet die Höhe über Grund aus einem Oberflächenmodell und einem
+Geländemodell auf demselben Grid.
+
+```sh
+./bin/raster calc cm.tif 'A[0] * 100' A=heights.tif
+./bin/raster calc ndom.tif 'max(0, DOM - DTM)' DOM=dom.tif DTM=dtm.tif --cog --compression zstd
+```
+
+Jeder Name steht für eine lokale Datei oder HTTP(S)-URL. Bandnummern
+beginnen bei 0. Ohne Index gilt Band 0. Das Ergebnis hat ein Float64-Band
+mit NaN für ungültige Werte. Die [Formelsprache](docs/bibliothek.md#rasterrechner)
+ist in Java und CLI identisch.
+
 ### Gemeinsame Schreiboptionen
 
-Diese Optionen gelten für `translate`, `clip`, `align` und `mosaic`.
+Diese Optionen gelten für `translate`, `clip`, `align`, `calc` und `mosaic`.
 
 | Option | Werte und Bedeutung | Standard |
 |---|---|---|
