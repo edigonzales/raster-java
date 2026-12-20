@@ -1,0 +1,50 @@
+[[recipe-clip]]
+= Remove a two-cell border
+
+Use the outputs already produced by <<recipe-create,HeightRaster>>.
+The <<alignment,clip view>> starts at (2,2) and retains both bands.
+The program passes it directly to three alignments before saving the clip for inspection.
+
+[source,java]
+----
+include::../../../examples/writing/HeightRaster.java[tag=align,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+$raster clip build/heights.tif build/clip-cli.tif --window 2,2,66,34
+$raster clip build/heights.tif build/bounds-cli.tif --bounds 2600002,1199964,2600068,1199998
+----
+
+.The original plane and its interior.
+image::operations/clip.png[The missing corner disappears after clipping.,width=100%]
+
+Both selections return 66 × 34 cells. Their upper left height is 606.25 m.
+
+[[recipe-align]]
+== Compare resampling methods
+
+How should four fine cells contribute to one coarse cell?
+Use the 33 × 17 target from <<recipe-clip,the previous example>>.
+The CLI takes its grid from the generated maxima file.
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+for method in nearest bilinear max; do
+  $raster align build/clip-cli.tif build/maxima.tif "build/$method-cli.tif" "$method"
+done
+----
+
+.Two interpretations of the same target centre.
+image::operations/align.png[Both planes have the same extent with a small difference in height.,width=100%]
+
+The first centre falls on the internal corner. Nearest selects the southeast cell at 609.25 m.
+Bilinear gives equal weight to all four and returns 607.75 m.
+
+.Greatest raw sample within each coarse cell.
+image::operations/max.png[The coarse maximum preserves the high side of each two-by-two block.,width=100%]
+
+Max also gives 609.25 m here because the plane rises to the southeast.
+Band 1 has maximum count 4 in that block.

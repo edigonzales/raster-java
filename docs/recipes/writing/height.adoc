@@ -1,0 +1,30 @@
+[[recipe-create]]
+= Create an elevation model with a count band
+
+How many measurements support each height? Generate a 70 × 38 grid with 1 m pixels,
+EPSG 2056 and vertical EPSG 5728. The first band rises by 1 m per column and 2 m per row.
+The second cycles from one to four. Its unit is dimensionless. Both have a missing 2 × 2 corner.
+The program writes its <<writing,computed tiles>> under `build/` (the `dir` argument) and prepares the alignment examples too.
+
+[source,bash]
+----
+java -cp 'build/install/raster/lib/*' examples/writing/HeightRaster.java
+----
+
+[source,java]
+----
+include::../../../examples/writing/HeightRaster.java[tag=create,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+$raster info build/heights.tif
+$raster sample build/heights.tif --col 2 --row 2 --band 1
+----
+
+.Two bands on the same grid.
+image::writing/create.png[Height rises towards the southeast while counts repeat in vertical stripes.,width=100%]
+
+At column 2 and row 2 the height is 606.25 m and the count is 3. The Float64 COG uses
+16 × 16 tiles, ZSTD and floating-point predictor 3. The smallest level measures 9 × 5.

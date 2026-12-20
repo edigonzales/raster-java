@@ -1,0 +1,41 @@
+[[grid]]
+= Grids and coordinate systems
+
+For north-up GeoTIFF, the reader accepts pixel scale with a tie point or a model matrix.
+Rotation, shear and contradictory grids are rejected. TIFFs without a grid support pixel operations.
+`RasterGrid.from(metadata)` normalises PixelIsArea and PixelIsPoint to outer corners.
+X increases eastwards and Y decreases southwards. The west and north edges belong to the grid,
+the east and south edges lie outside. An internal boundary belongs to the eastern or southern cell.
+
+Use `centerX` and `centerY` for the half-step offset. Centres must differ from both edges.
+A multi-cell axis needs at least two floating-point spacings at the coarser end.
+At exactly two spacings the origin must lie on that lattice.
+`RasterOperations.sample` returns the containing cell's raw value as an OptionalDouble.
+Outside the grid, masked, non-finite and NoData samples yield an empty result.
+The overload with a catalogue and LAS WKT also checks compatibility.
+See <<recipe-location,locating a survey point>>.
+
+[[crs]]
+== Identify a CRS
+
+GeoKeys retain SHORT, DOUBLE and ASCII values and explicit horizontal, vertical and base codes.
+Reading a file requires no catalogue. `GeoKeys.projected` checks the numeric range.
+The caller supplies the correct horizontal and optional vertical codes.
+No operation reprojects coordinates.
+
+`CrsCatalog.load()` includes EPSG 2056, 21781, 4326, 3857, 25832, 5728 and 5729.
+Use `resolve` for axes and units, `identify` for GeoKeys or WKT and `compare` for compatibility.
+WKT1 and WKT2 identification checks supported datums, projections, parameters, axes and units.
+The identity retains the original WKT even for unknown definitions. Use `verticalDeclared()`
+and `bothVerticalDeclared()` to distinguish missing vertical information from unknown definitions.
+
+`compare-crs` reports horizontal and vertical MATCH, DIFFERENT or UNKNOWN independently.
+Conflicting base definitions, unverified parameters and incompatible units can give UNKNOWN.
+For EPSG 4326 the catalogue checks GDAL ellipsoid keys 2057 and 2059.
+Longitude-first WKT and the LV03 Oblique_Mercator variant with a datum shift can remain unknown.
+
+`crs` and `compare-crs` accept an extra UTF-8 TSV via `--catalog`.
+Each line contains a unique EPSG code, PROJECTED, GEOGRAPHIC or VERTICAL type, unit,
+comma-separated axis directions, name and one or more complete WKT definitions, separated by tabs.
+Use `#` at the start of a comment line. The embedded catalogue uses the EPSG Geodetic
+Parameter Dataset 12.029, owned by IOGP. See https://epsg.org/terms-of-use.html[EPSG terms].

@@ -61,18 +61,18 @@ export ORG_GRADLE_PROJECT_sogeoSnapshotsUrl="$(mktemp -d)"
 ./gradlew clean check installDist
 ```
 
-Raster Java schreibt alle drei [ZSTD-Stufen](bibliothek.md#zstd-stufen)
+Raster Java schreibt alle drei [ZSTD-Stufen](writing/rasters.adoc#zstd)
 mit eigenen Encodern. Bis zur Leistungsauswertung bleibt
 `io.airlift:aircompressor:2.0.3` (Apache-2.0) samt Lizenz und Notices
 in der Distribution.
 
 Der eigene Decoder liest alle ZSTD-Blöcke. Bei grossen Strips und Tiles
-verwendet er ein gleitendes [Fenster](bibliothek.md#ressourcen-und-parallele-zugriffe).
+verwendet er ein gleitendes [Fenster](reading/rasters.adoc#resources).
 Er prüft genau einen Frame, die erwartete Ausgabelänge und eine
 vorhandene Prüfsumme vor der Rückgabe. Huffman- und FSE-Tabellen
 sowie Rückverweise gelten nur innerhalb desselben Frames.
 
-Die [schnellen Schreibstufen](bibliothek.md#zstd-stufen) verwenden
+Die [schnellen Schreibstufen](writing/rasters.adoc#zstd) verwenden
 JDK-Arrays und einen eigenen Encoder nach
 [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html).
 Er schreibt Blöcke bis 64 KiB. Für Literale stehen drei feste

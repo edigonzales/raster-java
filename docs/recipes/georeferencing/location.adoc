@@ -1,0 +1,31 @@
+[[recipe-location]]
+= Locate a cell in Solothurn
+
+Which side of the 450 m contour contains the centre sample?
+Use the checked-in swissALTI3D 2025 crop from tile 2607-1228 (©swisstopo).
+Its 290 × 242 pixels cover 145 × 121 m. Use the <<grid,grid centres>> in metres
+and <<crs,resolve the horizontal code>> independently of the sample value.
+
+[source,bash]
+----
+java -cp 'build/install/raster/lib/*' examples/georeferencing/Coordinates.java
+----
+
+[source,java]
+----
+include::../../../examples/georeferencing/Coordinates.java[tag=coordinates,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+$raster crs EPSG:2056
+$raster sample-world examples/fixtures/solothurn.tif --xy 2607622.75,1228789.25
+$raster calc build/low-cli.tif 'A < 450' A=examples/fixtures/solothurn.tif
+----
+
+.Elevation and the below-threshold class (©swisstopo).
+image::georeferencing/location.png[The marked centre sample lies above the threshold. Yellow pixels are below 450 m.,width=100%]
+
+Column 145 and row 121 have centre coordinates (2607622.75, 1228789.25) in EPSG 2056.
+The height is 451.1485 m, so the class is 0. See <<recipe-fill,the Java classification>>.

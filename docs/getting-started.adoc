@@ -1,0 +1,68 @@
+[[getting-started]]
+= Getting started
+
+Use Raster Java to read a small window from a large GeoTIFF, combine rasters on a common grid
+or write a computed surface one tile at a time. The Java API and the `raster` command work
+with numerical samples. No GIS installation is required.
+
+Build from the repository root with JDK 25. The JAR and installed CLI run on Java 21 or later.
+Use a JDK to launch the source examples. The commands below assume a POSIX shell.
+
+[source,bash]
+----
+./gradlew check installDist
+build/install/raster/bin/raster --help
+----
+
+Start by <<recipe-create,creating a two-band elevation model>>.
+Then <<recipe-windows,inspect four cells>> or go straight to the independent
+<<recipe-location,Solothurn example>>. Run each preparation program once after a clean build.
+The examples use `dir` for the `build/` directory. Move previous outputs away before repeating a run. Java and CLI outputs have separate names.
+Run `./gradlew docImages` to reproduce all figures in a temporary workspace.
+Use the same JDK and system fonts for byte-identical images.
+
+== Use the library in another project
+
+Add the https://jars.sogeo.services/snapshots[SOGEO snapshot repository] to the repositories
+of your Gradle or Maven build. Keep Maven Central for transitive dependencies.
+For Gradle with Groovy DSL use the following dependency.
+
+[source,groovy]
+----
+dependencies {
+    implementation 'ch.so.agi:raster-java:0.1.0-SNAPSHOT'
+}
+----
+
+For Maven enable snapshots on the repository and add this dependency.
+
+[source,xml]
+----
+<dependency>
+  <groupId>ch.so.agi</groupId>
+  <artifactId>raster-java</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+</dependency>
+----
+
+[[migration]]
+== Updating an existing client
+
+Recompile clients against this snapshot. Import `GeoKeys` and `CrsCatalog` from
+`ch.so.agi.crs`. Use `CrsCatalog.Identity` in place of `WktIdentity`.
+Use `RasterMetadata.numeric(grid, type, noData, bands)` for computed grids or pass
+width and height instead of a grid for pixel-only data. The list determines the band count.
+Use `RasterMetadata.BandMetadata.EMPTY` for a band without annotations.
+
+Use `reader.storage()` and `overviewStorage(index)` for physical layout and
+`RasterWriter.Options` with `TiffCompression` for output. Include JPEG in exhaustive codec
+switches and the trailing `zstdLevel`, `jpegQuality` and `sparse` components in record patterns.
+Accept `RasterSource` for views, readers and virtual mosaics. Update exhaustive switches
+and rebuild version 1 indexes before reading them.
+
+Point cloud clients retain responsibility for point assignment, support masks, bounded
+prefetching and joint publication. Terrain clients manage expensive intermediate tiles
+when overview generation needs repeated reads. Hop adapters must translate centre transforms
+to outer corners and provide band windows. Keep serialisation, identity and operation chains
+in the plugin. Retain a suitable backend for reprojection, rotated images, palettes and
+unsupported JPEG variants.

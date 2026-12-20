@@ -1,0 +1,70 @@
+[[reading]]
+= Reading rasters
+
+Open a local `Path` or a public HTTP(S) `URI` with `RasterReader.open`.
+Use `info` to inspect dimensions, bands, compression, block layout and reduced images.
+Classic TIFF and BigTIFF can use either byte order, strips or tiles and interleaved
+or separate bands. BigTIFF offsets must fit in a signed Java long.
+Numerical bands share a type from UInt8, Int8, UInt16, Int16, UInt32, Int32, Float32 and Float64.
+Lossless UInt8 RGB and RGBA retain their channels and alpha declaration.
+JPEG returns decoded RGB. See <<jpeg,photographic data>>.
+
+[[windows]]
+== Pixel windows and samples
+
+Count columns rightwards and rows downwards from zero at the upper left.
+A window needs positive dimensions and must fit entirely inside the image.
+`readBand(band,x,y,w,h)` selects a zero-based band. `readBands(x,y,w,h)` returns
+all bands in pixel order, rows first. For local coordinates (i,j), band b is at
+`(j * w + i) * bandCount + b`. See <<recipe-windows,the four-cell example>>.
+
+Each result owns a mutable primitive array at the original precision.
+Use the matching accessor such as `floats()` or `doubles()`.
+For unsigned types the array contains the original bits and `value(index)` returns
+the unsigned value exactly as a double. `readFloat` reads the first Float32 band directly.
+Raw samples include masked values and sentinels. Check <<masks,validity>> before arithmetic.
+An absent `metadata().noData()` differs from an explicit NaN. Inspect `metadata().bands()`
+for description, scale, offset, unit and colour interpretation. Apply scale and offset
+explicitly after testing validity. A band unit can differ from the CRS unit.
+
+[[resources]]
+== Ownership and parallel reads
+
+Use try-with-resources for readers and mosaics. Independent and overlapping reads
+can run concurrently. Keep inputs unchanged and wait for all reads and writes before closing.
+Immutable metadata remains available afterwards. Each requested window must fit a Java
+array and the heap. Bound concurrency according to input windows, bands and working arrays.
+
+The reader checks block tables on open and offsets and byte counts of intersecting blocks
+before allocating a window. It validates compressed blocks through their end even for a
+one-pixel read. A single compressed strip can therefore require decoding the whole image.
+Corrupt input fails the read. Each ZSTD block contains one frame without a dictionary,
+with a window up to 8 MiB. A strip or tile can be larger. Concurrent reads use separate
+buffers. A reader retains at most one idle set of 512 KiB of data buffers plus small tables
+until close. Large outputs may additionally need a frame window and a 128 KiB block per worker.
+
+[[remote]]
+== Remote reads and overviews
+
+Supply a URL without credentials or fragment. Restrict allowed destinations in your application.
+The server must return identity byte ranges with HTTP 206. Redirects fail.
+HTTPS uses JDK certificate and host checks. The reader checks bounds, length and validators,
+using If-Range with strong ETags. Weak tags and modification times offer limited change detection.
+Reopen after a detected change. Each source caches up to 512 KiB in 4 KiB pages and combines
+adjacent misses up to 64 KiB. The default timeout is 15 seconds per attempt.
+Pass a Duration to `open` to change it. Timeouts and HTTP 502, 503 or 504 allow one retry.
+
+`overviews()` lists compatible internal images by decreasing pixel count.
+`readOverview` and `readOverviewBand` take a zero-based index and coordinates in that level.
+The outer bounds and pixel convention stay fixed even when rounding changes the step ratio.
+Use `--overview 0` for the first reduction in info, sample or stats.
+Omitting the option selects full resolution.
+
+[[statistics]]
+== Window statistics
+
+`stats` reports sample and NaN counts, minimum, maximum and arithmetic mean.
+By default NaNs are skipped, numeric sentinels and infinities participate and masking is ignored.
+All-NaN inputs yield NaN statistics. Summation uses compensation and falls back to BigDecimal
+on finite-sum overflow. Use `--valid-only` to exclude masked and invalid samples.
+Compare <<recipe-mask,the masked strip>> with <<recipe-windows,the unmasked window>>.

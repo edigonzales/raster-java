@@ -1,0 +1,22 @@
+import ch.so.agi.raster.*;
+import ch.so.agi.crs.CrsCatalog;
+import java.io.IOException;
+import java.nio.file.Path;
+
+public class Coordinates {
+    public static void main(String[] args) throws IOException {
+        run();
+    }
+
+    static void run() throws IOException {
+        // tag::coordinates[]
+        try (var reader = RasterReader.open(Path.of("examples/fixtures/solothurn.tif"))) {
+            var grid = RasterGrid.from(reader.metadata());
+            var crs = CrsCatalog.load().resolve(reader.metadata().horizontalEpsg().orElseThrow()).orElseThrow();
+            double x = grid.centerX(145), y = grid.centerY(121);
+            double z = RasterOperations.sample(reader, 0, x, y).orElseThrow();
+            System.out.println(crs.epsg() + " " + x + " " + y + " " + z);
+        }
+        // end::coordinates[]
+    }
+}

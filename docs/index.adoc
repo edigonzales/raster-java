@@ -1,0 +1,3 @@
+= Raster Java handbook
+
+include::master.adoc[]

@@ -1,0 +1,19 @@
+[[recipes]]
+= Recipes
+
+Run the examples from the repository root after <<getting-started,building the CLI>>.
+Grey cells are invalid. Colours saturate at the legend limits. Each panel fits its own extent.
+
+* <<recipe-create,Create an elevation model with a count band>>
+* <<recipe-windows,Read four cells and a reduced level>>
+* <<recipe-location,Locate a cell in Solothurn>>
+* <<recipe-mask,Mask the western strip>>
+** <<recipe-compression,Compare lossless profiles>>
+** <<recipe-jpeg,Inspect a JPEG colour channel>>
+* <<recipe-clip,Remove a two-cell border>>
+** <<recipe-align,Compare resampling methods>>
+* <<recipe-fill,Fill short gaps across a threshold>>
+** <<recipe-focal,Measure variation across a neighbourhood>>
+** <<recipe-smooth,Measure eastward change after smoothing>>
+* <<recipe-join,Merge two adjacent tiles>>
+** <<recipe-index,Read across the seam>>

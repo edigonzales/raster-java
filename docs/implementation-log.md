@@ -1029,7 +1029,7 @@ Ausgangsstand `f6a2934` auf `codex/r5-1-r5-2`, sauberer Index und Arbeitsbaum.
 `RasterMetadata.numeric` übernimmt Grid oder Pixelmasse und leitet die Bandzahl
 aus der Liste ab. `RasterReader.Storage` beschreibt die tatsächlichen TIFFs.
 Clip, Alignment und Writer verwenden `RasterSource` für Fenster und Zugriff
-auf den ursprünglichen Reader. Die [Migration](bibliothek.md#migration-auf-die-bibliotheks-api)
+auf den ursprünglichen Reader. Die [Migration](getting-started.adoc#migration)
 beschreibt die API-Brüche. Verbraucher-Repositories blieben unverändert.
 
 - macOS 27.0.1 ARM64, Oracle GraalVM 25.4.4.1.1, Temurin 21.0.10,
@@ -1142,7 +1142,7 @@ verfügbar.
 
 Ausgangsstand `f9ce312` mit sauberem Index und Arbeitsbaum.
 `git switch -c codex/readme-cli`. Das README erklärt Build, Java-Einstieg
-und alle neun CLI-Befehle. Details stehen in [Bibliothek](bibliothek.md)
+und alle neun CLI-Befehle. Details stehen in [Bibliothek](master.adoc)
 und [Entwicklung](entwicklung.md). Ausschliesslich Dokumentation geändert.
 
 - macOS ARM64, Temurin 25.0.5. `./gradlew build` und `./gradlew distZip`
@@ -5381,7 +5381,7 @@ Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
 `git switch -c codex/r985-profiles` ab `54c64dc` auf sauberem Stand.
 `RasterCompression.Profile` und `--profile` verwenden die festen
 Kandidaten und Kosten aus R9.8.4. Die Bewertung ist im
-[Handbuch](bibliothek.md#kompressionsprofile) beschrieben.
+[Handbuch](writing/rasters.adoc#compression) beschrieben.
 Die Zahlen sind Gewichtungen für verschiedene Zielsetzungen.
 `BALANCED` erhält das bisherige Verhalten. Die bestehenden APIs,
 die Standardkompression DEFLATE und das explizite JPEG bleiben erhalten.
@@ -5814,3 +5814,37 @@ Unabhängiger Review und anschliessender Vereinfachungsreview des
 Baums `50b28394` ohne offene Befunde. Sequenzen und Huffman-Codes nutzen dieselbe Bit-Ausgabe je Codierungsart ohne neue öffentliche Typen. Der Review prüfte zusätzlich 12’749 Frames gegen den alten Reader und BigTIFF über beide CLIs mit GDAL.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
 und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+
+## Englisches Raster-Handbuch (20.12.2026)
+
+Ausgangsstand `7789c33`, separater Worktree `codex/raster-handbook` ohne die
+laufenden R9.9.5-Änderungen. Biblios-Konfiguration, Bildgenerator und
+Gradle-Aufgabe nach Terrain Java `595a79c` (MIT, Stefan Ziegler, identischer
+Lizenztext). Solothurner Ausschnitt und Quellenangabe aus derselben Revision
+(©swisstopo). Bibliotheksreferenz ins Handbuch migriert.
+
+- macOS ARM64, Oracle GraalVM 25.4.4.1.1, `./gradlew clean check installDist nativeCompile nativeTest`
+  erfolgreich, je 124 JVM- und Native-Tests. `jar tf` und `jdeps --multi-release 21 --ignore-missing-deps --print-module-deps`
+  am Produkt-JAR ohne Beispielklassen oder java.desktop. Installierte Bibliotheken
+  raster-java und crs-java 0.1.0-SNAPSHOT sowie aircompressor 2.0.3.
+- QGIS-Python 3.12 mit GDAL 3.13.3, `src/test/reference/verify.py` gemäss
+  [Referenzabnahme](entwicklung.md#referenzabnahme) mit Temurin 21.0.10,
+  installiertem JAR und beiden CLIs einschliesslich HTTP(S), COG und BigTIFF erfolgreich.
+  Kein zusätzlicher öffentlicher COG- oder Linux-Lauf.
+- Alle Rezeptbefehle mit Java 21 und beiden CLIs in getrennten Verzeichnissen.
+  Nach Korrektur der Optionsreihenfolge bei `sample` je 27 CLI-TIFFs mit
+  GDAL gegen die Java-Ausgaben geprüft (Werte, Grid, Masken und CRS-Code).
+  Synthetische Werte und Filter am Kontrollpunkt zusätzlich mit NumPy geprüft.
+- Nach Einbindung der Bilder zweimal `./gradlew docImages` mit Temurin 25.0.5,
+  `shasum -c` bestätigte alle 18 PNGs. Lokaler Biblios-Build gemäss
+  [README](../README.md#handbuch) mit thoth-biblios-0.0.1-SNAPSHOT-all.jar.
+  Chromium zeigte 18 geladene Abbildungen, zwölf Java-Ausschnitte und
+  vollständige Sprungziele. Einstieg und Beispielgrafiken visuell geprüft.
+  UTF-8, lokale Links, Anker, Skill-Frontmatter und `git diff --cached --check` geprüft.
+
+Unabhängiger `review-change` und anschliessender `simplify-change` am
+unveränderten Baum `ca365281` ohne offene Befunde. Ein separates
+Beispiel-Source-Set und eine Gradle-Aufgabe genügen. Die Rezepte binden
+den ausführbaren Code direkt ein. Kein zusätzlicher Produktpfad.
+Bei einer späteren Integration mit R9.9.5 (`fa94f99`) Speicherangaben
+und Profile erneut abgleichen und die Kompressionsabbildung neu erzeugen.

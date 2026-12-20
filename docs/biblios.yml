@@ -1,0 +1,32 @@
+site:
+  title: Raster Java
+  default_language: en
+
+output:
+  dir: build/docs-site
+  clean: true
+
+ui:
+  theme: default
+  show_version_badge: false
+  show_edit_link: false
+  show_source_link: false
+  syntax_highlighting: prism
+  sidebar_toc_depth: 4
+  content_toc: off
+  content_section_numbers: on
+  content_section_number_depth: 3
+
+content:
+  sources:
+    - id: raster
+      display_name: Raster Java
+      url: https://github.com/edigonzales/raster-java.git
+      branches:
+        - name: main
+          display_version: Latest
+      start_path: docs
+      default_version: main
+      render_mode: single_page
+      master_file: master.adoc
+      sidebar_toc_numbers: on

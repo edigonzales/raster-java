@@ -1,0 +1,30 @@
+[[recipe-windows]]
+= Read four cells and a reduced level
+
+What mean elevation lies just beyond the missing corner?
+Use <<recipe-create,heights.tif>>. A <<windows,two-band window>> alternates heights and counts.
+Read every second value to average the four known valid heights.
+
+[source,bash]
+----
+java -cp 'build/install/raster/lib/*' examples/reading/Windows.java
+----
+
+[source,java]
+----
+include::../../../examples/reading/Windows.java[tag=windows,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+$raster stats build/heights.tif --window 2,2,2,2
+$raster info build/heights.tif --overview 0
+$raster sample build/heights.tif --col 1 --row 1 --overview 0
+----
+
+.Full resolution and the first nearest overview.
+image::reading/windows.png[The same plane sampled at 70 by 38 and 35 by 19 cells.,width=100%]
+
+The heights 606.25, 607.25, 608.25 and 609.25 m average 607.75 m.
+Overview cell (1,1) takes the upper left value, 606.25 m. See <<remote,level selection>>.

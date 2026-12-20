@@ -1,0 +1,26 @@
+[[alignment]]
+= Clipping and alignment
+
+`RasterOperations.clip` and `align` return readable views. Chain them before writing.
+Only requested windows are computed. Keep every underlying reader or mosaic open and unchanged
+until all parallel accesses finish. Closing a result leaves input ownership with the caller.
+
+A pixel Window retains raw samples and band metadata, including on pixel-only images.
+Bounds in source coordinates are clipped to the grid and include pixels with positive overlap.
+Empty intersections fail. The new outer corners must be representable. PixelIsPoint export
+fails if tie-point encoding would move the origin. See <<recipe-clip,removing a border>>.
+
+Alignment takes dimensions, corners and steps from the target grid. Pixel convention,
+band annotations, GeoKeys and units come from the source. The catalogue must confirm
+the horizontal match. When both inputs declare vertical systems, only MATCH is accepted.
+This vertical rule also applies to sampling with WKT. A missing vertical system is allowed.
+
+* Nearest selects the cell containing the target centre. Without sentinel substitution it retains invalid sample bits too.
+* Bilinear interpolates at pixel centres in Float64, renormalising positive weights across valid neighbours at edges and gaps.
+* Max takes the greatest valid raw value at original precision. Ratios must be integral and both origins on the coarse grid. Partially covered cells use available fine pixels.
+
+See <<recipe-align,the same plane at two resolutions>>. Scale, offset and Z mapping stay metadata
+even for negative scale. RGB and RGBA support clipping and nearest.
+Invalid numerical cells use the source sentinel, floating NaN or an explicit `--nodata` value.
+Integer gaps require a representable sentinel unless a mask blocks the entire pixel.
+A collision with a valid result fails.

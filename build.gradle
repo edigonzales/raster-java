@@ -82,3 +82,20 @@ graalvmNative {
         }
     }
 }
+
+sourceSets {
+    examples {
+        java.srcDir 'examples'
+        compileClasspath += sourceSets.main.runtimeClasspath
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+    }
+}
+
+tasks.register('docImages', JavaExec) {
+    group = 'documentation'
+    description = 'Run the examples and regenerate the handbook figures.'
+    classpath = sourceSets.examples.runtimeClasspath
+    mainClass = 'DocImages'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    systemProperty 'java.awt.headless', 'true'
+}
