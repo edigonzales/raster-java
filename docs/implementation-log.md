@@ -5553,3 +5553,102 @@ stimmten bytegenau mit den im Job erzeugten Dateien überein.
 Unabhängiger Review und anschliessender Vereinfachungsreview am
 Baum `11bd09e3` ohne offene Befunde. `python3 /tmp/r7-mosaic/docs.py`,
 `git diff --check` und `git diff --cached --check` bestanden.
+
+## R9.9.1 – Referenz und Baseline (20.12.2026)
+
+`git switch -c codex/r991-zstd-baseline` ab `1f6b247` auf sauberem Stand.
+Messverzeichnis `D=/tmp/r99-1f6b247`. Die mit `cp -R` gesicherte
+Distribution unter `static/base` enthält die drei Laufzeit-JARs
+von R9.8.5. Seit der letzten Abnahme änderte sich nur die Dokumentation.
+Kein neuer Produktcode. Für den Vergleich gelten die Tools und der
+lokale CRS-Snapshot von R9.8.5.
+
+`javac --release 21` und `Legacy` erzeugten aus 32 × 32 UInt8-Werten
+die bisherigen ZSTD-Frames. Stufen 1 und 2 waren hier bytegleich.
+`gdalpython` erzeugte zusätzlich GDAL-Stufe 9 und libzstd 1.5.7 Stufe 1.
+Vier verschiedene Frames sind im Reader-Test mit analytischer Erwartung
+archiviert. Python mit `hashlib.sha256` bestätigte alle 16 Dateien
+gegen STAC aus R7, zusammen 254’686’007 Bytes.
+
+`python3 corpus.py` erzeugte ausserhalb des Repositorys 600 weitere
+Frames mit libzstd 1.5.7 (Seed 991, 1 Byte bis 1 MiB, Stufen −2,
+1, 3, 6, 9, 15 und 19, Fensterlog 10 bis 23, jeweils wechselnde
+Inhaltsgrössen- und Prüfsummenflags). `Cross corpus.bin` auf Java 21
+mit 32 MiB Heap las alle Rohbytes korrekt über den bisherigen Stream.
+
+### Abnahme
+
+`zsh "$D/build" 991` führte mit GraalVM 25 die Gradle-Wrapper-Aufgaben
+`dependencies --configuration runtimeClasspath`, `clean check`,
+`installDist javadoc`, `nativeCompile`, `nativeTest` aus.
+Je 121 JVM- und Native-Tests erfolgreich. Abhängigkeiten CRS Java
+0.1.0-SNAPSHOT und Aircompressor 2.0.3. `cmp` bestätigte das bytegleiche
+Produkt-JAR. `gdalpython -u src/test/reference/verify.py` mit JAR auf
+Temurin 21.0.10, installierter CLI und Native-CLI gegen GDAL 3.13.3
+bestanden. `HeightRaster` mit EPSG:2056, ZSTD-Stufe 3, COG, Masken
+und allen Profilen auf Java 21 und als externer Native-Verbraucher
+mit `native-image --no-fallback` bestanden. Ausgabe mit `cmp` geprüft.
+Die bekannte Unsafe-Warnung von Aircompressor bleibt vorerst bestehen.
+
+### Messung
+
+`zsh "$D/baseline"`, macOS 27.0.1 ARM64, Apple M5. `zsh codec98 base Z1 Z2 Z3`
+und `python3 codecstats.py base` wie R9.8.1 inklusive Predictor,
+64 MiB Heap, drei Prozesse mit je fünf warmen Messungen nach fünf
+Vorläufen. Alle Ausgaben mit GDAL geprüft. RSS Median/Maximum aller
+Stufen in einem Prozess 122,3/123,5 MiB. Je Feld ms (Spanne), Nutzbytes
+und MiB/s.
+
+| Quelle | Z1 | Z2 | Z3 |
+|---|---|---|---|
+| alti | 3.40 (3.2–4.9) / 1985759 / 1175 | 3.44 (3.3–3.7) / 1984822 / 1163 | 21.51 (20.7–23.6) / 1946283 / 186 |
+| zones | 0.99 (0.9–1.6) / 1400 / 2028 | 0.87 (0.8–1.2) / 1400 / 2306 | 4.94 (4.6–5.6) / 21137 / 405 |
+| noise | 1.21 (1.0–2.2) / 1048784 / 827 | 1.11 (1.0–1.2) / 1048784 / 905 | 1.90 (1.8–2.1) / 1048800 / 527 |
+| ramp | 8.19 (8.0–8.7) / 413943 / 976 | 8.14 (8.0–8.3) / 412560 / 983 | 10.28 (9.9–10.9) / 201004 / 778 |
+| color | 5.30 (5.0–6.2) / 1874480 / 566 | 6.12 (5.8–6.5) / 1889650 / 490 | 31.51 (30.3–34.7) / 1732666 / 95 |
+| flat | 0.89 (0.8–1.2) / 2208 / 4495 | 0.86 (0.8–0.9) / 2208 / 4644 | 1.31 (1.2–1.7) / 1088 / 3047 |
+
+`python3 measure` mit `Run`, `Read985`, GDAL-VRT und GDAL-Reader.
+Export von 16 LZW-Originalen, 8000² Float32, ZSTD 3, Predictor 3,
+Tiles 256², acht Worker. Vollvergleich mit GDAL einschliesslich Maske,
+Grid und CRS, Wiederholungen mit `cmp` gegen die geprüfte Ausgabe.
+Lesen aller 256²-Fenster derselben Dateien in einem Thread einschliesslich
+Öffnen, je Fenster ein Wert für die Kontrollsumme. `base` bezeichnet
+R9.8.5, `gd` GDAL. Nach `r` steht die gelesene Datei mit Erzeuger,
+ZSTD-Stufe und Kachelseite. Java 21 mit 32 MiB Heap, GDAL-Cache
+16 MiB, warmer Dateicache. Nach Vorlauf drei frische Prozesse mit
+je sechs Aufrufen in wechselnder Reihenfolge. Median der ersten
+Aufrufe und Median der drei Prozessmediane der letzten drei Aufrufe,
+Spanne über die jeweiligen Einzelwerte. Allokationen in separatem
+Diagnoselauf mit ThreadMXBean. RSS je Prozess mit `os.wait4`.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| base-3x256 | 8 | 1199.5 (1188–1231) | 930.3 (901–989) | 68.8 | 185.0/187.4 | 1297.3 | 110330089 |
+| gd-3x256 | 8 | 612.6 (610–616) | 596.2 (585–681) | 107.4 | 135.0/136.3 | – | 109737779 |
+| base-rbase-1x256 | 1 | 437.0 (400–452) | 258.6 (256–357) | 247.5 | 94.3/95.3 | 713.0 | 113600376 |
+| base-rbase-3x256 | 1 | 479.3 (477–519) | 288.8 (285–298) | 221.6 | 94.5/94.6 | 393.1 | 110330089 |
+| base-rgd-3x256 | 1 | 424.2 (419–530) | 278.9 (265–539) | 229.4 | 92.1/97.0 | 393.4 | 109737779 |
+| gd-rbase-1x256 | 1 | 264.0 (242–309) | 334.6 (241–437) | 191.3 | 76.1/84.8 | – | 113600376 |
+| gd-rbase-3x256 | 1 | 411.2 (312–436) | 296.8 (282–400) | 215.7 | 78.0/84.0 | – | 110330089 |
+| gd-rgd-3x256 | 1 | 271.7 (263–296) | 267.4 (261–321) | 239.3 | 72.2/72.8 | – | 109737779 |
+
+Die JVM benötigt warm rund 930 ms zum Schreiben und 289 ms zum
+Lesen ihrer Stufe 3. Die hohe Streuung beim Lesen einiger Dateien
+erfordert beim Vergleich neue, gepaarte Läufe. Die kumulierten
+1297 MiB Allokationen beim Schreiben übersteigen den Heap um ein
+Vielfaches. `-XX:StartFlightRecording=settings=profile` separat für
+50 Codec-Durchläufe der Stufe 3 und 14 Lesevorgänge des eigenen
+Mosaiks. `Events` fand beim Schreiben 153 von 279 CPU-Stichproben
+in `DoubleFastBlockCompressor` (count und compressBlock), beim Lesen
+112 von 335 in `Huffman.decodeTail`. `jfr print --events jdk.ObjectAllocationSample`
+zeigte unter anderem den Kompressionszustand, FSE-Tabellen und
+Bitstrom-Loader. Das spricht für wiederverwendete Tabellen und
+gebündelte Bitzugriffe.
+
+### Abschluss
+
+Unabhängiger Review und anschliessender Vereinfachungsreview des
+Baums `6483a169` ohne offene Befunde. Vier kurze Testvektoren genügen für das dauerhafte Archiv.
+`zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.

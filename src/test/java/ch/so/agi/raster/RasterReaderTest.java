@@ -553,6 +553,30 @@ class RasterReaderTest {
         }
     }
 
+    // Raster Java 1f6b247 (levels 1 and 2 coincide, then Aircompressor 3),
+    // GDAL 3.13.3 level 9 without content size, and libzstd 1.5.7 level 1.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "28b52ffd803000040000dd01009c02000000000101010202020303030404040505050606060707070808"
+                    + "080909090a0a0a0b0b0b0c0c0c0d0d04007d07a61a40dd03a87b00dcea09",
+            "28b52ffd640003cd01009402000000010101020202030303040404050505060606070707080808090909"
+                    + "0a0a0a0b0b0b0c0c0c0d0d04007d07a61ae01ee01e00b77a023616817b",
+            "28b52ffd0060cd010094020000000101010202020303030404040505050606060707070808080909090a"
+                    + "0a0a0b0b0b0c0c0c0d0d04007d07a61ae01ee01e00b77a02",
+            "28b52ffd600003cd01009402000000010101020202030303040404050505060606070707080808090909"
+                    + "0a0a0a0b0b0b0c0c0c0d0d04007d07a61ae01ee01e00b77a02"
+    })
+    void readsArchivedZstdFrames(String frame) throws IOException {
+        var file = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 32, 32)
+                .shorts(258, 8).remove(339).shorts(259, 50000)
+                .strips(32, HexFormat.of().parseHex(frame)).write(dir.resolve("archive.tif"));
+        byte[] expected = new byte[1024];
+        for (int i = 0; i < expected.length; i++) expected[i] = (byte) ((i % 32) / 3 + (i / 32) % 4);
+        try (var reader = RasterReader.open(file)) {
+            assertArrayEquals(expected, reader.readBand(0, 0, 0, 32, 32).bytes());
+        }
+    }
+
     @Test
     void boundsZstdOutputAndRejectsTruncatedFramesAndTrailingBytes() throws IOException {
         var hex = HexFormat.of();

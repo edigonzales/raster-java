@@ -1,9 +1,8 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R9.3, R9.4, R9.6 und R9.8.1 bis R9.8.5 sind auf der JVM
-und als Native Image unter macOS ARM64 mit lokalem Maven-Snapshot
-abgenommen. Java-API und CLI bieten fünf feste Kompressionsprofile.
-Die Leistungsvergleiche mit GDAL für diese Etappen liefen auf der JVM.
+**Stand** — R9.9.1 ist auf der JVM und als Native Image unter
+macOS ARM64 mit lokalem Maven-Snapshot abgenommen. Die
+Leistungsvergleiche mit GDAL für R9.9 laufen auf der JVM.
 R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
@@ -63,6 +62,12 @@ den Katalog. Aircompressor 2.0.3 liest ZSTD und schreibt die Standardstufe.
 | R9.8.3 | Entropiekodierung und Tabellenkosten optimieren. |
 | R9.8.4 | Reproduzierbare automatische Kompressionsauswahl. |
 | R9.8.5 | Optimierungsprofile für Java und CLI. |
+| [R9.9.1](#r99--eigenständiger-zstd-codec) | ZSTD-Referenzdaten, Profiling und Ausgangsmessungen. |
+| R9.9.2 | Eigener Decoder für kleine Blöcke. |
+| R9.9.3 | Streaming, Decoder-Optimierung und Lesevergleich. |
+| R9.9.4 | Eigene ZSTD-Stufe 3 mit Prüfsumme. |
+| R9.9.5 | Encoder optimieren und feste Kosten neu kalibrieren. |
+| R9.9.6 | Aircompressor nach erfolgreicher Ablösung entfernen. |
 | R10 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
 | R11 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
@@ -107,6 +112,36 @@ Für R9.3 bis R9.8 gelten die JVM- und Native-Produktprüfungen.
 Leistungsvergleiche laufen auf der JVM gegen Vorgänger und GDAL.
 Die [R9.2-Messungen](implementation-log.md#r92--paralleler-export-und-speicher-20122026)
 liefern die Ausgangswerte für den Mosaikvergleich.
+
+## R9.9 – Eigenständiger ZSTD-Codec
+
+1. Die Ausgangsversion `1f6b247` mit Aircompressor 2.0.3 sichern,
+   Altdateien und Fremdframes prüfen, Lesen und Schreiben getrennt messen.
+2. Den Decoder für das bestehende TIFF-Profil nach
+   [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html) entwickeln.
+   Ein Frame je Block, höchstens 8 MiB Fenster, keine Wörterbücher.
+   Alle Blocktypen, Huffman, FSE, Wiederholungsabstände und XXH64 prüfen.
+3. Für grosse Strips und Tiles mit demselben Kern streamen. Begrenzte
+   Puffer je Worker wiederverwenden und nach Fehlern Frame-Zustand verwerfen.
+4. Stufe 3 mit blockübergreifender Suche, dynamischen Tabellen und
+   Prüfsumme schreiben. API, CLI, Vorgaben und schnelle Stufen erhalten.
+5. Suchkosten, Tabellen und Allokationen optimieren. Die fünf Profile
+   mit separat gemessenen, festen Kosten bewerten.
+6. Nach erfolgreicher Übernahme beider Richtungen Aircompressor auch
+   aus Tests, Distribution und Publikation entfernen. Die Unsafe-Ausnahme
+   aufheben. Externe Java- und Native-Verbraucher erneut prüfen.
+
+Korrektheit auf JVM und Native Image mit Altdateien, GDAL und libzstd
+belegen. Leistung ausschliesslich auf der JVM gegen den Ausgangsstand
+und GDAL vergleichen. Die [R9.8-Daten](implementation-log.md#r981--zstd-und-export-profilieren-20122026)
+umfassen sechs Raster und die 16 swissALTI3D-Kacheln. Beim Mosaik
+dürfen die warme Laufzeit und der Median der Prozessspitzen (RSS)
+je Richtung um höchstens 5 % steigen. Stufe 3 soll mindestens die
+bisherige Dichte erreichen, höchstens 1 % grössere Dateien sind zulässig.
+Primärvergleich mit einem Leser bzw. acht Schreib-Workern, 256²-Tiles
+und Predictor 3. Grenzfälle unabhängig nachmessen. Verfehlt ein Pfad
+die Ziele trotz Optimierung, dort Aircompressor beibehalten, die
+Abweichung dokumentieren und die vollständige Entfernung zurückstellen.
 
 ## R8 – Rasterrechner
 
