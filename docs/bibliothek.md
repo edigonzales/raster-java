@@ -102,8 +102,46 @@ PixelIsPoint die äusseren Pixelecken als gemeinsame Grid-Konvention. Die
 Metadaten enthalten Rastergrenzen, signierte Schritte, Pixelzentren,
 GeoKeys mit SHORT-, DOUBLE- und ASCII-Werten sowie explizite horizontale,
 vertikale und Basis-CRS-Codes. TIFFs ohne Georeferenzierung bleiben als
-Pixelraster lesbar. Rotation, Scherung, widersprüchliche Grids und
-interne Masken werden abgelehnt.
+Pixelraster lesbar. Rotation, Scherung und widersprüchliche Grids werden abgelehnt.
+
+## Masken und Sparse TIFF
+
+`source.hasMask()` bezeichnet eine explizite gemeinsame Pixelmaske.
+`source.readMask(x, y, w, h)` liefert ein eigenes Byte-Array in Zeilenfolge.
+0 sperrt das Pixel, 255 (Java `-1`) gibt es frei. Ohne Maske sind alle
+Einträge 255. `reader.readOverviewMask(index, x, y, w, h)` verwendet
+Koordinaten der Übersicht. Der Reader ordnet interne 1-Bit-Masken über
+die Abmessungen zu. Mit Hauptmaske bietet er nur Übersichten mit passender
+Maske an. Externe .msk-Dateien werden nicht eingelesen.
+
+`readBands` erhält auch gesperrte Rohwerte. Bei Berechnungen müssen sowohl
+die Maske als auch `metadata.isValidSample(value)` den Wert zulassen.
+Bei Überlappung im Mosaik bleiben frühere gültige Werte unter gesperrten
+Pixeln erhalten. Nearest übernimmt die Maske der gewählten Zelle. Average
+berücksichtigt nur gültige Beiträge und sperrt Pixel ohne gültiges Band.
+
+```java
+try (var source = RasterReader.open(Path.of("heights.tif"));
+     var mask = RasterReader.open(Path.of("validity.tif"))) {
+    var view = RasterOperations.withMask(source, mask);
+    view.write(Path.of("masked.tif"), RasterWriter.Options.DEFAULT.withSparse());
+}
+```
+
+Die Sicht verknüpft die Eingabemaske mit einem deckungsgleichen
+UInt8-Band. Nur gültige Werte ungleich null geben Pixel frei. Beide
+Quellen müssen während der Nutzung offen und unverändert bleiben. Eigene
+Berechnungen können `RasterWriter.write(path, metadata, options, tiles, maskTiles)`
+ein zusätzliches Callback für 0/255 pro Pixel mitgeben. Das reine Tiles-Callback liefert nur Rohwerte,
+auch wenn es `readBands` zurückgibt. Für die Übernahme der Maske verwende
+das zusätzliche Callback oder übergib die Quelle direkt. Die Maske wird pro
+Stufe bitweise und mit DEFLATE gespeichert.
+
+Offset und Bytezahl null stehen beim Lesen für NoData oder, ohne
+NoData-Tag, null. Ein einzelnes Nullfeld ist ein Fehler. Nur
+`withSparse()` erlaubt dem Writer, solche Blöcke auszulassen. Er prüft
+alle Rohwerte einschliesslich gesperrter Zellen und des Vorzeichens
+von null. NaN-Blöcke bleiben zur Erhaltung der Bitmuster ausgeschrieben.
 
 ## Fenster und Bandwerte lesen
 
@@ -388,7 +426,8 @@ GeoTIFF-Z-Abbildung bleiben Metadaten. Die Rohwerte bestimmen
 Interpolation und Max, auch bei einem negativen Scale. Die Ausgabe
 verwendet den Quellen-Sentinel oder bei Gleitkomma NaN, sofern kein
 expliziter Sentinel angegeben ist. Bei ungültigen Integer-Ausgabepixeln
-braucht der Aufruf einen darstellbaren Sentinel. Eine Kollision eines
+braucht der Aufruf einen darstellbaren Sentinel, sofern keine
+vorhandene Maske das gesamte Pixel sperrt. Eine Kollision eines
 gültigen Ergebnisses mit diesem Sentinel führt zum Fehler. RGB/RGBA
 unterstützen Clip und Nearest.
 
@@ -462,9 +501,10 @@ RasterOperations.mosaic(inputs, Path.of("parallel.tif"), RasterWriter.Options.DE
   ebenso Pixelkonvention, Z-Skalierung und Z-Offset, Datentyp, Farbmodell,
   Alpha-Deklaration und Bandmetadaten. Die Dateikompression darf variieren.
 - Pro numerischem Band gewinnt der letzte endliche Rohwert, der in seiner
-  Quelle kein NoData ist. Für Lücken gilt der explizite Ersatzwert oder
+  Quelle freigegeben und kein NoData ist. Für Lücken gilt der explizite Ersatzwert oder
   die NoData-Angabe der ersten Quelle. Fehlen beide, verwenden Float32
-  und Float64 NaN. Fehlende Ganzzahl-Ersatzwerte bei Lücken und Kollisionen
+  und Float64 NaN. Eine vorhandene Maske kann vollständig fehlende
+  Pixel sperren. Fehlende Ganzzahl-Ersatzwerte für die übrigen Lücken und Kollisionen
   gültiger Ergebnisse mit NoData brechen den Schreibvorgang ab.
 - Bei RGB und RGBA gewinnt das letzte vollständige Pixel einschliesslich
   Alpha, auch bei Transparenz. Alle NoData-Angaben müssen dabei unverändert
@@ -519,7 +559,8 @@ ausserhalb des Indexverzeichnisses liegen. Grösse und Änderungszeit
 werden bei jedem Zugriff auf die jeweilige Quelle geprüft. Ein Austausch
 mit identischer Grösse und Zeit kann unbemerkt bleiben. Halte alle
 Dateien stabil und erstelle den Index nach Änderungen neu. Das Format
-RIDX Version 1 verwendet pro Pfad und Textfeld höchstens 65’535 Bytes
+RIDX Version 2 speichert auch das Vorhandensein einer Maske. Erzeuge
+Indizes der Version 1 neu. Version 2 verwendet pro Pfad und Textfeld höchstens 65’535 Bytes
 Modified UTF-8. Schreibfehler lassen das Ziel unverändert.
 
 `RasterSource` erlaubt jetzt auch `RasterMosaic`. Ergänze erschöpfende

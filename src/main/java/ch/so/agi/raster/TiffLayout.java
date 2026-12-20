@@ -38,13 +38,15 @@ final class TiffLayout {
     record Directory(long offset, List<Entry> entries, long offsetsAt, long countsAt, Shape shape) {}
 
     final boolean big;
+    final boolean masked;
     final long dataStart;
     final List<Directory> directories;
     private final int word;
     private final ByteBuffer index;
 
     TiffLayout(List<Shape> shapes, RasterMetadata metadata, RasterWriter.Options options,
-            boolean big, boolean includeMetadata) throws IOException {
+            boolean big, boolean includeMetadata, boolean masked) throws IOException {
+        this.masked = masked;
         this.big = big;
         word = big ? Long.BYTES : Integer.BYTES;
         index = ByteBuffer.allocate(word).order(ORDER);
@@ -53,11 +55,30 @@ final class TiffLayout {
             fields.add(fields(shapes.get(level), metadata, options, level != 0, includeMetadata));
         }
 
+        if (masked) {
+            for (int level = 0; level < shapes.size(); level++) {
+                var shape = shapes.get(level);
+                var mask = new TreeMap<Integer, Field>();
+                mask.put(NEW_SUBFILE_TYPE, integer(level == 0 ? 4 : 5));
+                mask.put(IMAGE_WIDTH, integer(shape.width));
+                mask.put(IMAGE_HEIGHT, integer(shape.height));
+                mask.put(BITS_PER_SAMPLE, repeated(1, 1));
+                mask.put(SAMPLES_PER_PIXEL, repeated(1, 1));
+                mask.put(PLANAR_CONFIGURATION, repeated(1, 1));
+                mask.put(PHOTOMETRIC, repeated(4, 1));
+                mask.put(COMPRESSION, repeated(8, 1));
+                mask.put(TILE_WIDTH, integer(options.tileWidth()));
+                mask.put(TILE_HEIGHT, integer(options.tileHeight()));
+                mask.put(TILE_OFFSETS, new Field(big ? LONG8 : LONG, shape.tiles(), null));
+                mask.put(TILE_BYTE_COUNTS, new Field(big ? LONG8 : LONG, shape.tiles(), null));
+                fields.add(mask);
+            }
+        }
         long nextIfd = big ? 16 : 8;
         long values = nextIfd;
         for (var entries : fields) values = add(values, ifdBytes(entries.size()));
         var planned = new ArrayList<Directory>(shapes.size());
-        for (int level = 0; level < shapes.size(); level++) {
+        for (int level = 0; level < fields.size(); level++) {
             var map = fields.get(level);
             var entries = new ArrayList<Entry>(map.size());
             long offsetsAt = 0;
@@ -77,11 +98,15 @@ final class TiffLayout {
                 entries.add(new Entry(tag, field, position));
                 slot += 4L + 2L * word;
             }
-            planned.add(new Directory(nextIfd, entries, offsetsAt, countsAt, shapes.get(level)));
+            planned.add(new Directory(nextIfd, entries, offsetsAt, countsAt, shapes.get(level % shapes.size())));
             nextIfd += ifdBytes(entries.size());
         }
         directories = List.copyOf(planned);
         dataStart = align(values);
+    }
+
+    Directory maskFor(Directory image) {
+        return masked ? directories.get(directories.size() / 2 + directories.indexOf(image)) : null;
     }
 
     private long align(long offset) throws IOException {
@@ -145,7 +170,7 @@ final class TiffLayout {
 
     void writeIndex(FileChannel output, Directory directory, long tile, long offset, long size) throws IOException {
         index.clear();
-        number(index, offset);
+        number(index, size == 0 ? 0 : offset);
         write(output, directory.offsetsAt + tile * word, index.flip());
         index.clear();
         number(index, size);
@@ -218,7 +243,7 @@ final class TiffLayout {
         }
         fields.put(SAMPLE_FORMAT, repeated(metadata.sampleType().tiffFormat(), metadata.bandCount()));
         if (includeMetadata && !reduced) geoTiffFields(fields, metadata);
-        if (includeMetadata && metadata.noData().isPresent()) {
+        if ((includeMetadata || options.sparse()) && metadata.noData().isPresent()) {
             double sentinel = metadata.noData().getAsDouble();
             String text = Double.toString(sentinel);
             if (!metadata.noData().equals(OptionalDouble.of(metadata.sampleType().parseNoData(text)))) {

@@ -248,6 +248,44 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
         return readWindow(image, band, 1, column, row, width, height, null, null);
     }
 
+    @Override public boolean hasMask() { return !images.masks().isEmpty(); }
+
+    @Override public byte[] readMask(int x, int y, int width, int height) throws IOException {
+        return mask(images.main(), new Window(x, y, width, height));
+    }
+
+    /** Reads explicit validity at a reduced resolution.
+     * @param index zero-based overview
+     * @param x first column
+     * @param y first row
+     * @param width window width
+     * @param height window height
+     * @return fresh array of zero or 255 per pixel
+     * @throws IOException on source failure
+     */
+    public byte[] readOverviewMask(int index, int x, int y, int width, int height) throws IOException {
+        return mask(overview(index), new Window(x, y, width, height));
+    }
+
+    private byte[] mask(TiffDirectory.Image image, Window window) throws IOException {
+        checkOpen();
+        window.checkInside(image.metadata().width(), image.metadata().height());
+        var packed = images.masks().get(image);
+        if (packed == null) return allValid(window);
+        int size = window.sampleCount(1);
+        int start = window.column() / 8;
+        int stride = Math.ceilDiv(window.right(), 8) - start;
+        byte[] bits = readWindow(packed, 0, 1, start, window.row(), stride, window.height(), null, null).bytes();
+        byte[] result = new byte[size];
+        for (int y = 0, k = 0; y < window.height(); y++) {
+            for (int x = window.column(); x < window.right(); x++) {
+                if ((bits[y * stride + x / 8 - start] & (128 >>> (x & 7))) != 0) result[k] = -1;
+                k++;
+            }
+        }
+        return result;
+    }
+
     private RasterSamples readWindow(TiffDirectory.Image image, int band, int bands,
             int column, int row, int width, int height, SharedBlocks cache, ReadBuffers work)
             throws IOException {
@@ -265,6 +303,7 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
                 : new BlockDecoder(compression, cache, localSource(), work)) {
             readBlocks(image, window, band, bands, fileSize, output, decoder);
         }
+        output.mask = images.masks().containsKey(image) ? mask(image, window) : null;
         file.size(); // Check for a source change reported during a concurrent read.
         return output;
     }
@@ -304,6 +343,20 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
                     long index = planeOffset + (long) blockRow * across + blockCol;
                     long offset = image.offsets().unsigned(file, tableValue, index);
                     long bytes = image.byteCounts().unsigned(file, tableValue, index);
+                    if (offset == 0 && bytes == 0) {
+                        if (output != null) {
+                            double fill = metadata.noData().orElse(0);
+                            int stopX = left + Math.min(blockWidth, window.right() - left);
+                            int stopY = top + Math.min(storedRows, window.bottom() - top);
+                            for (int y = Math.max(top, window.row()); y < stopY; y++) {
+                                for (int x = Math.max(left, window.column()); x < stopX; x++) {
+                                    int at = ((y - window.row()) * window.width() + x - window.column()) * bands + plane;
+                                    for (int b = 0; b < (separate ? 1 : bands); b++) output.putValue(at + b, fill);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     TiffDirectory.checkRange(fileSize, storage.bigTiff(), offset, bytes, "raster block " + index);
                     validateByteCount(compression, bytes, expected, index);
                     if (output == null) continue;

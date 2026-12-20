@@ -1,9 +1,9 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R9.3 ist auf der JVM unter macOS ARM64 mit lokalem
-Maven-Snapshot abgenommen. Die letzte Native-Abnahme gilt für R9.3.
+**Stand** — R9.4 ist auf der JVM unter macOS ARM64 mit lokalem
+Maven-Snapshot abgenommen. Die letzte Native-Abnahme gilt für R9.4.
 Java-API und CLI verwenden beim parallelen Export und beim Mosaik
-Arbeitspuffer je Worker wieder. R9.4 ist die nächste Etappe.
+Arbeitspuffer je Worker wieder. R9.6 ist die nächste Etappe.
 R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
@@ -122,7 +122,7 @@ liefern die Ausgangswerte für den Mosaikvergleich.
 - Gemeinsame JPEG-Tabellen, Randkacheln, Farbabweichungen und jede
   Overview mit GDAL prüfen. SWISSIMAGE zusätzlich per HTTP lesen.
 
-Interne Masken, LERC, PackBits und ASCII Grid bleiben mögliche spätere
+LERC, PackBits und ASCII Grid bleiben mögliche spätere
 Erweiterungen ohne Etappenzuteilung.
 
 ## R9.1 – JPEG-Export auf der JVM

@@ -448,8 +448,8 @@ def verify_metadata_and_crs(root, cli_paths, java21, classpath):
         for file, expected in cases.items():
             comparison = properties(run(cli, "compare-crs", path, "--wkt", file))
             assert (comparison["horizontal"], comparison["vertical"]) == expected, (file.name, comparison)
-        reject(cli, "Internal TIFF masks", "info", masked)
-    print(f"{path.name}: GDAL band metadata, typed NoData, raw values, CRS comparisons and internal-mask rejection")
+        assert properties(run(cli, "info", masked))["hasMask"] == "true"
+    print(f"{path.name}: GDAL band metadata, typed NoData, raw values, CRS comparisons and internal mask")
 
 
 def create_cog(path, width, height, codec, bigtiff=False, point=False):
@@ -1122,6 +1122,50 @@ def warp_grid(source, target, method, dtype, no_data):
                      errorThreshold=0)
 
 
+def verify_masks(root, cli_paths):
+    path = root / "mask-grid.tif"
+    w, h = 65, 35
+    grid = (2600000, .5, 0, 1200000, 0, -.5)
+    raw = bytes(99 if i % w < 16 else i % 17 for i in range(w*h))
+    bits = bytes(255 if i % 3 else 0 for i in range(w*h))
+    valid = sum(bool(m) and v != 99 for v, m in zip(raw, bits))
+    with gdal.config_option("GDAL_TIFF_INTERNAL_MASK", "YES"):
+        with gdal.GetDriverByName("GTiff").Create(str(path), w, h, 1, gdal.GDT_Byte) as d:
+            d.SetGeoTransform(grid)
+            d.SetSpatialRef(crs(2056))
+            b = d.GetRasterBand(1)
+            b.SetNoDataValue(99)
+            b.WriteRaster(0, 0, w, h, raw)
+            b.CreateMaskBand(gdal.GMF_PER_DATASET)
+            b.GetMaskBand().WriteRaster(0, 0, w, h, bits)
+    overflow = root / "overflow.tif"
+    operation_grid(overflow, 9, 1, grid, values=[1e100, 1, 1e50, -1e100, -1e50, 1e308, 1e308, -1e308, -1e308]).Close()
+    with serve_ranges(root) as (port, ranges):
+        for i, cli in enumerate(cli_paths):
+            assert float(properties(run(cli, "stats", overflow, "--window", "0,0,9,1", "--valid-only"))["mean"]) == 1/9
+            out = root / f"masked-{i}.tif"
+            run(cli, "translate", f"http://127.0.0.1:{port}/{path.name}", out, "--cog", "--sparse",
+                "--tile", "16,16", "--format", "bigtiff", "--threads", 4)
+            assert not validate_cog(str(out), full_check=True)[1]
+            with gdal.Open(str(out)) as result:
+                b = result.GetRasterBand(1)
+                assert not b.GetMetadataItem("BLOCK_OFFSET_0_0", "TIFF")
+                assert b.GetOverviewCount() == 3
+                for level in range(4):
+                    band = b if level == 0 else b.GetOverview(level - 1)
+                    step = 1 << level
+                    assert band.GetMaskFlags() == gdal.GMF_PER_DATASET
+                    assert band.GetNoDataValue() == 99
+                    for source, target in ((raw, band), (bits, band.GetMaskBand())):
+                        assert target.ReadRaster() == bytes(source[y*w+x] for y in range(0,h,step)
+                                                            for x in range(0,w,step))
+            assert properties(run(cli, "info", out, "--overview", 0))["hasMask"] == "true"
+            stats = properties(run(cli, "stats", out, "--window", "0,0,65,35", "--valid-only"))
+            assert int(stats["samples"]) == valid
+            reject(cli, "same file", "translate", path, out, "--mask", out, "--replace")
+    print("Explicit masks, sparse BigTIFF, HTTP and all COG levels match GDAL")
+
+
 def verify_mosaic(root, producers):
     left, right = root / "west.tif", root / "east.tif"
     grid = (2600000, 0.5, 0, 1200000, 0, -0.5)
@@ -1536,9 +1580,10 @@ def main():
             reject(cli, "Truncated TIFF", "info", malformed)
             reject(cli, "Window", "sample", strips, "--col", WIDTH, "--row", "0")
             reject(cli, "Usage:", "stats", strips, "--window", "0,1,2")
-            reject(cli, "Invalid TIFF range", "stats", sparse, "--window", "0,0,8192,8192",
-                   env={**os.environ, "JAVA_OPTS": "-Xmx16m"})
-        print(f"{len(cli_paths)} CLI(s): five negative exit-code and error checks each")
+            stats = properties(subprocess.check_output([cli, "stats", sparse, "--window", "0,0,8192,8192"],
+                                                       text=True, env={**os.environ, "JAVA_OPTS": "-Xmx16m"}))
+            assert int(stats["samples"]) == 8192**2 and float(stats["mean"]) == 0
+        print(f"{len(cli_paths)} CLI(s): negative checks and sparse input")
         verify_variants(root, cli_paths, args.java21, classpath)
         verify_sparse_bigtiff(root, cli_paths, args.java21, classpath)
         verify_short_tile_offset(root, cli_paths, args.java21, classpath)
@@ -1552,6 +1597,7 @@ def main():
         verify_band_roles(root, producers)
         verify_geographic(root, producers)
         verify_writer(root, cli_paths, args.java21, classpath)
+        verify_masks(root, cli_paths)
         verify_mosaic(root, producers)
         verify_operations(root, cli_paths, args.java21, classpath)
         verify_calc(root, producers)

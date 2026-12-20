@@ -31,7 +31,34 @@ public abstract sealed class RasterSource implements java.io.Closeable permits R
         if (bands == 1) return all;
         var values = new RasterSamples(all.type(), all.size() / bands);
         for (int i = 0; i < values.size(); i++) all.copy(i * bands + band, values, i, 1);
+        values.mask = all.mask;
         return values;
+    }
+
+    /** {@return whether an explicit pixel mask is present, independently of NoData} */
+    public boolean hasMask() { return false; }
+
+    /**
+     * Reads explicit per-pixel validity in row order. Does not apply NoData or alpha.
+     * @param column first column
+     * @param row first row
+     * @param width window width
+     * @param height window height
+     * @return fresh array with 0 for masked pixels, 255 otherwise
+     * @throws IOException for closed or unreadable inputs
+     */
+    public byte[] readMask(int column, int row, int width, int height) throws IOException {
+        checkOpen();
+        var w = new RasterGrid.Window(column, row, width, height);
+        w.checkInside(metadata().width(), metadata().height());
+        if (hasMask()) return readBands(column, row, width, height).mask;
+        return allValid(w);
+    }
+
+    static byte[] allValid(RasterGrid.Window window) {
+        byte[] result = new byte[window.sampleCount(1)];
+        java.util.Arrays.fill(result, (byte) 255);
+        return result;
     }
 
     /** {@return immutable full-resolution metadata, available even after close} */

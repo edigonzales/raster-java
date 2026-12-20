@@ -149,7 +149,7 @@ class RasterWriterTest {
                 var samples = new RasterSamples(SampleType.UInt32, w * h);
                 Arrays.fill(samples.ints(), ~x);
                 return samples;
-            }, List.of(), 2, null);
+            }, List.of(), 2, null, false);
             try (var reader = RasterReader.open(file)) {
                 int[] pixels = reader.readBands(0, 0, 147, 16).ints();
                 for (int i = 0; i < pixels.length; i++) assertEquals(~(i % 147 / 16 * 16), pixels[i]);
@@ -442,6 +442,125 @@ class RasterWriterTest {
         try (var reader = RasterReader.open(path)) {
             assertArrayEquals(new double[]{0.5, max, Double.MIN_VALUE},
                     reader.readOverview(0, 0, 0, 3, 1).doubles());
+        }
+    }
+
+    @Test
+    void independentMaskNoDataAndSparseOverviews() throws Exception {
+        var metadata = metadata(35, 33, SampleType.UInt16, OptionalDouble.of(99), projected(),
+                List.of(NO_BAND_METADATA));
+        var options = new RasterWriter.Options(RasterWriter.Container.BIGTIFF, true, TiffCompression.ZSTD,
+                2, 16, 16, RasterWriter.Overview.AVERAGE, false).withSparse();
+        Path file = dir.resolve("masked.tif");
+        RasterWriter.Tiles values = (x,y,w,h) -> {
+            var data = new RasterSamples(SampleType.UInt16, w * h);
+            Arrays.fill(data.shorts(), (short) (x == 0 ? 99 : 7));
+            if (x == 16 && y == 0) data.shorts()[0] = 123;
+            return data;
+        };
+        RasterWriter.write(file, metadata, options, values, (x,y,w,h) -> {
+            byte[] mask = new byte[w * h];
+            Arrays.fill(mask, (byte) -1);
+            if (x == 16 && y == 0) mask[0] = 0;
+            return mask;
+        });
+        try (var r = RasterReader.open(file)) {
+            assertTrue(r.hasMask());
+            assertArrayEquals(new byte[]{-1, 0, -1}, r.readMask(15, 0, 3, 1));
+            assertArrayEquals(new short[]{99, 123, 7}, r.readBands(15, 0, 3, 1).shorts());
+            assertArrayEquals(new byte[]{0, -1}, r.readOverviewMask(0, 7, 0, 2, 1));
+            assertEquals(7, r.readOverview(0, 8, 0, 1, 1).value(0));
+            assertTrue(RasterOperations.sample(r, 0, 116.5, 199.5).isEmpty());
+            var formula = RasterOperations.calc("isNoData(A)", java.util.Map.of("A", r));
+            assertArrayEquals(new double[]{1, 1, 0}, formula.readBands(15, 0, 3, 1).doubles());
+            var clip = RasterOperations.clip(r, new RasterGrid.Window(15, 0, 3, 1));
+            assertArrayEquals(new byte[]{-1, 0, -1}, clip.readMask(0, 0, 3, 1));
+            var catalog = ch.so.agi.crs.CrsCatalog.load();
+            var grid = RasterGrid.of(17, 16, 100, 200, 2, -2, projected());
+            for (var method : List.of(RasterOperations.Resampling.MAX, RasterOperations.Resampling.BILINEAR)) {
+                var view = RasterOperations.align(r, grid, method, catalog);
+                assertEquals(7, view.readBands(8, 0, 1, 1).value(0));
+            }
+        }
+        var base = dir.resolve("base");
+        RasterWriter.write(base, metadata, options, (x,y,w,h) -> new RasterSamples(SampleType.UInt16, w*h));
+        try (var mosaic = RasterMosaic.open(List.of(base, file))) {
+            assertArrayEquals(new short[]{0, 0, 7}, mosaic.readBands(15, 0, 3, 1).shorts());
+            assertArrayEquals(new byte[]{-1, -1, -1}, mosaic.readMask(15, 0, 3, 1));
+        }
+        var bad = dir.resolve("bad");
+        assertThrows(IOException.class, () -> RasterWriter.write(bad, metadata, options, values,
+                (x,y,w,h) -> new byte[]{1}));
+        assertFalse(Files.exists(bad));
+    }
+
+    @Test
+    void sparseDoesNotDiscardNegativeZeroOrNanPayloads() throws Exception {
+        var file = dir.resolve("zeros.tif");
+        var data = RasterMetadata.numeric(513, 1, SampleType.Float32, OptionalDouble.empty(), List.of(NO_BAND_METADATA));
+        RasterWriter.write(file, data, RasterWriter.Options.DEFAULT.withSparse(), (x,y,w,h) -> {
+            var samples = new RasterSamples(SampleType.Float32, w);
+            if (x == 0) samples.floats()[0] = -0f;
+            if (x == 512) samples.floats()[0] = Float.intBitsToFloat(0x7fc00044);
+            return samples;
+        });
+        try (var reader = RasterReader.open(file)) {
+            float[] values = reader.readFloat(0, 0, 513, 1);
+            assertEquals(-0f, values[0]);
+            assertEquals(0f, values[256]);
+            assertEquals(0x7fc00044, Float.floatToRawIntBits(values[512]));
+        }
+    }
+
+    @Test
+    void maskCannotRepresentOneMissingBand() throws Exception {
+        var bands = List.of(NO_BAND_METADATA, NO_BAND_METADATA);
+        var floating = metadata(35, 33, SampleType.Float32, OptionalDouble.empty(), projected(), bands);
+        var path = dir.resolve("float.tif");
+        RasterWriter.MaskTiles valid = (x, y, w, h) -> {
+            var mask = new byte[w * h];
+            Arrays.fill(mask, (byte) -1);
+            return mask;
+        };
+        RasterWriter.write(path, floating, options(true, RasterWriter.Overview.AVERAGE, false), (x, y, w, h) -> {
+            var data = new RasterSamples(SampleType.Float32, w * h * 2);
+            for (int i = 0; i < data.size(); i += 2) {
+                data.floats()[i] = Float.NaN;
+                data.floats()[i + 1] = 7;
+            }
+            return data;
+        }, valid);
+        try (var reader = RasterReader.open(path)) {
+            for (int i = 0; i < 2; i++) {
+                assertArrayEquals(new float[]{Float.NaN, 7}, reader.readOverview(i, 0, 0, 1, 1).floats());
+                assertEquals(-1, reader.readOverviewMask(i, 0, 0, 1, 1)[0]);
+            }
+            var raw = dir.resolve("raw.tif");
+            RasterWriter.write(raw, floating, RasterWriter.Options.DEFAULT, reader::readBands);
+            try (var copy = RasterReader.open(raw)) {
+                assertFalse(copy.hasMask());
+                assertArrayEquals(new float[]{Float.NaN, 7}, copy.readBands(0, 0, 1, 1).floats());
+            }
+        }
+        var a = dir.resolve("a.tif");
+        var b = dir.resolve("b.tif");
+        RasterWriter.write(a, metadata(1, 1, SampleType.UInt8, OptionalDouble.empty(), projected(), bands),
+                RasterWriter.Options.DEFAULT, (x, y, w, h) -> new RasterSamples(SampleType.UInt8, 2), valid);
+        var grid = RasterGrid.of(1, 1, 101, 200, 1, -1, projected());
+        RasterWriter.write(b, RasterMetadata.numeric(grid, SampleType.UInt8, OptionalDouble.of(99), bands),
+                RasterWriter.Options.DEFAULT, (x, y, w, h) -> {
+                    var data = new RasterSamples(SampleType.UInt8, 2);
+                    data.bytes()[0] = 99;
+                    data.bytes()[1] = 7;
+                    return data;
+                });
+        var index = dir.resolve("bands.ridx");
+        try (var mosaic = RasterMosaic.open(List.of(a, b))) {
+            mosaic.writeIndex(index, false);
+            assertThrows(IOException.class, () -> mosaic.readBands(1, 0, 1, 1));
+        }
+        try (var mosaic = RasterMosaic.open(index)) {
+            assertThrows(IOException.class, () -> mosaic.readBands(1, 0, 1, 1));
         }
     }
 }

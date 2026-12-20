@@ -26,7 +26,7 @@ import java.util.stream.IntStream;
 /** Sort-tile-recursive packing. Persist only the leaf permutation, derive parent bounds on open. */
 final class MosaicIndex {
     private static final int FANOUT = 16;
-    private static final long MAGIC = 0x5249445800000001L;
+    private static final long MAGIC = 0x5249445800000002L;
     private final int[] order;
     private final List<Window> windows;
     private final List<int[]> levels = new ArrayList<>();
@@ -93,6 +93,7 @@ final class MosaicIndex {
                     new BufferedOutputStream(Files.newOutputStream(temp)), crc))) {
                 out.writeLong(MAGIC);
                 writeMetadata(out, mosaic.metadata());
+                out.writeBoolean(mosaic.hasMask());
                 out.writeInt(mosaic.files.size());
                 for (int i = 0; i < mosaic.files.size(); i++) {
                     RasterWriter.checkInterrupted();
@@ -129,6 +130,7 @@ final class MosaicIndex {
                 new BufferedInputStream(Files.newInputStream(index)), crc))) {
             if (in.readLong() != MAGIC) throw new IOException("Unknown raster index version");
             var metadata = readMetadata(in);
+            boolean masked = in.readBoolean();
             int n = in.readInt();
             if (n <= 0 || n > attrs.size() / 39) throw new IOException("Invalid mosaic source count");
             var files = new ArrayList<RasterMosaic.Entry>();
@@ -151,7 +153,7 @@ final class MosaicIndex {
                 order[i] = id;
             }
             if (crc.getValue() != in.readLong() || in.read() != -1) throw new IOException("Damaged raster index");
-            return new RasterMosaic(files, windows, metadata, new LocalTiffSource.Identity(index, attrs.fileKey()), order);
+            return new RasterMosaic(files, windows, metadata, new LocalTiffSource.Identity(index, attrs.fileKey()), order, masked);
         } catch (IllegalArgumentException | java.io.EOFException e) {
             throw new IOException("Invalid raster index: " + index, e);
         }

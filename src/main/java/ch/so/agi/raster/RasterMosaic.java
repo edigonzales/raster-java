@@ -46,6 +46,7 @@ public final class RasterMosaic extends RasterSource {
     final List<Entry> files;
     final List<Window> windows;
     private final RasterMetadata output;
+    private final boolean masked;
     private final List<LocalTiffSource.Identity> inputs;
     final MosaicIndex tree;
     private final RasterReader.SharedBlocks cache = new RasterReader.SharedBlocks();
@@ -53,7 +54,8 @@ public final class RasterMosaic extends RasterSource {
     private volatile boolean closed;
 
     RasterMosaic(List<Entry> files, List<Window> windows, RasterMetadata output,
-            LocalTiffSource.Identity index, int[] order) {
+            LocalTiffSource.Identity index, int[] order, boolean masked) {
+        this.masked = masked;
         this.files = files;
         this.windows = windows;
         this.output = output;
@@ -92,6 +94,7 @@ public final class RasterMosaic extends RasterSource {
         MosaicIndex.write(this, target.toAbsolutePath(), replace);
     }
 
+    @Override public boolean hasMask() { return masked; }
     @Override public RasterMetadata metadata() { return output; }
     @Override List<LocalTiffSource.Identity> inputs() { return inputs; }
     @Override void checkOpen() throws IOException {
@@ -116,12 +119,14 @@ public final class RasterMosaic extends RasterSource {
         var files = new ArrayList<Entry>();
         record Extent(int width, int height, double west, double north) {}
         var extents = new ArrayList<Extent>();
+        boolean masked = false;
         RasterMetadata first = null;
         double west = Double.POSITIVE_INFINITY, north = Double.NEGATIVE_INFINITY;
         for (Path path : inputs) {
             RasterWriter.checkInterrupted();
             try (var reader = RasterReader.open(path)) {
                 var data = reader.metadata();
+                masked |= reader.hasMask();
                 var grid = RasterGrid.from(data);
                 if (first == null) first = data;
                 requireCompatible(catalog.compare(first.geoKeys(), data.geoKeys()));
@@ -164,7 +169,7 @@ public final class RasterMosaic extends RasterSource {
         var output = first.withGrid(width, height, Optional.of(union), first.sampleType(),
                 sentinel(first, first.sampleType(), outputNoData));
         RasterGrid.from(output);
-        return new RasterMosaic(files, windows, output, null, null);
+        return new RasterMosaic(files, windows, output, null, null, masked);
     }
 
     private static boolean sameKeys(GeoKeys a, GeoKeys b) {
@@ -233,7 +238,7 @@ public final class RasterMosaic extends RasterSource {
                 reusable = true;
                 if (result == null) {
                     if (right - left == width && bottom - top == height
-                            && hits.length == 1) {
+                            && hits.length == 1 && !masked) {
                         normalize(pixels, data);
                         return pixels;
                     }
@@ -244,11 +249,17 @@ public final class RasterMosaic extends RasterSource {
                 for (int row = top; row < bottom; row++) {
                     int in = (row - top) * rowSize;
                     int out = ((row - y) * width + left - x) * bands;
-                    if (rgb || (!data.sampleType().floatingPoint() && data.noData().isEmpty())) {
+                    if (pixels.mask == null && (rgb || (!data.sampleType().floatingPoint() && data.noData().isEmpty()))) {
                         pixels.copy(in, result, out, rowSize);
                         filled.set(out, out + rowSize);
                     } else {
                         for (int j = 0; j < rowSize; j++) {
+                            if (!pixels.validPixel((in + j) / bands)) continue;
+                            if (rgb) {
+                                pixels.copy(in + j, result, out + j, 1);
+                                filled.set(out + j);
+                                continue;
+                            }
                             double value = pixels.value(in + j);
                             if (data.isValidSample(value)) {
                                 result.putValue(out + j, value);
@@ -265,9 +276,21 @@ public final class RasterMosaic extends RasterSource {
             }
         }
         if (result == null) result = samples(output, tile);
+        if (masked) result.mask = new byte[width * height];
         for (int i = 0; i < result.size(); i++) {
-            if (filled == null || !filled.get(i)) missing(result, output, i);
-            else if (!rgb && output.noData().isPresent()) checkCollision(output, result.value(i));
+            if (filled == null || !filled.get(i)) {
+                if (!masked || output.noData().isPresent()) missing(result, output, i);
+            } else {
+                if (masked) result.mask[i / bands] = -1;
+                if (!rgb && output.noData().isPresent()) checkCollision(output, result.value(i));
+            }
+        }
+        if (masked && output.noData().isEmpty() && bands > 1 && filled != null) {
+            for (int i = 0; i < result.size(); i++) {
+                if (!filled.get(i) && result.validPixel(i / bands)) {
+                    throw new IOException("Partially missing pixel requires explicit NoData (--nodata)");
+                }
+            }
         }
         return result;
     }

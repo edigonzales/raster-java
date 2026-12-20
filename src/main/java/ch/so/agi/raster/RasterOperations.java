@@ -41,12 +41,14 @@ public final class RasterOperations {
         private final RasterMetadata metadata;
         private final List<RasterSource> readers;
         private final RasterWriter.Tiles tiles;
+        private final boolean masked;
 
         private Result(RasterMetadata metadata, RasterSource source, RasterWriter.Tiles tiles) {
-            this(metadata, source.readers(), tiles);
+            this(metadata, source.readers(), tiles, source.hasMask());
         }
 
-        private Result(RasterMetadata metadata, List<RasterSource> readers, RasterWriter.Tiles tiles) {
+        private Result(RasterMetadata metadata, List<RasterSource> readers, RasterWriter.Tiles tiles, boolean masked) {
+            this.masked = masked;
             this.metadata = metadata;
             this.readers = readers;
             this.tiles = tiles;
@@ -56,6 +58,8 @@ public final class RasterOperations {
         List<RasterSource> readers() {
             return readers;
         }
+
+        @Override public boolean hasMask() { return masked; }
 
         @Override List<LocalTiffSource.Identity> inputs() {
             return readers.stream().flatMap(s -> s.inputs().stream()).distinct().toList();
@@ -89,6 +93,39 @@ public final class RasterOperations {
         public void write(Path target, RasterWriter.Options options) throws IOException {
             RasterWriter.write(target, this, options);
         }
+    }
+
+    /**
+     * Intersects the existing explicit mask with a coincident single-band UInt8 mask.
+     * Keep both sources open and stable. A zero or invalid mask sample excludes a pixel.
+     * @param source original values
+     * @param mask single-band source, nonzero values mark valid pixels
+     * @return lazy view with an explicit per-pixel mask
+     * @throws IOException for CRS lookup failures
+     */
+    public static Result withMask(RasterSource source, RasterSource mask) throws IOException {
+        var a = source.metadata();
+        var b = mask.metadata();
+        if (b.bandCount() != 1 || b.sampleType() != SampleType.UInt8 || a.width() != b.width()
+                || a.height() != b.height() || a.rasterType() != b.rasterType()
+                || !samePixels(a.geoReference(), b.geoReference())) {
+            throw new IllegalArgumentException("Mask requires a coincident single UInt8 band");
+        }
+        if (a.geoReference().isPresent() || !a.geoKeys().entries().isEmpty() || !b.geoKeys().entries().isEmpty()) {
+            requireCompatible(CrsCatalog.load().compare(a.geoKeys(), b.geoKeys()));
+        }
+        var readers = java.util.stream.Stream.concat(source.readers().stream(), mask.readers().stream()).distinct().toList();
+        return new Result(a, readers, (x, y, w, h) -> {
+            var data = source.readBands(x, y, w, h);
+            var validity = mask.readBands(x, y, w, h);
+            byte[] bits = new byte[w * h];
+            for (int i = 0; i < bits.length; i++) {
+                if (data.validPixel(i) && validity.validPixel(i) && validity.bytes()[i] != 0
+                        && b.isValidSample(validity.value(i))) bits[i] = -1;
+            }
+            data.mask = bits;
+            return data;
+        }, true);
     }
 
     /**
@@ -135,7 +172,7 @@ public final class RasterOperations {
                 RasterMetadata.Alpha.NONE, horizontalKeys(first.geoKeys()), first.rasterType(), reference,
                 OptionalDouble.of(Double.NaN), List.of(RasterMetadata.BandMetadata.EMPTY));
         var readers = sources.stream().flatMap(s -> s.readers().stream()).distinct().toList();
-        return new Result(output, readers, formula);
+        return new Result(output, readers, formula, false);
     }
 
     private static boolean samePixels(Optional<RasterMetadata.GeoReference> a, Optional<RasterMetadata.GeoReference> b) {
@@ -186,7 +223,9 @@ public final class RasterOperations {
         var grid = RasterGrid.from(metadata);
         int col = grid.column(x), row = grid.row(y);
         if (col < 0 || row < 0) return OptionalDouble.empty();
-        double value = source.readBand(band, col, row, 1, 1).value(0);
+        var samples = source.readBand(band, col, row, 1, 1);
+        if (!samples.validPixel(0)) return OptionalDouble.empty();
+        double value = samples.value(0);
         return metadata.isValidSample(value) ? OptionalDouble.of(value) : OptionalDouble.empty();
     }
 
@@ -249,7 +288,7 @@ public final class RasterOperations {
     /**
      * Aligns using the source sentinel or, if absent, NaN for floating point.
      * Nearest retains the raw bits of invalid source samples. Integer gaps
-     * require a sentinel when read.
+     * require a sentinel when read unless a mask excludes the whole pixel.
      * @param source open reader or lazy result
      * @param target north-up grid with matching horizontal CRS and compatible heights
      * @param method resampling method, nearest only for RGB and RGBA
@@ -266,7 +305,7 @@ public final class RasterOperations {
     /**
      * Aligns without reprojection. Source keys and band properties are preserved.
      * Both declared vertical systems must match. An explicit sentinel replaces
-     * invalid nearest samples too. Missing integer sentinels and collisions of
+     * invalid unmasked nearest samples too. Missing integer sentinels for unmasked gaps and collisions of
      * valid results with NoData fail with IOException during reads.
      * @param source open reader or lazy result
      * @param target north-up grid with matching horizontal CRS and compatible heights
@@ -319,7 +358,7 @@ public final class RasterOperations {
      * Writes the rectangular union of aligned local rasters. Requires matching GeoKeys,
      * CRS, pixel steps, Z transform, types and band metadata. The last finite, non-NoData
      * sample wins per numeric band. RGB(A) pixels replace whole pixels including alpha
-     * and require unchanged NoData. Uncovered samples require an output sentinel.
+     * and require unchanged NoData. Uncovered samples require an output sentinel unless the entire pixel is masked.
      * Keep files stable until return. Independent calls may write different targets
      * concurrently. Memory covers input descriptors plus tile, decode and compression
      * buffers per worker, plus up to 17 shared 64 KiB decode buffers. The operation
@@ -337,7 +376,7 @@ public final class RasterOperations {
         if (workers < 1) throw new IllegalArgumentException("Mosaic requires a positive worker count");
         var mosaic = RasterMosaic.open(inputs, outputNoData);
         RasterWriter.write(target, mosaic.metadata(), options, mosaic::read, mosaic.inputs(),
-                Math.min(workers, Runtime.getRuntime().availableProcessors()), mosaic);
+                Math.min(workers, Runtime.getRuntime().availableProcessors()), mosaic, mosaic.hasMask());
     }
 
     static OptionalDouble sentinel(RasterMetadata input, SampleType type, OptionalDouble outputNoData)
@@ -398,6 +437,7 @@ public final class RasterOperations {
             boolean bilinear, boolean replaceNoData) {
         RasterSamples read(Window requested) throws IOException {
             var output = samples(metadata, requested);
+            if (source.hasMask()) output.mask = new byte[output.size() / metadata.bandCount()];
             // Intersect by target pixel centres. Outside centres receive the missing value.
             IntToDoubleFunction xs = target::centerX;
             IntToDoubleFunction ys = row -> -target.centerY(row);
@@ -408,7 +448,9 @@ public final class RasterOperations {
             int bottom = firstCenter(ys, top, requested.bottom(), -geo.south());
             if (left != requested.column() || right != requested.right()
                     || top != requested.row() || bottom != requested.bottom()) {
-                for (int i = 0; i < output.size(); i++) missing(output, metadata, i);
+                if (metadata.noData().isPresent() || output.mask == null) {
+                    for (int i = 0; i < output.size(); i++) missing(output, metadata, i);
+                }
             }
             if (left < right && top < bottom) {
                 render(new Window(left, top, right - left, bottom - top), requested, output);
@@ -454,6 +496,13 @@ public final class RasterOperations {
                                 output, out, inputMetadata, values, xWeights, yWeights);
                     } else {
                         int in = (j * width + column(col) - x0) * bands;
+                        if (output.mask != null) {
+                            output.mask[out / bands] = pixels.mask[in / bands];
+                            if (!pixels.validPixel(in / bands)) {
+                                pixels.copy(in, output, out, bands);
+                                continue;
+                            }
+                        }
                         if (replaceNoData) {
                             for (int band = 0; band < bands; band++) {
                                 double value = pixels.value(in + band);
@@ -491,7 +540,7 @@ public final class RasterOperations {
                         double wx = dx == 0 ? horizontal.lower() : horizontal.upper();
                         if (wx <= 0) continue;
                         double value = inputSamples.value((row * width + col) * bands + band);
-                        if (inputMetadata.isValidSample(value)) {
+                        if (inputSamples.validPixel(row * width + col) && inputMetadata.isValidSample(value)) {
                             values[count] = value;
                             xWeights[count] = wx;
                             yWeights[count++] = wy;
@@ -501,6 +550,7 @@ public final class RasterOperations {
                 if (count == 0) {
                     missing(output, metadata, out + band);
                 } else {
+                    if (output.mask != null) output.mask[out / bands] = -1;
                     double value = RasterMath.mean(values, xWeights, yWeights, count);
                     checkCollision(metadata, value);
                     output.doubles()[out + band] = value;
@@ -565,6 +615,7 @@ public final class RasterOperations {
             Window target) throws IOException {
         var output = samples(metadata, target);
         var seen = new BitSet(output.size());
+        if (source.hasMask()) output.mask = new byte[output.size() / metadata.bandCount()];
         int left = MaxMapping.clippedFine(target.column(), map.x, map.factorX, map.sourceWidth);
         int right = MaxMapping.clippedFine(target.right(), map.x, map.factorX, map.sourceWidth);
         int top = MaxMapping.clippedFine(target.row(), map.y, map.factorY, map.sourceHeight);
@@ -581,6 +632,7 @@ public final class RasterOperations {
                     int targetRow = (int) (map.y + (y + row) / map.factorY - target.row());
                     for (int col = 0; col < width; col++) {
                         int targetCol = (int) (map.x + (x + col) / map.factorX - target.column());
+                        if (!samples.validPixel(row * width + col)) continue;
                         int in = (row * width + col) * bands;
                         int out = (targetRow * target.width() + targetCol) * bands;
                         for (int band = 0; band < bands; band++, in++, out++) {
@@ -598,8 +650,10 @@ public final class RasterOperations {
             y += height;
         }
         for (int i = 0; i < output.size(); i++) {
-            if (seen.get(i)) checkCollision(metadata, output.value(i));
-            else missing(output, metadata, i);
+            if (seen.get(i)) {
+                checkCollision(metadata, output.value(i));
+                if (output.mask != null) output.mask[i / bands] = -1;
+            } else if (output.mask == null || metadata.noData().isPresent()) missing(output, metadata, i);
         }
         return output;
     }

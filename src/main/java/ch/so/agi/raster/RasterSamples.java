@@ -13,6 +13,19 @@ public final class RasterSamples {
     private final SampleType type;
     private final int size;
     private final Object array;
+    // Optional explicit, shared per-pixel validity. Independent of the raw band values.
+    byte[] mask;
+
+    RasterSamples(RasterSamples values, byte[] mask) {
+        type = values.type;
+        size = values.size;
+        array = values.array;
+        this.mask = mask;
+    }
+
+    boolean validPixel(int pixel) {
+        return mask == null || mask[pixel] != 0;
+    }
 
     /**
      * Allocates zero-initialised storage.

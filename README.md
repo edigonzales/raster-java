@@ -7,8 +7,8 @@ kannst du Werte abfragen, Formeln auswerten, Raster zuschneiden, auf ein gemeins
 Pixelraster ausrichten und lokale Kacheln zu einem Mosaik zusammenfügen.
 Die übrigen Rasterbefehle lesen lokale Dateien und HTTP(S)-URLs.
 
-Georeferenzierte Raster müssen nordorientiert sein. Rotation, Scherung,
-interne Masken und Reprojektion werden nicht unterstützt. TIFFs ohne
+Georeferenzierte Raster müssen nordorientiert sein. Rotation, Scherung
+und Reprojektion werden nicht unterstützt. TIFFs ohne
 Georeferenzierung lassen sich mit Pixelkoordinaten bearbeiten.
 
 ## Voraussetzungen und Build
@@ -140,6 +140,24 @@ mean=607.75
 `stats` zählt NaN separat. Numerische NoData-Werte wie `-9999` und
 Unendlichkeiten gehen in die Statistik ein.
 
+### Masken und leere Blöcke
+
+`info` meldet mit `hasMask` eine interne 1-Bit-Maske. `stats` wertet
+standardmässig Rohwerte aus. `--valid-only` schliesst gesperrte Pixel und
+ungültige Bandwerte einschliesslich NoData aus.
+
+```sh
+./bin/raster translate heights.tif masked.tif --mask validity.tif --sparse
+./bin/raster stats masked.tif --window 0,0,16,16 --valid-only
+```
+
+`--mask` verknüpft die vorhandene Maske mit einem deckungsgleichen
+UInt8-Band auf dem Ausgaberaster. Nur gültige Werte ungleich null
+geben ein Pixel frei. Die Rohwerte bleiben erhalten. `--sparse`
+spart vollständig mit NoData oder bei fehlendem NoData mit null
+belegte Datenkacheln aus. Einige TIFF-Reader verstehen diese
+GDAL-Erweiterung nicht. [Details zur Java-API](docs/bibliothek.md#masken-und-sparse-tiff).
+
 ### Koordinatenreferenzsysteme prüfen
 
 `crs` zeigt Name, Typ, Einheit und Achsen eines EPSG-Codes.
@@ -223,8 +241,9 @@ Raster einen Höhenbezug, muss auch dieser übereinstimmen.
 
 Mit `--nodata` legst du den Ersatzwert für ungültige Pixel fest. Die Option
 steht vor den Schreiboptionen. Ohne sie übernimmt `align` die NoData-Angabe
-der Quelle. Fehlt sie, verwendet es bei Gleitkommawerten NaN. Für Lücken
-in Ganzzahlrastern ist ein darstellbarer NoData-Wert erforderlich.
+der Quelle. Fehlt sie, verwendet es bei Gleitkommawerten NaN. Bei Ganzzahlrastern
+kann eine interne Maske vollständig fehlende Pixel markieren. Übrige
+Lücken benötigen einen darstellbaren NoData-Wert.
 
 ### Lokale Raster zu einem Mosaik zusammenfügen
 
@@ -242,7 +261,8 @@ Alle Eingaben müssen auf demselben Pixelgitter liegen und in GeoKeys,
 Datentyp und Bandmetadaten übereinstimmen. Bei Überlappung gewinnt pro
 numerischem Band der letzte gültige Wert. Für Lücken gilt `--nodata`,
 sonst der Wert der ersten Datei oder bei Gleitkommazahlen ersatzweise NaN.
-Ganzzahlige Ausgaben mit Lücken brauchen einen NoData-Wert.
+Bei Ganzzahlen brauchen Lücken einen NoData-Wert, ausser wenn eine
+vorhandene Maske das gesamte Pixel sperrt.
 
 `--threads 1` arbeitet seriell. Standard sind bis zu vier verfügbare
 Prozessoren. Du kannst auch mehr anfordern. Der Speicherbedarf hängt von
@@ -307,6 +327,8 @@ Diese Optionen gelten für `translate`, `clip`, `align`, `calc` und `mosaic`.
 
 | Option | Werte und Bedeutung | Standard |
 |---|---|---|
+| `--mask` | Deckungsgleiches UInt8-Raster zur weiteren Einschränkung der Gültigkeit | keine zusätzliche Maske |
+| `--sparse` | Implizite Leerblöcke im GDAL-Format erlauben | aus |
 | `--format` | `auto`, `classic` oder `bigtiff` | `auto` |
 | `--compression` | `none`, `deflate`, `lzw`, `zstd` oder `jpeg` | `deflate` |
 | `--jpeg-quality` | Nur mit `--compression jpeg`. Qualität von 1 bis 100. JPEG erfordert Predictor 1 und RGB, daher für `calc` ausgeschlossen. | `85` |

@@ -4699,3 +4699,88 @@ Die bestehende Rasterquelle genügt für die verkettete Verarbeitung,
 nur der konkrete Index braucht eine eigene Persistenz. UTF-8, Links und
 Anker, Skills, Frontmatter und beide Diff-Prüfungen bestanden.
 Lokal auf macOS ARM64 abgenommen, Linux-CI ausstehend.
+
+## R9.4 – Masken und Sparse TIFF (20.12.2026)
+
+`git switch -c codex/r94-masks` ab `c23f787`, Arbeitsbaum und Index
+anfangs sauber. Masken und Rohwerte bleiben getrennt. RIDX Version 2
+erfordert einen Neuaufbau alter Indizes. Die bisherigen Konstruktoren
+von `RasterWriter.Options` schreiben weiterhin dicht. Beim Zerlegen
+des Records muss der neue Parameter berücksichtigt werden.
+
+### Prüfungen und Messverfahren
+
+Umgebung und temporäres Verzeichnis wie R9.3. `./gradlew test installDist javadoc`
+und `gdalpython "$D/check94"` für die gezielte JVM-Prüfung. Das Lesen
+über HTTP und die Ausgabe als paralleles Sparse BigTIFF mit COG-Layout
+lieferten die erwarteten Pixel, Masken und NoData in allen vier Stufen.
+Zwei Javadoc-Warnungen korrigiert. `zsh "$D/cases94"` prüfte mit beiden
+CLIs die Beispiele für `--mask` und `--valid-only`, fehlerhafte Blockpaare
+mit nur einer Null sowie das letzte Fenster eines logisch 64 GiB grossen
+Float32-Rasters. Mit 16 MiB JVM-Heap und zwei Workern wurden 8192 × 8192
+Float32-Werte ohne Kompression auf 270’724 Bytes geschrieben und alle
+Werte blockweise mit GDAL verglichen.
+
+`zsh "$D/build" 94` bestand mit `./gradlew dependencies --configuration runtimeClasspath`
+(CRS Java 0.1.0-SNAPSHOT und Aircompressor 2.0.3), `./gradlew clean check`,
+`./gradlew installDist javadoc`, `./gradlew nativeCompile`, `./gradlew nativeTest`
+(107 Tests je Lauf) und `gdalpython -u src/test/reference/verify.py` mit
+Temurin 21, ausgeliefertem JAR, JVM- und Native-CLI. Externes
+`HeightRaster` mit `javac --release 21` und `native-image --no-fallback`
+prüfte CRS, ZSTD, Masken-Callback, Sparse-Ausgabe und RIDX. `cmp` bestätigte
+identische Ergebnisse. Bekannte Unsafe-Warnung von Aircompressor.
+
+`zsh "$D/perf94"` mit `python3 compare94.py trial94 R93c R94 R94sp gd16`.
+Lokales dichtes Float32-Raster 4096² mit nur einem gültigen Pixel,
+NoData −9999, DEFLATE, Predictor 1, Tiles 256², zwei Worker. Kompletter
+Export inkl. Öffnen und Schliessen. JVM-Heap bzw. GDAL-Cache 16 MiB.
+R93c und R94 dicht, R94sp und GDAL mit Sparse. Erst GDAL-Vollvergleich
+inklusive Grid und CRS, dann je drei Prozesse in wechselnder Reihenfolge
+mit sechs Exporten bei warmem Dateicache. Median und Spannweite des
+ersten Aufrufs und der letzten drei je Prozess. RSS je Prozess,
+Allokationen separat mit ThreadMXBean, jede Ausgabe byteweise mit dem
+jeweiligen Vorlauf verglichen.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R93c | 2 | 165.1 (163–169) | 130.2 (129–133) | 128.8 | 70.2/72.5 | 2.2 | 74888 |
+| R94 | 2 | 163.6 (163–169) | 131.2 (130–181) | 127.9 | 67.3/67.8 | 2.3 | 74888 |
+| R94sp | 2 | 76.7 (77–77) | 35.9 (35–38) | 467.2 | 73.4/76.1 | 2.3 | 2723 |
+| gd16 | 2 | 29.7 (28–30) | 20.3 (20–22) | 825.3 | 84.3/84.3 | – | 2733 |
+
+Der Vorteil gilt für diese extreme Verteilung. Bei dichter Ausgabe
+überlappen sich die Laufzeiten. Bei Sparse sinken Zeit und Dateigrösse,
+der gemessene RSS liegt etwas höher. GDAL bleibt schneller.
+
+### Korrekturen nach Review
+
+Unabhängiger Review und anschliessender Vereinfachungsreview auf
+`cf9f270e`. Mehrbandige Average-Overviews ohne Sentinel behalten NaN,
+teilweise fehlende Ganzzahlbänder ohne Sentinel scheitern beim Mosaik
+auch über RIDX. Das reine Tiles-Callback nutzt Rohwerte und teilt
+das Array ohne Kopie. Bei Summenüberlauf verwendet `stats` dieselbe
+Fensterschleife erneut mit exakter Summe. Maskenanzeige für Overviews
+und Dokumentation korrigiert.
+
+`zsh "$D/build" 94b` wiederholte alle Produktprüfungen erfolgreich
+mit je 108 Tests. `gdalpython "$D/check94"` und `zsh "$D/recheck94"`
+bestätigten auch die Reproduktionen aus dem Review mit den gebauten
+Produkten. `zsh "$D/perf94b"` wiederholte die Messung unverändert.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R93c | 2 | 162.6 (162–165) | 130.6 (130–132) | 128.5 | 65.6/68.0 | 2.2 | 74888 |
+| R94b | 2 | 165.5 (163–169) | 131.0 (130–133) | 128.0 | 69.7/71.7 | 2.3 | 74888 |
+| R94bsp | 2 | 77.3 (77–78) | 35.9 (35–40) | 467.5 | 78.8/79.0 | 2.3 | 2723 |
+| gd16 | 2 | 28.7 (28–29) | 20.5 (20–21) | 818.2 | 84.2/84.4 | – | 2733 |
+
+### Abschluss
+
+Erneuter unabhängiger Review und Vereinfachungsreview von `8a91d9df`
+ohne offenen fachlichen Befund. Die Maske nutzt die bestehende
+Fensterdekodierung und die vorhandene Tile-Pipeline. Das zusätzliche
+Callback ist nur bei selbst berechneten Masken erforderlich. Redaktionellen
+Hinweis zur Integer-Ausnahme auch in der kurzen align-Javadoc nachgezogen,
+`./gradlew javadoc` und `zsh "$D/docs"` für UTF-8, Links, Anker,
+Skill-Verweise, Frontmatter und Whitespace bestanden. macOS ARM64
+lokal abgenommen. Linux-CI ausstehend.

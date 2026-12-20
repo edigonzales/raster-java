@@ -155,7 +155,7 @@ final class RasterFormula implements RasterWriter.Tiles {
             int slot = sources.indexOf(source);
             return (w, p) -> {
                 double value = w[slot].value(p * bands + band);
-                return metadata.isValidSample(value) ? value : Double.NaN;
+                return w[slot].validPixel(p) && metadata.isValidSample(value) ? value : Double.NaN;
             };
         }
 

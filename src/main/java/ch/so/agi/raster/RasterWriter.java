@@ -63,10 +63,36 @@ public final class RasterWriter {
      * @param zstdLevel ZSTD only: 1 for fast search, 2 for denser search, 3 for
      *        Aircompressor's default. Use 0 with other codecs. Levels 1 and 2
      *        trade larger files and no optional frame checksum for speed.
+     * @param sparse omit implicit NoData or zero tiles (GDAL extension)
      * @param jpegQuality 1 through 100 for JPEG (lossy even at 100), zero for other codecs
      */
     public record Options(Container container, boolean cog, TiffCompression compression, int predictor,
-            int tileWidth, int tileHeight, Overview overview, boolean replaceExisting, int zstdLevel, int jpegQuality) {
+            int tileWidth, int tileHeight, Overview overview, boolean replaceExisting, int zstdLevel, int jpegQuality,
+            boolean sparse) {
+        /** Creates a dense file with explicit codec settings.
+         * @param container requested container
+         * @param cog cloud layout
+         * @param compression codec
+         * @param predictor TIFF predictor
+         * @param tileWidth tile width
+         * @param tileHeight tile height
+         * @param overview overview filter
+         * @param replaceExisting allow replacement
+         * @param zstdLevel ZSTD strategy
+         * @param jpegQuality JPEG quality
+         */
+        public Options(Container container, boolean cog, TiffCompression compression, int predictor,
+                int tileWidth, int tileHeight, Overview overview, boolean replaceExisting, int zstdLevel, int jpegQuality) {
+            this(container, cog, compression, predictor, tileWidth, tileHeight, overview, replaceExisting,
+                    zstdLevel, jpegQuality, false);
+        }
+
+        /** {@return settings with GDAL sparse tiles enabled} */
+        public Options withSparse() {
+            return new Options(container, cog, compression, predictor, tileWidth, tileHeight, overview,
+                    replaceExisting, zstdLevel, jpegQuality, true);
+        }
+
         /** Automatic container, ordinary TIFF, DEFLATE without prediction, 256 by 256 tiles, no replacement. */
         public static final Options DEFAULT = new Options(
                 Container.AUTO, false, TiffCompression.DEFLATE, 1, 256, 256, Overview.NEAREST, false);
@@ -178,14 +204,16 @@ public final class RasterWriter {
         if (workers < 1) throw new IllegalArgumentException("Worker count must be positive");
         var inputs = source.inputs();
         write(target, source.metadata(), options, tiles(source), inputs,
-                Math.min(workers, Runtime.getRuntime().availableProcessors()), null);
+                Math.min(workers, Runtime.getRuntime().availableProcessors()), null, source.hasMask());
     }
 
     /**
      * Writes computed tiles in row order. For COG overviews a preliminary pass
      * requests tiles in groups of up to 2 by 2. The caller must prevent replacement
      * of any input files hidden inside the callback. Use the source overload when
-     * streaming a reader or operation result.
+     * streaming a reader or operation result. This overload takes raw values
+     * only, even for samples returned by a reader. Pass a MaskTiles callback
+     * or a RasterSource to include a mask.
      * @param target output file in an existing directory
      * @param metadata logical grid and bands
      * @param options output encoding and replacement policy
@@ -195,7 +223,48 @@ public final class RasterWriter {
      */
     public static void write(Path target, RasterMetadata metadata, Options options, Tiles source) throws IOException {
         Objects.requireNonNull(source);
-        write(target, metadata, options, (x, y, w, h, work) -> source.read(x, y, w, h), List.of(), 1, null);
+        write(target, metadata, options, (x, y, w, h, work) -> {
+            var data = source.read(x, y, w, h);
+            return data == null || data.mask == null ? data : new RasterSamples(data, null);
+        }, List.of(), 1, null, false);
+    }
+
+    /** Supplies one explicit mask byte (0 or 255) per pixel in row order. */
+    @FunctionalInterface
+    public interface MaskTiles {
+        /** Reads the explicit mask for a data tile.
+         * @param x first column
+         * @param y first row
+         * @param w actual width
+         * @param h actual height
+         * @return mask for this window
+         * @throws IOException on read failure
+         */
+        byte[] read(int x, int y, int w, int h) throws IOException;
+    }
+
+    /** Serial computed output including a reproducible explicit mask.
+     * @param target output file, distinct from any callback inputs
+     * @param metadata grid and bands
+     * @param options encoding and publication settings
+     * @param source sample callback
+     * @param mask validity callback
+     * @throws IOException for invalid tiles or I/O failure
+     */
+    public static void write(Path target, RasterMetadata metadata, Options options, Tiles source, MaskTiles mask)
+            throws IOException {
+        write(target, metadata, options, (x, y, w, h, work) -> {
+            var values = source.read(x, y, w, h);
+            if (values == null) throw new IOException("Missing samples");
+            byte[] validity = mask.read(x, y, w, h);
+            checkMask(validity, w * h);
+            return new RasterSamples(values, validity);
+        }, List.of(), 1, null, true);
+    }
+
+    private static void checkMask(byte[] mask, int count) throws IOException {
+        if (mask == null || mask.length != count) throw new IOException("Missing or mismatched mask");
+        for (byte b : mask) if (b != 0 && b != -1) throw new IOException("Mask must contain 0 or 255");
     }
 
     // Internal tiles can use the worker's storage until the next read.
@@ -213,7 +282,7 @@ public final class RasterWriter {
     }
 
     static void write(Path target, RasterMetadata metadata, Options options, TileReader source,
-            List<LocalTiffSource.Identity> inputs, int workers, Closeable resources) throws IOException {
+            List<LocalTiffSource.Identity> inputs, int workers, Closeable resources, boolean masked) throws IOException {
         checkInterrupted();
         int tileBytes = validate(metadata, options);
         long codecBound = TiffBlockEncoder.maxLength(options, tileBytes);
@@ -230,10 +299,10 @@ public final class RasterWriter {
         checkTarget(target, inputs, options);
         var shapes = shapes(metadata, options);
         boolean big = options.container == Container.BIGTIFF;
-        var layout = new TiffLayout(shapes, metadata, options, big, true);
+        var layout = new TiffLayout(shapes, metadata, options, big, true, masked);
         long upperBound = layout.upperBound((int) codecBound);
         if (options.container == Container.AUTO && upperBound > TiffLayout.CLASSIC_LIMIT) {
-            layout = new TiffLayout(shapes, metadata, options, true, true);
+            layout = new TiffLayout(shapes, metadata, options, true, true, masked);
         } else if (!big) {
             layout.checkEnd(layout.dataStart);
             if (options.compression == TiffCompression.NONE) layout.checkEnd(upperBound);
@@ -381,12 +450,13 @@ public final class RasterWriter {
         int limit = count == 1 ? 1 : (int) Math.min(shape.tiles(), (long) count + extra);
         while (encoders.outputs.size() < limit) encoders.outputs.add(ByteBuffer.allocate(encoders.codecBound));
 
-        var pending = new ArrayDeque<Future<ByteBuffer>>();
+        var maskDirectory = layout.maskFor(directory);
+        var pending = new ArrayDeque<Future<Encoded>>();
         try (var pool = count == 1 ? null : Executors.newFixedThreadPool(count)) {
             long next = 0;
             for (long tile = 0; tile < shape.tiles(); tile++) {
                 checkInterrupted();
-                ByteBuffer data;
+                Encoded data;
                 if (pool == null) {
                     data = encode(tile, shape, metadata, options, source, available.element(), encoders.outputs.getFirst());
                 } else {
@@ -406,7 +476,11 @@ public final class RasterWriter {
                     }
                     data = pending.remove().get();
                 }
-                position = layout.writeTile(output, directory, tile, position, data);
+                position = layout.writeTile(output, directory, tile, position, data.bytes);
+                if (maskDirectory != null) {
+                    if (data.mask == null) throw new IOException("Missing TIFF mask");
+                    position = layout.writeTile(output, maskDirectory, tile, position, data.mask);
+                } else if (data.mask != null) throw new IOException("Unexpected TIFF mask");
             }
             return position;
         } catch (InterruptedException interrupted) {
@@ -420,14 +494,47 @@ public final class RasterWriter {
         }
     }
 
-    private static ByteBuffer encode(long index, TiffLayout.Shape shape, RasterMetadata metadata, Options options,
+    private record Encoded(ByteBuffer bytes, ByteBuffer mask) {}
+
+    private static Encoded encode(long index, TiffLayout.Shape shape, RasterMetadata metadata, Options options,
             TileReader source, Worker worker, ByteBuffer output) throws IOException {
         int x = (int) (index % shape.across()) * options.tileWidth;
         int y = (int) (index / shape.across()) * options.tileHeight;
         int width = Math.min(options.tileWidth, shape.width() - x);
         int height = Math.min(options.tileHeight, shape.height() - y);
         var samples = tile(source, metadata, x, y, width, height, worker.input);
-        return worker.encoder.encode(samples, width, height, output);
+        ByteBuffer mask = samples.mask == null ? null : packMask(samples.mask, width, height, options);
+        ByteBuffer bytes = options.sparse && implicit(samples, metadata) ? output.clear().limit(0)
+                : worker.encoder.encode(samples, width, height, output);
+        return new Encoded(bytes, mask);
+    }
+
+    private static boolean implicit(RasterSamples samples, RasterMetadata metadata) {
+        double fill = metadata.noData().orElse(0);
+        if (Double.isNaN(fill)) return false; // Preserve NaN payloads.
+        for (int i = 0; i < samples.size(); i++) {
+            if (Double.compare(samples.value(i), fill) != 0) return false;
+        }
+        return true;
+    }
+
+    private static ByteBuffer packMask(byte[] mask, int width, int height, Options options) throws IOException {
+        checkMask(mask, width * height);
+        var bytes = new java.io.ByteArrayOutputStream();
+        int stride = options.tileWidth / 8;
+        byte[] row = new byte[stride];
+        try (var out = new java.util.zip.DeflaterOutputStream(bytes)) {
+            for (int y = 0; y < options.tileHeight; y++) {
+                java.util.Arrays.fill(row, (byte) 0);
+                if (y < height) {
+                    for (int x = 0; x < width; x++) {
+                        if (mask[y * width + x] != 0) row[x / 8] |= (byte) (128 >>> (x & 7));
+                    }
+                }
+                out.write(row);
+            }
+        }
+        return ByteBuffer.wrap(bytes.toByteArray());
     }
 
     private static RasterSamples tile(TileReader source, RasterMetadata metadata, int x, int y, int width, int height,
@@ -453,7 +560,7 @@ public final class RasterWriter {
                         (int) TiffBlockEncoder.maxLength(temporary, encoders.tileBytes)) : null) {
             for (int level = 1; level < shapes.size(); level++) {
                 checkInterrupted();
-                var stored = new Stored(new TiffLayout(List.of(shapes.get(level)), metadata, temporary, true, false),
+                var stored = new Stored(new TiffLayout(List.of(shapes.get(level)), metadata, temporary, true, false, finalLayout.masked),
                         Files.createTempFile(parent, ".raster-overview-", ".tmp"));
                 stores.files.add(stored);
                 var layout = stored.layout;
@@ -482,7 +589,7 @@ public final class RasterWriter {
                 }
                 try (var input = new LocalTiffSource(FileChannel.open(stored.path, StandardOpenOption.READ), stored.path, null)) {
                     long from = stored.layout.dataStart;
-                    long size = input.size() - from;
+                    long size = Math.max(0, input.size() - from);
                     finalLayout.checkEnd(TiffLayout.add(position, size));
                     output.position(position);
                     while (size > 0) {
@@ -498,6 +605,11 @@ public final class RasterWriter {
                         long bytes = stored.layout.tileSize(input, sourceDirectory, tile);
                         finalLayout.writeIndex(output, directory, tile, position, bytes);
                         position += bytes;
+                        if (finalLayout.masked) {
+                            long maskSize = stored.layout.tileSize(input, stored.layout.maskFor(sourceDirectory), tile);
+                            finalLayout.writeIndex(output, finalLayout.maskFor(directory), tile, position, maskSize);
+                            position += maskSize;
+                        }
                     }
                 }
             }
@@ -520,6 +632,7 @@ public final class RasterWriter {
                 if (originX >= previous.width()) break;
                 int columns = Math.min(options.tileWidth, previous.width() - (int) originX);
                 var samples = tile(source, metadata, (int) originX, (int) originY, columns, rows, work);
+                if (samples.mask != null && target.mask == null) target.mask = new byte[width * height];
                 for (int row = 0; row < rows; row += 2) {
                     for (int col = 0; col < columns; col += 2) {
                         int from = (row * columns + col) * bands;
@@ -527,16 +640,20 @@ public final class RasterWriter {
                                 + dx * (options.tileWidth / 2) + col / 2) * bands;
                         if (valid == null) {
                             samples.copy(from, target, to, bands);
+                            if (target.mask != null) target.mask[to / bands] = samples.mask[from / bands];
                         } else {
                             for (int band = 0; band < bands; band++) {
                                 int count = 0;
                                 for (int j = row; j < Math.min(row + 2, rows); j++) {
                                     for (int i = col; i < Math.min(col + 2, columns); i++) {
                                         double value = samples.value((j * columns + i) * bands + band);
-                                        if (metadata.isValidSample(value)) valid[count++] = value;
+                                        if (samples.validPixel(j * columns + i) && metadata.isValidSample(value)) valid[count++] = value;
                                     }
                                 }
-                                putAverage(target, to + band, valid, count, metadata);
+                                if (target.mask != null && count > 0) target.mask[to / bands] = -1;
+                                if (count != 0 || metadata.sampleType().floatingPoint() || metadata.noData().isPresent()) {
+                                    putAverage(target, to + band, valid, count, metadata);
+                                }
                             }
                         }
                     }

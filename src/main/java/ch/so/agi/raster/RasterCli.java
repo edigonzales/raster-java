@@ -21,12 +21,12 @@ final class RasterCli {
               raster index <directory> <output.ridx> [--replace]
               raster info <file-or-url> [--overview <index>]
               raster sample <file-or-url> --col <column> --row <row> [--band <index>] [--overview <index>]
-              raster stats <file-or-url> --window <column>,<row>,<width>,<height> [--band <index>] [--overview <index>]
+              raster stats <file-or-url> --window <column>,<row>,<width>,<height> [--valid-only] [--band <index>] [--overview <index>]
               raster crs <EPSG-code> [--catalog <file>]
               raster compare-crs <file> --wkt <file> [--catalog <file>]
               raster translate <file-or-url> <output> [--threads <count>] [--cog] [--replace] [--format auto|classic|bigtiff]
                 [--compression none|deflate|lzw|zstd|jpeg] [--predictor 1|2|3] [--tile <width>,<height>]
-                [--zstd-level 1|2|3] [--jpeg-quality 1..100] [--overview nearest|average]
+                [--sparse] [--mask <file-or-url>] [--zstd-level 1|2|3] [--jpeg-quality 1..100] [--overview nearest|average]
               raster sample-world <file-or-url> --xy <x>,<y> [--band <index>] [--wkt <file>]
               raster clip <file-or-url> <output> --window <col>,<row>,<width>,<height> [writer options]
               raster clip <file-or-url> <output> --bounds <west>,<south>,<east>,<north> [writer options]
@@ -86,12 +86,14 @@ final class RasterCli {
                 try (var source = open(args[1])) {
                     if (!(source instanceof RasterReader reader)) {
                         require(selection.overview < 0);
-                        yield info(source.metadata(), null);
+                        yield info(source.metadata(), null) + "\nhasMask=" + source.hasMask();
                     }
                     if (selection.overview >= 0) {
-                        yield info(reader.overviewMetadata(selection.overview), reader.overviewStorage(selection.overview));
+                        yield info(reader.overviewMetadata(selection.overview), reader.overviewStorage(selection.overview))
+                                + "\nhasMask=" + reader.hasMask();
                     }
                     var result = new StringBuilder(info(reader.metadata(), reader.storage()));
+                    result.append("\nhasMask=").append(reader.hasMask());
                     var overviews = reader.overviews();
                     result.append("\noverviewCount=").append(overviews.size());
                     for (int i = 0; i < overviews.size(); i++) {
@@ -113,7 +115,10 @@ final class RasterCli {
                 }
             }
             case "stats" -> {
-                var selection = selection(args, 4, true);
+                require(args.length >= 4);
+                boolean valid = Arrays.asList(args).subList(4, args.length).contains("--valid-only");
+                var selection = selection(valid ? Arrays.stream(args).filter(a -> !a.equals("--valid-only"))
+                        .toArray(String[]::new) : args, 4, true);
                 require(args[2].equals("--window"));
                 String[] parts = args[3].split(",", -1);
                 require(parts.length == 4);
@@ -122,7 +127,7 @@ final class RasterCli {
                 int width = Integer.parseInt(parts[2]);
                 int height = Integer.parseInt(parts[3]);
                 try (var reader = open(args[1])) {
-                    yield stats(selection.read(reader, col, row, width, height));
+                    yield stats(reader, selection, new RasterGrid.Window(col, row, width, height), valid, false);
                 }
             }
             case "compare-crs" -> {
@@ -137,7 +142,7 @@ final class RasterCli {
                 require(args.length >= 3);
                 var options = writeOptions(args, 3);
                 try (var reader = open(args[1])) {
-                    RasterWriter.write(Path.of(args[2]), reader, options.writer(), options.workers());
+                    options.write(Path.of(args[2]), reader);
                 }
                 yield "written=" + args[2];
             }
@@ -184,7 +189,7 @@ final class RasterCli {
     private static String clip(String[] args) throws IOException {
         require(args.length >= 5);
         String[] parts = parts(args[4], 4);
-        var options = writeOptions(args, 5).writer();
+        var options = writeOptions(args, 5);
         try (var reader = open(args[1])) {
             var result = switch (args[3]) {
                 case "--window" -> RasterOperations.clip(reader, new RasterGrid.Window(
@@ -195,7 +200,7 @@ final class RasterCli {
                         Double.parseDouble(parts[2]), Double.parseDouble(parts[3])));
                 default -> throw new IllegalArgumentException(USAGE);
             };
-            result.write(Path.of(args[2]), options);
+            options.write(Path.of(args[2]), result);
             return "written=" + args[2];
         }
     }
@@ -223,7 +228,7 @@ final class RasterCli {
                 require(!inputs.containsKey(name));
                 inputs.put(name, open(args[i].substring(split + 1)));
             }
-            RasterOperations.calc(args[2], inputs).write(Path.of(args[1]), writeOptions(args, i).writer());
+            writeOptions(args, i).write(Path.of(args[1]), RasterOperations.calc(args[2], inputs));
         }
         return "written=" + args[1];
     }
@@ -234,7 +239,13 @@ final class RasterCli {
         require(end > 2);
         var inputs = Arrays.stream(args, 2, end).map(Path::of).toList();
         var options = writeOptions(args, end);
-        RasterOperations.mosaic(inputs, Path.of(args[1]), options.writer(), options.noData(), options.workers());
+        if (options.mask == null) {
+            RasterOperations.mosaic(inputs, Path.of(args[1]), options.writer(), options.noData(), options.workers());
+        } else {
+            try (var mosaic = RasterMosaic.open(inputs, options.noData())) {
+                options.write(Path.of(args[1]), mosaic);
+            }
+        }
         return "written=" + args[1];
     }
 
@@ -252,12 +263,11 @@ final class RasterCli {
             noData = noData(args[options + 1]);
             options += 2;
         }
-        var writer = writeOptions(args, options).writer();
+        var writer = writeOptions(args, options);
         var output = Path.of(args[3]);
         try (var reader = open(args[1]); var grid = open(args[2])) {
             for (var input : grid.inputs()) RasterWriter.checkAlias(output, input);
-            RasterOperations.align(reader, RasterGrid.from(grid.metadata()), method, CrsCatalog.load(), noData)
-                    .write(output, writer);
+            writer.write(output, RasterOperations.align(reader, RasterGrid.from(grid.metadata()), method, CrsCatalog.load(), noData));
             return "written=" + args[3];
         }
     }
@@ -268,7 +278,14 @@ final class RasterCli {
         return parts;
     }
 
-    private record WriteOptions(RasterWriter.Options writer, int workers, OptionalDouble noData) {}
+    private record WriteOptions(RasterWriter.Options writer, int workers, OptionalDouble noData, String mask) {
+        void write(Path target, RasterSource source) throws IOException {
+            try (var validity = mask == null ? null : open(mask)) {
+                RasterWriter.write(target, validity == null ? source : RasterOperations.withMask(source, validity),
+                        writer, workers);
+            }
+        }
+    }
 
     private static WriteOptions writeOptions(String[] args, int start) {
         boolean mosaic = args[0].equals("mosaic");
@@ -281,11 +298,16 @@ final class RasterCli {
         int predictor = options.predictor();
         int zstdLevel = 3, jpegQuality = 85;
         int width = options.tileWidth(), height = options.tileHeight();
-        boolean cog = false, replace = false;
+        boolean cog = false, replace = false, sparse = false;
+        String mask = null;
         var seen = new HashSet<String>();
         for (int i = start; i < args.length; i++) {
             String flag = args[i];
             require(seen.add(flag));
+            if (flag.equals("--sparse")) {
+                sparse = true;
+                continue;
+            }
             if (flag.equals("--cog")) {
                 cog = true;
                 continue;
@@ -297,6 +319,7 @@ final class RasterCli {
             require(++i < args.length);
             String value = args[i];
             switch (flag) {
+                case "--mask" -> mask = value;
                 case "--threads" -> {
                     require(mosaic || args[0].equals("translate"));
                     workers = Integer.parseInt(value);
@@ -330,7 +353,7 @@ final class RasterCli {
         var writer = new RasterWriter.Options(container, cog, compression, predictor, width, height, overview, replace,
                 compression == TiffCompression.ZSTD ? zstdLevel : 0,
                 compression == TiffCompression.JPEG ? jpegQuality : 0);
-        return new WriteOptions(writer, workers, noData);
+        return new WriteOptions(sparse ? writer.withSparse() : writer, workers, noData, mask);
     }
 
     private static CrsCatalog catalogue(String[] args, int start) throws IOException {
@@ -441,40 +464,57 @@ final class RasterCli {
         return Long.toString((long) value);
     }
 
-    private static String stats(RasterSamples values) {
-        int count = 0;
+    private static String stats(RasterSource source, Selection selection, RasterGrid.Window window,
+            boolean valid, boolean exactSum) throws IOException {
+        var data = source.metadata();
+        if (selection.overview >= 0 && source instanceof RasterReader reader) {
+            data = reader.overviewMetadata(selection.overview);
+        }
+        window.checkInside(data.width(), data.height());
+        long count = 0, nan = 0;
         double sum = 0, correction = 0;
-        double min = Double.POSITIVE_INFINITY;
-        double max = Double.NEGATIVE_INFINITY;
-        for (int i = 0; i < values.size(); i++) {
-            double value = values.value(i);
-            if (Double.isNaN(value)) continue;
-            count++;
-            min = Math.min(min, value);
-            max = Math.max(max, value);
-            double next = sum + value;
-            correction += Math.abs(sum) >= Math.abs(value) ? (sum - next) + value : (value - next) + sum;
-            sum = next;
+        double min = Double.POSITIVE_INFINITY, max = Double.NEGATIVE_INFINITY;
+        BigDecimal exact = exactSum ? BigDecimal.ZERO : null;
+        for (int row = window.row(); row < window.bottom();) {
+            int h = Math.min(256, window.bottom() - row);
+            for (int col = window.column(); col < window.right();) {
+                int w = Math.min(256, window.right() - col);
+                var values = selection.read(source, col, row, w, h);
+                for (int i = 0; i < values.size(); i++) {
+                    double value = values.value(i);
+                    if (valid && (!values.validPixel(i) || !data.isValidSample(value))) continue;
+                    if (Double.isNaN(value)) {
+                        nan++;
+                        continue;
+                    }
+                    count++;
+                    min = Math.min(min, value);
+                    max = Math.max(max, value);
+                    if (!Double.isFinite(value)) continue;
+                    if (exact != null) {
+                        exact = exact.add(new BigDecimal(value));
+                        continue;
+                    }
+                    double next = sum + value;
+                    double adjusted = correction + (Math.abs(sum) >= Math.abs(value)
+                            ? (sum - next) + value : (value - next) + sum);
+                    if (!Double.isFinite(next + adjusted)) {
+                        return stats(source, selection, window, valid, true);
+                    }
+                    sum = next;
+                    correction = adjusted;
+                }
+                col += w;
+            }
+            row += h;
         }
         double mean = (sum + correction) / count;
         if (count == 0) mean = Double.NaN;
         else if (min == Double.NEGATIVE_INFINITY || max == Double.POSITIVE_INFINITY) mean = min + max;
-        else if (!Double.isFinite(mean)) {
-            // A finite mean can have an overflowing intermediate sum. Retain small residuals too.
-            BigDecimal exact = BigDecimal.ZERO;
-            for (int i = 0; i < values.size(); i++) {
-                double value = values.value(i);
-                if (!Double.isNaN(value)) exact = exact.add(new BigDecimal(value));
-            }
-            mean = exact.divide(BigDecimal.valueOf(count), MathContext.DECIMAL128).doubleValue();
-        }
-        return statsResult(values.type(), values.size(), count, min, max, mean);
-    }
-
-    private static String statsResult(SampleType type, int size, int count, double min, double max, double mean) {
-        return "samples=" + size + "\nnan=" + (size - count)
-                + "\nmin=" + formatSample(type, count == 0 ? Double.NaN : min)
-                + "\nmax=" + formatSample(type, count == 0 ? Double.NaN : max)
+        else if (exact != null) mean = exact.divide(BigDecimal.valueOf(count), MathContext.DECIMAL128).doubleValue();
+        return "samples=" + (count + nan) + "\nnan=" + nan
+                + "\nmin=" + formatSample(data.sampleType(), count == 0 ? Double.NaN : min)
+                + "\nmax=" + formatSample(data.sampleType(), count == 0 ? Double.NaN : max)
                 + "\nmean=" + mean;
     }
 }
