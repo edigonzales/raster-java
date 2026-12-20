@@ -88,7 +88,7 @@ Der Reader liest Classic TIFF und BigTIFF lokal und über HTTP(S).
 Er unterstützt Strips und Tiles, beide Byte-Reihenfolgen sowie pixelweise
 oder separate Bandblöcke. Alle numerischen Bänder eines Rasters haben
 denselben Datentyp. Möglich sind UInt8, Int8, UInt16, Int16, UInt32, Int32,
-Float32 und Float64. UInt8-RGB und RGBA behalten ihre gespeicherten
+Float32 und Float64. Bei verlustfreier Kompression behalten UInt8-RGB und RGBA ihre
 Farb- und Alphawerte einschliesslich der Alpha-Deklaration.
 
 Alle Blöcke unterstützen Predictor 1. Bei DEFLATE (8 oder 32946), LZW und
@@ -119,7 +119,7 @@ unsigned Typen enthält es die originalen Bits und `value(index)` liefert
 den vorzeichenlosen Zahlenwert exakt als `double`. `readFloat` liest das
 erste Float32-Band direkt als `float[]`.
 
-Die Reader-API liefert gespeicherte Samples einschliesslich
+Bei JPEG liefert die API dekodierte RGB-Kanäle, sonst gespeicherte Samples einschliesslich
 NoData-Sentinels und NaN. `metadata().noData()`
 unterscheidet einen fehlenden Wert von explizitem NaN und liefert den
 Sentinel in der Genauigkeit des gespeicherten Sample-Typs. Die optionalen
@@ -192,7 +192,7 @@ Maximum und Mittelwert NaN.
 ## TIFF, BigTIFF und COG schreiben
 
 `RasterWriter.write(target, reader, options)` übernimmt Grid, GeoKeys,
-rohe Samples und Bandmetadaten des Hauptbilds. Für berechnete Raster nimmt
+die gelesenen Samples und Bandmetadaten des Hauptbilds. JPEG-Ausgabe verändert die Farbwerte. Für berechnete Raster nimmt
 der Writer `RasterMetadata` und eine Funktion an, die ein Window als
 pixel-interleaved `RasterSamples` liefert. Der Hauptbild-Durchlauf fordert
 die Tiles zeilenweise an. Für COGs mit Overviews liest der Writer vorher die
@@ -202,7 +202,7 @@ in beiden Durchläufen dieselben Werte liefern.
 Standard sind gekacheltes TIFF, automatische Containerwahl, DEFLATE,
 Predictor 1 und 256×256 Pixel pro Tile. Der Writer speichert Little
 Endian mit pixelweisen Bandblöcken und füllt Rand-Tiles mit Nullen
-ausserhalb des Rasters. Classic und BigTIFF sind explizit wählbar.
+ausserhalb des Rasters. JPEG wiederholt dort den nächsten Randpixel. Classic und BigTIFF sind explizit wählbar.
 Die automatische Auswahl verwendet eine obere Schranke für die Ausgabe.
 Pro Tile müssen die rohen und komprimierten Bytes in Java-Arrays passen.
 Die ZSTD-Frame-Fenstergrenze des Readers ist von der Rohgrösse eines Tiles
@@ -233,6 +233,35 @@ veröffentlicht eine neue Datei atomar per Hardlink. Explizites
 Überschreiben verwendet einen atomaren Move. Bei identischer Quelle und
 Ziel werden auch Symlinks und Hardlinks erkannt. Das Dateisystem muss
 die für die gewählte Publikation erforderliche Operation unterstützen.
+
+### JPEG für Orthofotos
+
+```java
+try (var rgb = RasterReader.open(Path.of("ortho.tif"))) {
+    var options = new RasterWriter.Options(RasterWriter.Container.AUTO, true,
+            TiffCompression.JPEG, 1, 256, 256, RasterWriter.Overview.NEAREST, false, 0, 85);
+    RasterWriter.write(Path.of("ortho-cog.tif"), rgb, options);
+}
+```
+
+- TIFF-Kompression 7, Baseline-JPEG mit einem gemeinsamen Huffman-kodierten
+  Scan, drei pixelweise angeordneten UInt8-Kanälen und Predictor 1.
+  Reader und Writer verlangen Bilder ohne Alpha und NoData.
+  Graustufen-JPEG, alte Kompression 6, progressive und 12-Bit-JPEGs
+  sind ausgeschlossen. Ein JPEG-Block darf je Achse höchstens 65’535 Pixel haben.
+- Der Reader unterstützt RGB sowie zentriertes YCbCr mit Standardkoeffizienten
+  und 4:4:4, 4:2:2 oder 4:2:0. Er liest die Tabellen je Strip oder Tile
+  oder gemeinsam aus `JPEGTables`. Er dekodiert überlappende Blöcke bis
+  zum Ende und hält zwei Reihen von JPEG-Blockgruppen für die
+  Farbinterpolation. `photometricInterpretation()` und `info` beschreiben
+  das dekodierte RGB (2), auch bei gespeichertem YCbCr (6).
+  Rundung und Farbinterpolation können zwischen Decodern abweichen.
+- Der Writer erzeugt YCbCr 4:2:0 mit gemeinsamen Tabellen pro Bildstufe.
+  Die Konstruktoren mit acht und neun Argumenten wählen bei JPEG Qualität
+  85, das zehnte Argument `jpegQuality` erlaubt 1 bis 100 und verlangt bei
+  anderen Codecs 0. Auch Qualität 100 ist verlustbehaftet. JPEG-COGs
+  berechnen alle Nearest-Overviews aus verlustfreien Zwischenstufen mit
+  DEFLATE. Jede Stufe wird genau einmal mit JPEG kodiert.
 
 ### ZSTD-Stufen
 
@@ -268,7 +297,8 @@ ZSTD erlaubt nur 1, 2 und 3. Bei anderen Kompressionsarten verlangt der
 neunte Parameter 0. Ungültige Kombinationen lösen bereits beim Erzeugen
 von `Options` eine `IllegalArgumentException` aus. Bestehende
 Konstruktoraufrufe bleiben gültig. Java-Record-Patterns für `Options`
-benötigen das zusätzliche Feld.
+benötigen alle zehn Komponenten einschliesslich `zstdLevel` und `jpegQuality`.
+Exhaustive Switch-Ausdrücke über `TiffCompression` um `JPEG` ergänzen.
 
 ## Sampling, Clip und Grid-Alignment
 
@@ -518,4 +548,4 @@ Erzeugung und Zwischenablage teurer Tiles für wiederholte COG-Lesezugriffe
 bleiben dort. Hop Raster Type und Vector/Raster müssen die Zentrumstransformation
 in äussere Pixelecken übersetzen und pro Band die Fensterwerte bereitstellen.
 Serialisierung, Identität und Operationsketten bleiben im Plugin. Für
-Reprojektion, Rotation, JPEG und Paletten braucht es das bestehende Backend.
+Reprojektion, Rotation, weitere JPEG-Varianten und Paletten braucht es das bestehende Backend.

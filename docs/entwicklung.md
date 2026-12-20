@@ -142,7 +142,12 @@ Referenzprüfung muss Python 3 die GDAL-Python-Bindings samt PROJ-Daten
 finden. Die HTTPS-Prüfung verwendet OpenSSL und das `keytool` des JDK 21
 für ein temporäres Testzertifikat.
 Das Skript erzeugt die TIFFs mit GDAL, vergleicht die Fenster des JARs
-bitgenau mit GDAL und prüft beide gebauten CLIs gegen die Referenz. Es
+bei verlustfreien Codecs bitgenau mit GDAL und prüft beide gebauten CLIs
+gegen die Referenz. Für denselben JPEG-Datenstrom erlaubt die Prüfung
+bis zu vier Kanalstufen Abweichung. Beim JPEG-Export des glatten
+Testverlaufs mit Qualität 85 gelten gegenüber den unkomprimierten
+Werten je Stufe und Kanal höchstens zwölf Stufen, im Mittel höchstens
+drei. Diese Schwellen gelten nur für die Testbilder. Es
 prüft auch Ausgaben der drei Produkte mit dem GDAL-COG-Validator aus
 `osgeo_utils.samples`. Der Grenztest erzeugt eine BigTIFF-Ausgabe mit
 einem tatsächlichen Tile-Offset über 4 GiB und löscht sie wieder.

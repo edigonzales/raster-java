@@ -82,7 +82,9 @@ mit den jeweils oben genannten Prüfungen.
   nach Float32, keine Bild- oder Coverage-Abstraktion auf Vorrat.
 - Erhalte unterstützte Metadaten verlustfrei nach ihrer dokumentierten
   Semantik. Benenne Einschränkungen und lehne verlustbehaftete Ausgaben
-  eindeutig ab. Trenne GeoKeys, Georeferenzierung und numerische Werte von
+  eindeutig ab. Einzige Ausnahme für Pixelwerte ist ausdrücklich gewähltes
+  JPEG für dreikanalige UInt8-RGB-Fotos ohne NoData oder Alpha.
+  Trenne GeoKeys, Georeferenzierung und numerische Werte von
   der CRS-Auflösung. Keine erfundenen CRS, kein obligatorischer EPSG-
   Gesamtkatalog und keine Reprojektion im Kern.
 - Ein Gradle-Projekt mit Groovy DSL. Java 21 ist die Mindestversion für JAR

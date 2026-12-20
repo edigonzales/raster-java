@@ -3414,3 +3414,103 @@ einzelner weiterer Buchstaben in Namen, ASCII als portable Schreibweise
 dokumentiert. Anschliessender Vereinfachungsreview am selben Baum
 ohne offene Befunde. Ein Parser, bestehende Result- und Writer-Pfade,
 keine zusätzliche öffentliche Abstraktion. R8 lokal abgenommen.
+
+## R9 – JPEG und YCbCr (20.12.2026)
+
+Basis `31fb0cb`, sauberer Baum und Index auf `codex/r8-r9`. Eigene
+Java-Implementierung nach [ITU-T T.81, September 1992](https://www.w3.org/Graphics/JPEG/itu-t81.pdf)
+(Transformation, Entropiekodierung und numerische Beispieltabellen
+aus Anhang K) und [TIFF Technical Note 2](https://libtiff.gitlab.io/libtiff/specification/technote2.html).
+Keine fremde Codec-Implementierung übernommen. Das Hop-Plugin diente
+als Verhaltensreferenz für die verlustfreie Zwischenpyramide.
+`AGENTS.md` grenzt die Ausnahme auf ausdrücklich gewählten JPEG-Export ein.
+Die beiden alten Options-Konstruktoren bleiben erhalten. Keine passenden
+Record-Patterns in den lokal geprüften Java-Quellen von Pointcloud,
+Terrainvis und Hop Raster Type, keine Änderungen in anderen Projekten.
+
+### Produktprüfung
+
+Umgebung und Runtime-Abhängigkeiten wie R8, erneut mit
+`./gradlew dependencies --configuration runtimeClasspath` geprüft.
+Beim ersten Build den Rückgabewert für die nächste COG-Schreibposition
+korrigiert. `./gradlew test --tests '*JpegTest'`, `./gradlew clean check`,
+`./gradlew installDist javadoc` und `./gradlew nativeCompile` bestanden.
+`jdeps` weiterhin java.base, java.net.http, java.xml, jdk.unsupported.
+`otool -L` für CLI und externen Verbraucher nur Systembibliotheken.
+Externer HeightRaster-Test mit den Befehlen aus R8 zusätzlich mit
+JPEG-COG, drei Overviews und Farbwertprüfung. Im temporären Beispiel
+den falschen Sollwert für Rot bei (10,10) von 30 auf 40 korrigiert
+(Quellformel x + 3y). Ausgaben von Java 21 und Native laut `cmp`
+bytegleich. Das Java-Beispiel der Bibliotheksdokumentation und der
+README-Aufruf lieferten dieselbe Datei. `mosaic --threads 4` mit beiden
+CLIs ergab das gleiche JPEG-COG wie `translate` mit denselben Optionen.
+`calc` las daraus im Rotband 41.
+
+Mit `gdalpython photo.py` und `gdalpython tiny.py` im temporären
+Prüfverzeichnis GDAL- und cjpeg-Fälle mit RGB, allen drei
+YCbCr-Unterabtastungen, Restart-Intervallen und ungeraden Strips
+verglichen. Bei drei und vier Spalten wich die Farbinterpolation
+zunächst bis zu 52 Stufen ab. Bei weniger als drei Chromaspalten
+nun wie GDAL Farbwerte wiederholt. In allen 18 cjpeg-Fällen
+anschliessend höchstens drei Stufen Abweichung.
+
+### SWISSIMAGE
+
+[swisstopo SWISSIMAGE 2024, 2607-1228, 10 cm](https://data.geo.admin.ch/ch.swisstopo.swissimage-dop10/swissimage-dop10_2024_2607-1228/swissimage-dop10_2024_2607-1228_0.1_2056.tif),
+10’000 × 10’000, EPSG:2056. Mit dem externen Java-21-Programm
+`ReadRaster.java` jeweils Fenster 248,248,16,16 gegen GDAL über
+HTTPS Range gelesen. Grösste Abweichung je RGB-Kanalwert im Hauptbild
+und den fünf Overviews der Reihe nach 2, 2, 2, 1, 1, 2. Beide CLIs
+bestätigten mit `sample --col 255 --row 255 --band 1` in allen sechs
+Auflösungen die Bibliothekswerte.
+
+`clip --window 3500,4200,513,511 --compression none` mit dem Native
+Binary. Anschliessend beide CLIs mit `translate --cog --compression jpeg --jpeg-quality N`
+bzw. `--compression zstd --predictor 2`, Standardtiles, zwei Overviews.
+GDAL-Validator ohne Befund. Dateigrösse und absolute Kanalabweichung
+zum dekodierten Ausschnitt im Hauptbild bei beiden CLIs gleich.
+Der Ausschnitt stammt selbst aus JPEG. Dies ist ein Einzelbeispiel.
+
+| Kompression | Bytes | Mittlere Abweichung | Maximum |
+|---|---:|---:|---:|
+| ZSTD | 744937 | 0 | 0 |
+| JPEG 65 | 89331 | 5,09 | 55 |
+| JPEG 85 | 146267 | 3,86 | 49 |
+| JPEG 95 | 251266 | 2,10 | 33 |
+
+`./gradlew nativeTest` bestanden. Je 98 Tests auf JVM und Native.
+`src/test/reference/verify.py` vollständig gemäss Entwicklung bestanden.
+Die drei Produkte lasen GDAL-JPEGs mit Tabellenmodi 0 bis 3 per HTTP
+und schrieben validierte COGs. Toleranzen gemäss Referenzabnahme,
+einschliesslich aller Overview-Stufen. `python3 /tmp/r7-mosaic/docs.py`,
+`git diff --check` und `git diff --cached --check` bestanden.
+Linux-CI und Publikation nicht ausgeführt.
+
+### Review und Korrektur
+
+Der unabhängige Review von `1727a3c7` bestätigte mit GDAL unter
+anderem die direkte Kodierung der drei Overview-Stufen ohne kumulierte
+JPEG-Verluste. Befund P2 bei abgeschnittenen JPEG-Daten. Für einen
+um ein Byte verkürzten Tag 347 und entsprechend gekürzten ersten
+Tile-ByteCount meldeten beide CLIs bei `info` bzw. `sample` nur
+`null` als Ursache. `./gradlew test --tests '*JpegTest.identifiesTruncated*'`
+reproduzierte den Fehler. Der Decoder benennt jetzt Tabelle oder
+Blocknummer und bewahrt die EOFException als Ursache. Die gezielten
+JPEG-Tests und die direkte Wiederholung mit beiden CLIs bestätigten
+`Truncated JPEGTables` und `Truncated JPEG TIFF block 0`.
+
+Alle vier Gradle-Schritte einschliesslich Javadoc wiederholt,
+99 JVM- und 99 Native-Tests bestanden. Unveränderte Dependencies
+und Systembibliotheken. Externer Java-21- und Native-Verbraucher,
+Dokumentationsbeispiel, GDAL-/cjpeg-Fälle, Mosaik und SWISSIMAGE
+erneut bestanden. Gleiche Farbabweichungen und Grössen wie oben.
+Vollständige GDAL-Referenzabnahme gemäss Entwicklung, Dokumentations-
+und Diff-Prüfungen auch nach der Korrektur bestanden.
+
+Erneuter unabhängiger Review von `d81ffb24` ohne offene Befunde.
+Beide CLIs meldeten auch die richtige Nummer eines späteren defekten
+Blocks. Das bestehende Ziel blieb unverändert. Anschliessender
+Vereinfachungsreview desselben Baums ohne Beanstandungen. Encoder und
+Decoder teilen Transformation und Huffman-Tabellenaufbau. Der Writer
+verwendet für die verlustfreien Zwischenstufen denselben Kachelpfad.
+R9 lokal auf macOS ARM64 abgenommen.

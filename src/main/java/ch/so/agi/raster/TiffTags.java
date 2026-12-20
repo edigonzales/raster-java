@@ -3,6 +3,13 @@ package ch.so.agi.raster;
 final class TiffTags {
     private TiffTags() {}
 
+    static final int RATIONAL = 5;
+    static final int UNDEFINED = 7;
+    static final int JPEG_TABLES = 347;
+    static final int YCBCR_COEFFICIENTS = 529;
+    static final int YCBCR_SUBSAMPLING = 530;
+    static final int YCBCR_POSITIONING = 531;
+    static final int REFERENCE_BLACK_WHITE = 532;
     static final int ASCII = 2;
     static final int SHORT = 3;
     static final int LONG = 4;

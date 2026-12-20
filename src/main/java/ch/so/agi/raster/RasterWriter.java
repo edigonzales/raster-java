@@ -26,6 +26,9 @@ import java.util.concurrent.Future;
  * Files are staged in the destination directory. Publication requires hard
  * links for new files or atomic move for replacement. Independent writes to
  * different targets may run concurrently with thread-safe input sources.
+ * JPEG requires UInt8 RGB with exactly three bands, no NoData and predictor 1.
+ * It writes lossy YCbCr 4:2:0, replicating the edge for partial tiles. COG
+ * overviews are reduced from lossless intermediate levels before encoding.
  */
 public final class RasterWriter {
     /** TIFF offset format. */
@@ -50,7 +53,7 @@ public final class RasterWriter {
      * Immutable output settings. The writer checks compatibility with the raster.
      * @param container offset format
      * @param cog write a Cloud Optimized GeoTIFF with internal overviews as needed
-     * @param compression lossless tile compression
+     * @param compression tile compression, JPEG explicitly selects lossy RGB encoding
      * @param predictor 1 for none, 2 for compressed integers, 3 for compressed floating point
      * @param tileWidth positive multiple of 16, at most 1024 for COG
      * @param tileHeight positive multiple of 16, equal to the width for COG
@@ -59,9 +62,10 @@ public final class RasterWriter {
      * @param zstdLevel ZSTD only: 1 for fast search, 2 for denser search, 3 for
      *        Aircompressor's default. Use 0 with other codecs. Levels 1 and 2
      *        trade larger files and no optional frame checksum for speed.
+     * @param jpegQuality 1 through 100 for JPEG (lossy even at 100), zero for other codecs
      */
     public record Options(Container container, boolean cog, TiffCompression compression, int predictor,
-            int tileWidth, int tileHeight, Overview overview, boolean replaceExisting, int zstdLevel) {
+            int tileWidth, int tileHeight, Overview overview, boolean replaceExisting, int zstdLevel, int jpegQuality) {
         /** Automatic container, ordinary TIFF, DEFLATE without prediction, 256 by 256 tiles, no replacement. */
         public static final Options DEFAULT = new Options(
                 Container.AUTO, false, TiffCompression.DEFLATE, 1, 256, 256, Overview.NEAREST, false);
@@ -70,7 +74,7 @@ public final class RasterWriter {
          * Uses level 3 for ZSTD and the default settings for other codecs.
          * @param container offset format
          * @param cog enable Cloud Optimized GeoTIFF layout
-         * @param compression lossless tile compression
+         * @param compression tile compression, JPEG explicitly selects lossy RGB encoding
          * @param predictor TIFF predictor
          * @param tileWidth tile width in pixels
          * @param tileHeight tile height in pixels
@@ -84,6 +88,24 @@ public final class RasterWriter {
         }
 
         /**
+         * Uses quality 85 for JPEG. Other codecs retain the specified ZSTD setting.
+         * @param container offset format
+         * @param cog write a cloud optimized file
+         * @param compression tile compression
+         * @param predictor predictor number
+         * @param tileWidth tile width
+         * @param tileHeight tile height
+         * @param overview reduction method
+         * @param replaceExisting allow atomic replacement
+         * @param zstdLevel 1 to 3 for ZSTD, otherwise zero
+         */
+        public Options(Container container, boolean cog, TiffCompression compression, int predictor,
+                int tileWidth, int tileHeight, Overview overview, boolean replaceExisting, int zstdLevel) {
+            this(container, cog, compression, predictor, tileWidth, tileHeight, overview, replaceExisting,
+                    zstdLevel, compression == TiffCompression.JPEG ? 85 : 0);
+        }
+
+        /**
          * Checks tile dimensions and compression level.
          * @throws IllegalArgumentException for invalid tile dimensions or an incompatible level
          */
@@ -93,6 +115,9 @@ public final class RasterWriter {
             Objects.requireNonNull(overview);
             if (compression == TiffCompression.ZSTD ? zstdLevel < 1 || zstdLevel > 3 : zstdLevel != 0) {
                 throw new IllegalArgumentException("ZSTD level must be 1, 2 or 3 for ZSTD and 0 for other codecs");
+            }
+            if (compression == TiffCompression.JPEG ? jpegQuality < 1 || jpegQuality > 100 : jpegQuality != 0) {
+                throw new IllegalArgumentException("JPEG quality must be 1 to 100 for JPEG and 0 for other codecs");
             }
             if (tileWidth <= 0 || tileHeight <= 0 || tileWidth % 16 != 0 || tileHeight % 16 != 0) {
                 throw new IllegalArgumentException("TIFF tile dimensions must be positive multiples of 16");
@@ -122,7 +147,7 @@ public final class RasterWriter {
     private RasterWriter() {}
 
     /**
-     * Streams a reader or operation result, retaining raw values and supported
+     * Streams a reader or operation result, retaining raw values (except JPEG) and supported
      * metadata. All original readers and their file aliases are protected from
      * replacement. The caller keeps the readers open until this method returns.
      * @param target output file in an existing directory
@@ -230,6 +255,10 @@ public final class RasterWriter {
             };
             if (!supported) throw new IllegalArgumentException("Unsupported color interpretation for band " + i + ": " + role);
         }
+        if (options.compression == TiffCompression.JPEG && (!rgb || bands != 3 || metadata.noData().isPresent()
+                || options.tileWidth > 65535 || options.tileHeight > 65535)) {
+            throw new IllegalArgumentException("JPEG requires three UInt8 RGB bands without NoData and tiles below 65536");
+        }
         if (rgb && options.cog && options.overview == Overview.AVERAGE) {
             throw new IllegalArgumentException("RGB and RGBA require nearest-neighbor overviews");
         }
@@ -298,7 +327,7 @@ public final class RasterWriter {
         }
     }
 
-    private static void writeImage(FileChannel output, TiffLayout layout, TiffLayout.Directory directory,
+    private static long writeImage(FileChannel output, TiffLayout layout, TiffLayout.Directory directory,
             long position, RasterMetadata metadata, Options options, Tiles source, Encoders encoders) throws IOException {
         var shape = directory.shape();
         int count = (int) Math.min(encoders.workers, shape.tiles());
@@ -324,6 +353,7 @@ public final class RasterWriter {
                 }
                 position = layout.writeTile(output, directory, tile, position, data);
             }
+            return position;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("Interrupted while writing TIFF");
@@ -358,10 +388,16 @@ public final class RasterWriter {
     private static long writeOverviews(FileChannel output, TiffLayout finalLayout, List<TiffLayout.Shape> shapes,
             RasterMetadata metadata, Options options, Tiles source, Encoders encoders, Path parent)
             throws IOException {
-        try (var stores = new OverviewStores()) {
+        // Build the pyramid losslessly. Encode each JPEG level only once, in final COG order.
+        boolean jpeg = options.compression == TiffCompression.JPEG;
+        var temporary = jpeg ? new Options(Container.BIGTIFF, false, TiffCompression.DEFLATE, 1,
+                options.tileWidth, options.tileHeight, options.overview, false) : options;
+        try (var stores = new OverviewStores();
+                var lossless = jpeg ? new Encoders(encoders.workers, encoders.tileBytes,
+                        (int) TiffBlockEncoder.maxLength(temporary, encoders.tileBytes)) : null) {
             for (int level = 1; level < shapes.size(); level++) {
                 checkInterrupted();
-                var stored = new Stored(new TiffLayout(List.of(shapes.get(level)), metadata, options, true, false),
+                var stored = new Stored(new TiffLayout(List.of(shapes.get(level)), metadata, temporary, true, false),
                         Files.createTempFile(parent, ".raster-overview-", ".tmp"));
                 stores.files.add(stored);
                 var layout = stored.layout;
@@ -370,8 +406,9 @@ public final class RasterWriter {
                     layout.writeFront(file);
                     Tiles previous = preceding == null ? source : preceding::readBands;
                     var previousShape = shapes.get(level - 1);
-                    writeImage(file, layout, layout.directories.getFirst(), layout.dataStart, metadata, options,
-                            (x, y, w, h) -> overviewTile(previous, previousShape, metadata, options, x, y, w, h), encoders);
+                    writeImage(file, layout, layout.directories.getFirst(), layout.dataStart, metadata, temporary,
+                            (x, y, w, h) -> overviewTile(previous, previousShape, metadata, options, x, y, w, h),
+                            jpeg ? lossless : encoders);
                 }
             }
 
@@ -380,6 +417,13 @@ public final class RasterWriter {
                 checkInterrupted();
                 var stored = stores.files.get(level - 1);
                 var directory = finalLayout.directories.get(level);
+                if (jpeg) {
+                    try (var input = RasterReader.open(stored.path)) {
+                        position = writeImage(output, finalLayout, directory, position, metadata, options,
+                                input::readBands, encoders);
+                    }
+                    continue;
+                }
                 try (var input = new LocalTiffSource(FileChannel.open(stored.path, StandardOpenOption.READ), stored.path, null)) {
                     long from = stored.layout.dataStart;
                     long size = input.size() - from;

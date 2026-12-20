@@ -188,7 +188,18 @@ final class TiffLayout {
         fields.put(IMAGE_HEIGHT, integer(shape.height));
         fields.put(BITS_PER_SAMPLE, repeated(metadata.sampleType().bytes() * Byte.SIZE, metadata.bandCount()));
         fields.put(COMPRESSION, repeated(options.compression().tag(), 1));
-        fields.put(PHOTOMETRIC, repeated(metadata.photometricInterpretation(), 1));
+        if (options.compression() == TiffCompression.JPEG) {
+            fields.put(PHOTOMETRIC, repeated(6, 1));
+            fields.put(YCBCR_SUBSAMPLING, repeated(2, 2));
+            fields.put(YCBCR_POSITIONING, repeated(1, 1));
+            var reference = ByteBuffer.allocate(48).order(ORDER);
+            for (int value : new int[]{0, 255, 128, 255, 128, 255}) reference.putInt(value).putInt(1);
+            fields.put(REFERENCE_BLACK_WHITE, new Field(RATIONAL, 6, reference.flip()));
+            var tables = JpegEncoder.tables(options.jpegQuality());
+            fields.put(JPEG_TABLES, new Field(UNDEFINED, tables.remaining(), tables));
+        } else {
+            fields.put(PHOTOMETRIC, repeated(metadata.photometricInterpretation(), 1));
+        }
         fields.put(SAMPLES_PER_PIXEL, repeated(metadata.bandCount(), 1));
         fields.put(PLANAR_CONFIGURATION, repeated(1, 1));
         if (options.predictor() != 1) fields.put(PREDICTOR, repeated(options.predictor(), 1));

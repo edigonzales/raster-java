@@ -17,7 +17,7 @@ public abstract sealed class RasterSource permits RasterReader, RasterOperations
     public abstract RasterMetadata metadata();
 
     /**
-     * Reads raw samples including NoData, in row-major order with all bands
+     * Reads raw samples (decoded RGB for JPEG) including NoData, in row-major order with all bands
      * interleaved per pixel. Each window must fit in one array and available memory.
      * @param column zero-based first column from the left
      * @param row zero-based first row from the top

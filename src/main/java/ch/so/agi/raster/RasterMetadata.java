@@ -15,7 +15,7 @@ import java.util.OptionalInt;
  * @param width number of columns
  * @param height number of rows
  * @param sampleType raw representation shared by all bands
- * @param photometricInterpretation white-is-zero (0), black-is-zero (1) or RGB (2)
+ * @param photometricInterpretation white-is-zero (0), black-is-zero (1) or RGB (2, including decoded JPEG/YCbCr)
  * @param alpha interpretation of the fourth RGB band
  * @param geoKeys original GeoTIFF keys, possibly empty
  * @param rasterType interpretation of pixels in model space

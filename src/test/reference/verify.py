@@ -1159,6 +1159,89 @@ def verify_mosaic(root, producers):
     print("Parallel mosaic: GDAL VRT, Float64, PixelIsPoint, COG masks and values at every level")
 
 
+def verify_jpeg(root, producers):
+    width, height = 131, 97
+    path = root / "rgb.tif"
+    grid = (2607000, 0.1, 0, 1229000, 0, -0.1)
+    driver = gdal.GetDriverByName("GTiff")
+    planes = [bytes(value(x, y) for y in range(height) for x in range(width))
+              for value in (lambda x, y: 20 + x, lambda x, y: 50 + y, lambda x, y: 235 - (x + y) // 2)]
+    with driver.Create(str(path), width, height, 3) as ds:
+        ds.SetGeoTransform(grid)
+        ds.SetSpatialRef(crs(2056))
+        for c, values in enumerate(planes):
+            ds.GetRasterBand(c + 1).WriteRaster(0, 0, width, height, values)
+
+    def check_decode(producer, name, ds, level=-1):
+        # Same stream, different IDCT rounding and chroma interpolation.
+        bands = [ds.GetRasterBand(i) for i in (1, 2, 3)]
+        if level >= 0:
+            bands = [b.GetOverview(level) for b in bands]
+        expected = bytes(value for pixel in zip(*(b.ReadRaster() for b in bands)) for value in pixel)
+        if isinstance(producer, list):
+            args = [*producer, name, "0", "0", str(bands[0].XSize), str(bands[0].YSize)]
+            actual = subprocess.check_output(args + ([str(level)] if level >= 0 else []))
+        elif level == -1:
+            copy = root / "decoded.tif"
+            run(producer, "translate", name, copy, "--replace")
+            with gdal.Open(str(copy)) as decoded:
+                actual = decoded.ReadRaster(buf_pixel_space=3, buf_line_space=3 * width, buf_band_space=1)
+        else:
+            x, y = bands[0].XSize - 1, bands[0].YSize - 1
+            value = run(producer, "sample", name, "--col", x, "--row", y, "--band", 2, "--overview", level)
+            assert abs(int(value) - expected[-1]) <= 4
+            return
+        assert len(actual) == len(expected)
+        assert max(abs(a - b) for a, b in zip(actual, expected)) <= 4
+
+    with serve_ranges(root) as (port, ranges), gdal.Open(str(path)) as original:
+        for mode, photo in enumerate(["RGB", "YCBCR", "YCBCR", "YCBCR"]):
+            source = root / f"gdal-jpeg-{mode}.tif"
+            options = ["COMPRESS=JPEG", "PHOTOMETRIC=" + photo, f"JPEGTABLESMODE={mode}", "BLOCKYSIZE=32"]
+            if mode % 2:
+                options += ["BIGTIFF=YES", "ENDIANNESS=BIG", "TILED=YES", "BLOCKXSIZE=32"]
+            driver.CreateCopy(str(source), original, options=options).Close()
+            with gdal.Open(str(source)) as ds:
+                for producer in producers:
+                    check_decode(producer, f"http://127.0.0.1:{port}/{source.name}", ds)
+        assert ranges
+        for i, producer in enumerate(producers):
+            out = root / f"jpeg-{i}.tif"
+            write_copy(out, path, producer, "JPEG", 1, "BIGTIFF" if i == 1 else "CLASSIC", (32, 32), cog=True)
+            warnings, errors, _ = validate_cog(str(out), check_tiled=True, full_check=True)
+            assert not warnings and not errors, (warnings, errors)
+            assert main_tiff_values(out, 262, 3) == (6,) and main_tiff_values(out, 530, 3) == (2, 2)
+            with gdal.Open(str(out)) as ds:
+                assert ds.GetGeoTransform() == grid and ds.GetSpatialRef().IsSame(crs(2056))
+                assert ds.RasterCount == 3 and ds.GetRasterBand(1).GetOverviewCount() == 3
+                for level in range(-1, 3):
+                    step = 2 ** (level + 1)
+                    for c, values in enumerate(planes):
+                        band = ds.GetRasterBand(c + 1)
+                        assert band.GetColorInterpretation() == gdal.GCI_RedBand + c
+                        if level >= 0:
+                            band = band.GetOverview(level)
+                        assert band.GetNoDataValue() is None and band.GetMaskFlags() == gdal.GMF_ALL_VALID
+                        target = [values[y * width + x] for y in range(0, height, step) for x in range(0, width, step)]
+                        decoded = band.ReadRaster()
+                        assert len(decoded) == len(target)
+                        # Lossy encoding of a smooth gradient, including partial edge tiles.
+                        delta = [abs(a - b) for a, b in zip(decoded, target)]
+                        assert max(delta) <= 12 and sum(delta) / len(delta) <= 3, (level, c, max(delta))
+                    check_decode(producer, out, ds, level)
+            if not isinstance(producer, list):
+                reject(producer, "JPEG quality", "translate", path, out, "--compression", "jpeg",
+                       "--jpeg-quality", 0, "--replace")
+                reject(producer, "--jpeg-quality", "translate", path, out, "--jpeg-quality", 70)
+                sizes = []
+                for quality in [35, 95]:
+                    run(producer, "translate", path, out, "--compression", "jpeg", "--jpeg-quality", quality,
+                        "--replace")
+                    sizes.append(out.stat().st_size)
+                assert sizes[0] < sizes[1], sizes
+    print("JPEG: RGB/YCbCr, GDAL tables 0-3 over HTTP, quality, COG colour and edges at every level")
+
+
 def verify_calc(root, producers):
     grid = (2607000, 1, 0, 1229000, 0, -1)
     dom, dtm = root / "dom.tif", root / "dtm.tif"
@@ -1457,6 +1540,7 @@ def main():
         verify_mosaic(root, producers)
         verify_operations(root, cli_paths, args.java21, classpath)
         verify_calc(root, producers)
+        verify_jpeg(root, producers)
 
 
 if __name__ == "__main__":

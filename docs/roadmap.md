@@ -1,8 +1,9 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R8 ist auf JVM und Native Image unter macOS ARM64 mit lokalen
-Maven-Snapshots abgenommen. Java-API und CLI unterstützen Rasterformeln.
-R9 ist die nächste Etappe. R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
+**Stand** — R9 ist auf JVM und Native Image unter macOS ARM64 mit lokalen
+Maven-Snapshots abgenommen. Java-API und CLI unterstützen Rasterformeln
+und JPEG/YCbCr für RGB-Orthofotos. R10 ist die nächste Etappe.
+R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
 Die Veröffentlichung der neuen Stände von CRS Java und Raster Java steht aus.
@@ -21,7 +22,8 @@ den Katalog. Aircompressor 2.0.3 liest ZSTD und schreibt die Standardstufe.
   expliziten Overviews und speicherbegrenzten Windows. Numerische Bänder
   ohne stillen Präzisionsverlust sowie verlustfreies UInt8-RGB und RGBA.
 - NONE, DEFLATE (8 und 32946), LZW und ZSTD mit den jeweils zulässigen
-  Prädiktoren. JPEG, PackBits, LERC, WebP, JPEG 2000 und CCITT liegen ausserhalb
+  Prädiktoren. Zusätzlich Baseline-JPEG für UInt8-RGB ohne Alpha oder NoData,
+  explizit verlustbehaftet mit YCbCr 4:2:0 schreiben. PackBits, LERC, WebP, JPEG 2000 und CCITT liegen ausserhalb
   des aktuellen Umfangs.
 - GeoKeys als eigenständige Metadaten und kleiner, optional erweiterbarer
   CRS-Katalog. Keine allgemeine Projektionsengine. Reprojektion, Paletten
@@ -302,7 +304,7 @@ bleiben in dieser Etappe unverändert.
 |---|---|---|
 | `pointcloud-java` | Berechnetes Float64-COG mit Höhe und Anzahl, NoData und Höhenbezug mit GDAL prüfen. DEM-Abfragen gegen bekannte Werte und Randfälle vergleichen. | Punktzuordnung, begrenztes Vorladen, Stützmaske und gemeinsame Publikation mehrerer Ausgaben bleiben beim Verbraucher. |
 | `terrainvis` / `terrain` | Überlappende Windows parallel lesen. Clip, Max und Bilinear mit Referenzwerten und einer geschriebenen Ausgabe vergleichen. | Java 17 genügt für das JAR nicht. Wechsel auf mindestens Java 21 einplanen. Parallele Tile-Erzeugung und nötige Zwischenablage für wiederholte COG-Reads erhalten. |
-| Hop Raster Type und Vector/Raster | An gemeinsamen Grid-, Window- und Tile-Typen den Übergang von Zentrum zu Ecke, Bandreihenfolge, NoData und wiederholtes Öffnen prüfen. | Serialisierung, Identität und Operationsketten erhalten. Bestehendes Backend für Reprojektion, Rotation, JPEG, Paletten und weitere nicht abgedeckte Funktionen beibehalten. |
+| Hop Raster Type und Vector/Raster | An gemeinsamen Grid-, Window- und Tile-Typen den Übergang von Zentrum zu Ecke, Bandreihenfolge, NoData und wiederholtes Öffnen prüfen. | Serialisierung, Identität und Operationsketten erhalten. Bestehendes Backend für Reprojektion, Rotation, weitere JPEG-Varianten, Paletten und weitere nicht abgedeckte Funktionen beibehalten. |
 
 ## Historische Abnahmekriterien
 

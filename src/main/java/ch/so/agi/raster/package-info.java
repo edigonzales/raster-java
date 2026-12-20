@@ -13,7 +13,9 @@
  * separate, with one common {@link ch.so.agi.raster.SampleType} for all bands.
  * Colour support is limited to UInt8 RGB with an optional fourth sample.
  * See {@link ch.so.agi.raster.TiffCompression} for codecs. Rotated grids,
- * internal masks, palettes and JPEG are unsupported. A small window still
+ * internal masks and palettes are unsupported. Baseline JPEG is limited to
+ * interleaved three-band UInt8 RGB or YCbCr without NoData. YCbCr is decoded
+ * to RGB. JPEG output is always lossy and requires explicit selection. A small window still
  * requires decoding each intersected compressed block through its end.
  */
 package ch.so.agi.raster;

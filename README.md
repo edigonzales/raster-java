@@ -92,7 +92,7 @@ swissALTI3D-Kachel von swisstopo.
 
 ### Einzelne Werte abfragen
 
-`sample` liest den gespeicherten Wert an einer Pixelposition, einschliesslich
+`sample` liest den Bandwert (bei JPEG den dekodierten Farbwert) an einer Pixelposition, einschliesslich
 eines allfälligen NoData-Werts.
 
 ```sh
@@ -169,6 +169,22 @@ ZSTD-Kompression und gemittelten Overviews.
 ./bin/raster translate heights.tif big.tif --format bigtiff --compression lzw
 ./bin/raster translate heights.tif cog.tif --cog --compression zstd --predictor 3 --tile 32,32 --overview average
 ```
+
+### Orthofotos mit JPEG komprimieren
+
+Für ein RGB-Orthofoto mit drei UInt8-Bändern ohne NoData und ohne
+Alphakanal kannst du ein JPEG-komprimiertes COG schreiben.
+
+```sh
+./bin/raster translate ortho.tif ortho-cog.tif --cog --compression jpeg --jpeg-quality 85
+```
+
+Der Writer speichert die Helligkeit in voller Auflösung und die beiden
+Farbkomponenten je 2×2-Pixel-Gruppe (YCbCr 4:2:0). **JPEG ist auch bei
+Qualität 100 verlustbehaftet.** Beim Lesen erhältst du RGB-Werte. Jeder
+erneute JPEG-Export kann sie verändern. Für Messwerte und Klassifikationen
+bleiben die verlustfreien Verfahren geeignet.
+[Formatgrenzen und Java-Beispiel](docs/bibliothek.md#jpeg-für-orthofotos)
 
 ### Raster zuschneiden
 
@@ -251,7 +267,8 @@ Diese Optionen gelten für `translate`, `clip`, `align`, `calc` und `mosaic`.
 | Option | Werte und Bedeutung | Standard |
 |---|---|---|
 | `--format` | `auto`, `classic` oder `bigtiff` | `auto` |
-| `--compression` | `none`, `deflate`, `lzw` oder `zstd` | `deflate` |
+| `--compression` | `none`, `deflate`, `lzw`, `zstd` oder `jpeg` | `deflate` |
+| `--jpeg-quality` | Nur mit `--compression jpeg`. Qualität von 1 bis 100. JPEG erfordert Predictor 1 und RGB, daher für `calc` ausgeschlossen. | `85` |
 | `--zstd-level` | Nur mit `--compression zstd`. `1` für schnelle Suche, `2` für dichtere Suche, `3` für Aircompressor. | `3` |
 | `--predictor` | `1` ohne Vorhersage, `2` für komprimierte Ganzzahlen, `3` für komprimierte Gleitkommawerte | `1` |
 | `--tile` | `Breite,Höhe` in Pixeln, jeweils positive Vielfache von 16 | `256,256` |

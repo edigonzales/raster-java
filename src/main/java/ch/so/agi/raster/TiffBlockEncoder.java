@@ -26,6 +26,7 @@ final class TiffBlockEncoder implements AutoCloseable {
     private final ZstdCompressor zstd;
     private final FastZstdEncoder fastZstd;
     private final Lzw lzw;
+    private final JpegEncoder jpeg;
 
     TiffBlockEncoder(RasterMetadata metadata, RasterWriter.Options options, int tileBytes, int codecBound) {
         compression = options.compression();
@@ -33,9 +34,10 @@ final class TiffBlockEncoder implements AutoCloseable {
         sampleBytes = metadata.sampleType().bytes();
         bands = metadata.bandCount();
         rowBytes = options.tileWidth() * bands * sampleBytes;
-        raw = ByteBuffer.allocate(tileBytes).order(ByteOrder.LITTLE_ENDIAN);
+        jpeg = compression == TiffCompression.JPEG ? new JpegEncoder(options, codecBound) : null;
+        raw = jpeg == null ? ByteBuffer.allocate(tileBytes).order(ByteOrder.LITTLE_ENDIAN) : null;
         shuffled = predictor == 3 ? new byte[rowBytes] : null;
-        compressed = compression == TiffCompression.NONE ? null : new byte[codecBound];
+        compressed = jpeg != null || compression == TiffCompression.NONE ? null : new byte[codecBound];
         deflater = compression == TiffCompression.DEFLATE ? new Deflater() : null;
         zstd = options.zstdLevel() == 3 ? new ZstdCompressor() : null;
         fastZstd = compression == TiffCompression.ZSTD && zstd == null
@@ -46,6 +48,8 @@ final class TiffBlockEncoder implements AutoCloseable {
     static long maxLength(RasterWriter.Options options, int bytes) {
         return switch (options.compression()) {
             case NONE -> bytes;
+            // 6 blocks per 768 RGB bytes, <= 27 bits per coefficient, at most one stuffing byte per byte.
+            case JPEG -> 4L * bytes + 64;
             // zlib's bound for deflateInit with default window and memory parameters.
             case DEFLATE -> (long) bytes + (bytes >>> 12) + (bytes >>> 14) + (bytes >>> 25) + 13;
             // Up to 12 bits per input byte plus clear codes and end-of-information.
@@ -58,6 +62,7 @@ final class TiffBlockEncoder implements AutoCloseable {
     }
 
     ByteBuffer encode(RasterSamples samples, int width, int height) throws IOException {
+        if (jpeg != null) return jpeg.encode(samples.bytes(), width, height);
         byte[] bytes = raw.array();
         int rowSamples = width * bands;
         int lineBytes = rowSamples * sampleBytes;
@@ -76,6 +81,7 @@ final class TiffBlockEncoder implements AutoCloseable {
         if (height != bytes.length / rowBytes) Arrays.fill(bytes, height * rowBytes, bytes.length, (byte) 0);
         int size = switch (compression) {
             case NONE -> bytes.length;
+            case JPEG -> throw new AssertionError();
             case DEFLATE -> deflate(bytes);
             case LZW -> lzw.encode(bytes, compressed);
             case ZSTD -> fastZstd != null ? fastZstd.compress(raw, compressed)

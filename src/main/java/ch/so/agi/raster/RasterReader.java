@@ -5,6 +5,7 @@ import io.airlift.compress.MalformedInputException;
 import io.airlift.compress.zstd.ZstdDecompressor;
 import io.airlift.compress.zstd.ZstdInputStream;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -26,7 +27,9 @@ import java.util.zip.InflaterInputStream;
  * Independent window reads can run concurrently. Call close after all reads have completed.
  * ZSTD reads borrow exclusive buffers. At most one idle pair (up to 512 KiB)
  * is retained per reader until close. Decoder state is local to a single frame.
- * Immutable metadata remains available after close.
+ * Immutable metadata remains available after close. For JPEG/YCbCr, both
+ * samples and metadata describe decoded UInt8 RGB. Colour values can differ
+ * slightly between JPEG implementations because of rounding and interpolation.
  */
 public final class RasterReader extends RasterSource implements AutoCloseable {
     /**
@@ -254,7 +257,7 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
         readBlocks(image, window, band, bands, fileSize, null, null);
         var output = new RasterSamples(metadata.sampleType(), count);
         var compression = TiffCompression.fromTag(image.storage().compression());
-        try (var decoder = compression == TiffCompression.NONE ? null
+        try (var decoder = compression == TiffCompression.NONE || image.jpeg() != null ? null
                 : new BlockDecoder(compression, cache, localSource())) {
             readBlocks(image, window, band, bands, fileSize, output, decoder);
         }
@@ -278,7 +281,7 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
         long rowSamples = (long) blockWidth * sourceBands;
         long rowBytes = rowSamples * sampleBytes;
         ByteBuffer buffer = null;
-        if (output != null) {
+        if (output != null && image.jpeg() == null) {
             buffer = compression == TiffCompression.ZSTD
                     ? decoder.zstd.output(rowBytes * blockHeight) : ByteBuffer.allocate(BUFFER_BYTES);
             buffer.order(storage.byteOrder());
@@ -311,6 +314,15 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
                             (y - window.row()) * stride + (x - window.column()) * bands + plane, stride);
                     if (compression == TiffCompression.NONE) {
                         readUncompressed(offset, buffer, transfer);
+                    } else if (image.jpeg() != null) {
+                        try {
+                            new JpegDecoder(image.jpeg(), new TiffInput(file, offset, bytes),
+                                    blockWidth, storedRows).decode(transfer::copy);
+                        } catch (EOFException e) {
+                            throw new IOException("Truncated JPEG TIFF block " + index, e);
+                        } catch (IOException e) {
+                            throw new IOException("Invalid JPEG TIFF block " + index + ": " + e.getMessage(), e);
+                        }
                     } else {
                         decoder.read(new TiffInput(file, offset, bytes), expected, index,
                                 predictor, buffer, previous, transfer);
@@ -351,6 +363,9 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
             case LZW -> TiffLzwInputStream.TABLE_SIZE;
             case DEFLATE -> MAX_DEFLATE_EXPANSION;
             case ZSTD -> 32768;
+            // Each MCU contains at least two entropy bits per 8x8 component block.
+            // With 4:2:0, 768 RGB bytes require at least 12 bits.
+            case JPEG -> 512;
             case NONE -> 1;
         };
         if (1 + (expected - 1) / maxExpansion > bytes) {

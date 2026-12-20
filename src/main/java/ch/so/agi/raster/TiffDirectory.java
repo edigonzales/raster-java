@@ -19,7 +19,8 @@ import java.util.OptionalDouble;
 import java.util.Set;
 
 final class TiffDirectory {
-    record Image(RasterMetadata metadata, RasterReader.Storage storage, Field offsets, Field byteCounts) {}
+    record Image(RasterMetadata metadata, RasterReader.Storage storage, Field offsets, Field byteCounts,
+                 JpegDecoder.Settings jpeg) {}
 
     record Images(Image main, List<Image> overviews) {}
 
@@ -132,12 +133,13 @@ final class TiffDirectory {
                         ROWS_PER_STRIP, STRIP_BYTE_COUNTS, PLANAR_CONFIGURATION, PREDICTOR,
                         TILE_WIDTH, TILE_HEIGHT, TILE_OFFSETS, TILE_BYTE_COUNTS, SUB_IFDS, EXTRA_SAMPLES, SAMPLE_FORMAT,
                         PIXEL_SCALE, TIEPOINT, MODEL_TRANSFORMATION, GeoKeys.DIRECTORY, GeoKeys.DOUBLES,
+                        JPEG_TABLES, YCBCR_COEFFICIENTS, YCBCR_SUBSAMPLING, YCBCR_POSITIONING, REFERENCE_BLACK_WHITE,
                         GeoKeys.ASCII, GDAL_METADATA, NODATA -> {
                     int elementBytes = switch (type) {
-                        case ASCII -> 1;
+                        case ASCII, UNDEFINED -> 1;
                         case SHORT -> 2;
                         case LONG, IFD -> 4;
-                        case DOUBLE, LONG8, IFD8 -> 8;
+                        case RATIONAL, DOUBLE, LONG8, IFD8 -> 8;
                         default -> throw new IOException("Invalid TIFF field type for tag " + tag);
                     };
                     if (count > Long.MAX_VALUE / elementBytes || ((type == LONG8 || type == IFD8) && !bigTiff)) {
@@ -220,6 +222,7 @@ final class TiffDirectory {
 
     private static Image inherit(RasterMetadata main, Image overview) {
         RasterMetadata own = overview.metadata;
+        if (overview.jpeg != null && main.noData().isPresent()) return null;
         if (own.width() > main.width() || own.height() > main.height()
                 || (own.width() == main.width() && own.height() == main.height())
                 || own.sampleType() != main.sampleType() || own.bandCount() != main.bandCount()
@@ -242,7 +245,7 @@ final class TiffDirectory {
         if (own.geoReference().isPresent()
                 && (grid.isEmpty() || !sameGrid(own.geoReference().get(), grid.get(), own.width(), own.height()))) return null;
         var metadata = main.withGrid(own.width(), own.height(), grid, main.sampleType(), main.noData());
-        return new Image(metadata, overview.storage, overview.offsets, overview.byteCounts);
+        return new Image(metadata, overview.storage, overview.offsets, overview.byteCounts, overview.jpeg);
     }
 
     private static boolean compatibleKeys(GeoKeys main, GeoKeys own) {
@@ -287,7 +290,6 @@ final class TiffDirectory {
         } catch (IOException unsupported) {
             throw new UnsupportedImage(unsupported.getMessage());
         }
-        RasterMetadata.Alpha alpha = alpha(photo, bands, sampleType);
         if (scalar(ORIENTATION, 1, false) != 1 || scalar(FILL_ORDER, 1, false) != 1) {
             throw new UnsupportedImage("Unsupported TIFF orientation or fill order");
         }
@@ -300,6 +302,16 @@ final class TiffDirectory {
         if (codec == null) {
             throw new UnsupportedImage("Unsupported TIFF compression: " + compression);
         }
+        JpegDecoder.Settings jpeg = null;
+        if (codec == TiffCompression.JPEG) {
+            if (bands != 3 || sampleType != SampleType.UInt8 || planar != 1 || (photo != 2 && photo != 6)
+                    || fields.containsKey(NODATA) || fields.containsKey(EXTRA_SAMPLES)) {
+                throw new UnsupportedImage("JPEG requires interleaved UInt8 RGB or YCbCr without NoData or alpha");
+            }
+            jpeg = jpegSettings(photo == 6);
+            photo = 2; // The sample API always returns RGB.
+        }
+        RasterMetadata.Alpha alpha = alpha(photo, bands, sampleType);
         int predictor = (int) scalar(PREDICTOR, 1, false);
         if (!codec.supports(predictor, sampleType)) {
             throw new UnsupportedImage("Unsupported TIFF predictor for sample type or compression: " + predictor);
@@ -323,6 +335,10 @@ final class TiffDirectory {
             blockHeight = dimension(Math.min(rows, height), "rows per strip");
         }
 
+        if (jpeg != null && (blockWidth > 65535 || blockHeight > 65535
+                || !tiled && blockHeight < height && blockHeight % (8 * jpeg.v()) != 0)) {
+            throw new UnsupportedImage("Invalid JPEG block dimensions");
+        }
         long rowBytes = (long) blockWidth * (planar == 1 ? bands : 1) * sampleType.bytes();
         if (rowBytes > Long.MAX_VALUE / blockHeight) {
             throw new IOException("TIFF block size overflows");
@@ -348,7 +364,42 @@ final class TiffDirectory {
                 geoReference(width, height, rasterType), noData(sampleType), bandMetadata(bands));
         var storage = new RasterReader.Storage(order, bigTiff, compression, predictor, planar, tiled,
                 blockWidth, blockHeight);
-        return new Image(metadata, storage, offsets, counts);
+        return new Image(metadata, storage, offsets, counts, jpeg);
+    }
+
+    private JpegDecoder.Settings jpegSettings(boolean ycbcr) throws IOException {
+        int h = ycbcr ? 2 : 1, v = h;
+        Field sampling = fields.get(YCBCR_SUBSAMPLING);
+        if (sampling != null) {
+            var values = shortValues(sampling, 2, YCBCR_SUBSAMPLING);
+            h = values.getShort();
+            v = values.getShort();
+        }
+        if (!(h == 1 && v == 1 || ycbcr && h == 2 && (v == 1 || v == 2))
+                || scalar(YCBCR_POSITIONING, 1, false) != 1) {
+            throw new UnsupportedImage("Unsupported JPEG chroma sampling or positioning");
+        }
+        if (ycbcr) {
+            requireRationals(YCBCR_COEFFICIENTS, 1000, 299, 587, 114);
+            requireRationals(REFERENCE_BLACK_WHITE, 1, 0, 255, 128, 255, 128, 255);
+        } else {
+            requireRationals(REFERENCE_BLACK_WHITE, 1, 0, 255, 0, 255, 0, 255);
+        }
+        Field tables = fields.get(JPEG_TABLES);
+        if (tables != null && tables.type != UNDEFINED) throw new IOException("Invalid JPEGTables type");
+        return new JpegDecoder.Settings(ycbcr, h, v, tables == null ? new JpegDecoder.Tables()
+                : JpegDecoder.tables(new TiffInput(file, tables.position, tables.count)));
+    }
+
+    private void requireRationals(int tag, int divisor, int... values) throws IOException {
+        Field field = fields.get(tag);
+        if (field == null) return;
+        if (field.type != RATIONAL || field.count != values.length) throw new IOException("Invalid TIFF tag " + tag);
+        var data = readAt(field.position, 8 * values.length);
+        for (int value : values) {
+            long n = Integer.toUnsignedLong(data.getInt()), d = Integer.toUnsignedLong(data.getInt());
+            if (d == 0 || n * divisor != d * value) throw new UnsupportedImage("Unsupported JPEG TIFF tag " + tag);
+        }
     }
 
     private int uniformSampleTag(int tag, int bands) throws IOException {
