@@ -5651,7 +5651,7 @@ gebündelte Bitzugriffe.
 Unabhängiger Review und anschliessender Vereinfachungsreview des
 Baums `6483a169` ohne offene Befunde. Vier kurze Testvektoren genügen für das dauerhafte Archiv.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
-und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-Abnahme siehe [R9.9](#linux-ci-und-snapshot-für-r99-20122026).
 
 ## R9.9.2 – ZSTD-Array-Decoder (20.12.2026)
 
@@ -5692,7 +5692,7 @@ Symbole je Wort dekodiert und die Lesegrenzen erneut gemessen.
 Unabhängiger Review und anschliessender Vereinfachungsreview des
 Baums `7f8c7526` ohne offene Befunde. Encoder und Decoder teilen Alphabet und Tabellenaufbau. Leistungsentscheid folgt in R9.9.3.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
-und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-Abnahme siehe [R9.9](#linux-ci-und-snapshot-für-r99-20122026).
 
 ## R9.9.3 – ZSTD-Streaming und Leseleistung (20.12.2026)
 
@@ -5767,7 +5767,7 @@ Baums `095ad7cb` ohne offene Befunde. Ein Kern genügt für beide Ausgabepfade. 
 `python3 measure paired 1:{stream,base,gd}-r{base-3,gd-3,base-1}x256`
 und `python3 measure paired2 1:{base,stream}-rbase-3x256`.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
-und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-Abnahme siehe [R9.9](#linux-ci-und-snapshot-für-r99-20122026).
 
 ## R9.9.4 – Eigene ZSTD-Stufe 3 (20.12.2026)
 
@@ -5813,7 +5813,7 @@ Nach Aktualisierung der Optionsbeschreibung nochmals `./gradlew javadoc`.
 Unabhängiger Review und anschliessender Vereinfachungsreview des
 Baums `50b28394` ohne offene Befunde. Sequenzen und Huffman-Codes nutzen dieselbe Bit-Ausgabe je Codierungsart ohne neue öffentliche Typen. Der Review prüfte zusätzlich 12’749 Frames gegen den alten Reader und BigTIFF über beide CLIs mit GDAL.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
-und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-Abnahme siehe [R9.9](#linux-ci-und-snapshot-für-r99-20122026).
 
 ## R9.9.5 – Suchkosten und Profile (20.12.2026)
 
@@ -6022,7 +6022,7 @@ GDAL-Referenzabnahme und externem Java- und Native-Verbraucher.
 Unabhängiger Review und anschliessender Vereinfachungsreview des
 Baums `5e748eae` ohne offene Befunde. Eine Hashtabelle genügt, die Auswahl bleibt ohne Laufzeitmessung. Der unabhängige Review prüfte 5’008 weitere Frames mit libzstd und rechnete die Primärmessung nach.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
-und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-Abnahme siehe [R9.9](#linux-ci-und-snapshot-für-r99-20122026).
 
 ## R9.9.6 – Aircompressor entfernen (20.12.2026)
 
@@ -6084,4 +6084,33 @@ GDAL bestätigte Pixel, Geotransformation und CRS.
 Unabhängiger Review und anschliessender Vereinfachungsreview des
 Baums `5ad52564` ohne offene Befunde. Der direkte Codec braucht weder eine zusätzliche Buildaufgabe noch eine Abhängigkeit für die archivierten Frames. Der Review bestätigte auch die CLI aus dem ZIP und sieben Exporte mit GDAL.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
-und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-Abnahme siehe [R9.9](#linux-ci-und-snapshot-für-r99-20122026).
+
+## Linux-CI und Snapshot für R9.9 (20.12.2026)
+
+Nach `git fetch origin main` bestätigte `git merge-tree --write-tree`
+den konfliktfreien Stand. `git merge --ff-only codex/r996-remove-aircompressor`
+übernahm alle sechs Commits ab `1f6b247`. `git push origin refs/heads/main:refs/heads/main`
+startete [Raster Java CI Nr. 21](https://github.com/edigonzales/raster-java/actions/runs/50651677528)
+für `6bf3a14`. Beide Jobs waren erfolgreich.
+
+- [Linux x86_64](https://github.com/edigonzales/raster-java/actions/runs/50651677528/job/156294433808)
+  bestand die JVM- und Native-Prüfungen mit 124 erfolgreichen Native-Tests.
+  GDAL bestätigte das JAR unter Java 21 und beide CLIs einschliesslich
+  gemischter Blöcke der drei ZSTD-Stufen. Die Laufzeitprüfung ergab
+  CRS Java als einzige externe Bibliothek.
+- [Snapshot-Publikation](https://github.com/edigonzales/raster-java/actions/runs/50651677528/job/156297422122)
+  veröffentlichte `ch.so.agi:raster-java:0.1.0-SNAPSHOT` als
+  `0.1.0-20261220.164933-7` bei SOGEO. Die CI verglich JAR, Sources,
+  Javadocs, POM, Gradle-Modulmetadaten und CLI-ZIP bytegenau mit dem Build.
+
+Eine zusätzliche Python-Prüfung über die öffentlichen
+[Maven-Metadaten](https://jars.sogeo.services/snapshots/ch/so/agi/raster-java/0.1.0-SNAPSHOT/maven-metadata.xml)
+bestätigte alle sechs Artefakte. Alle 38 Java-Quelldateien im Sources-JAR
+stimmten mit `git show` für `6bf3a14` überein. Das CLI-ZIP enthält
+nur die beiden JARs von Raster Java und CRS Java.
+
+Der unabhängige Review und der anschliessende Vereinfachungsreview
+des Dokumentationsbaums `178cfac2` ergaben keine offenen Befunde.
+`zsh /tmp/r99-1f6b247/doc` prüfte UTF-8, lokale Links, Anker,
+Skill-Verweise, Frontmatter und Whitespace. Keine Beispiele geändert.

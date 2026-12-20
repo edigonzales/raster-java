@@ -1,8 +1,10 @@
 # Raster Java – Produktumfang und Etappen
 
 **Stand** — R9.9.6 ist auf der JVM und als Native Image unter
-macOS ARM64 mit lokalem Maven-Snapshot abgenommen. Die
-Leistungsvergleiche mit GDAL für R9.9 laufen auf der JVM.
+macOS ARM64 und Linux x86_64 abgenommen. Die
+[Linux-CI und Snapshot-Publikation für R9.9](implementation-log.md#linux-ci-und-snapshot-für-r99-20122026)
+bestätigten den gemeinsamen Stand `6bf3a14`. Die Leistungsvergleiche
+mit GDAL für R9.9 liefen ausschliesslich auf der JVM.
 R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
