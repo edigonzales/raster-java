@@ -54,6 +54,35 @@ mit den jeweils oben genannten Prüfungen.
 6. Committe die abgeschlossene Arbeit eigenständig. Beginne erst danach
    die nächste bereits beauftragte Etappe.
 
+## Dokumentation und Beispiele
+
+- Führe die Dokumentation mit jeder Änderung nach. Prüfe README, Javadoc,
+  CLI-Hilfe, Handbuch und Beispiele zusammen. Entferne veraltete Angaben,
+  Aufrufe und Bilder. Halte geplante Funktionen in der Roadmap.
+- Pflege das englische AsciiDoc-Handbuch mit Thoth Biblios wie bei den
+  Hop-Plugins. `docs/biblios.yml` baut `docs/master.adoc` als eine Seite.
+  Binde Einstieg, Referenz nach Fachgebiet und `docs/recipes/index.adoc`
+  mit den Rezepten in dieser Reihenfolge ein. Nutze stabile Anker und
+  verlinke Referenz und Rezepte gegenseitig.
+- Gib jedem Algorithmus **ein bis drei bebilderte Beispiele** nach dem
+  [GeoScript-Cookbook](https://geoscript.github.io/geoscript-groovy/cookbook/1.20.0/index.html).
+  Gruppiere nach Fachgebiet und Aufgabe. Java und CLI für dieselbe Aufgabe
+  zählen als ein Beispiel. Beginne mit dem Standardfall. Zeige Varianten
+  nur, wenn sie eine weitere fachliche Frage beantworten.
+- Zeige je Rezept Ziel, reproduzierbare Eingabe, ausführbaren Java-Code
+  unter `examples/`, passenden CLI-Aufruf und ein überprüfbares Ergebnis.
+  Erzeuge die Abbildung aus dem tatsächlichen Lauf. Lege sie lokal unter
+  `docs/images/` ab, mit Alt-Text, Bildlegende und relevanten Einheiten.
+- Erzeuge **sämtliche Handbuchbilder mit `./gradlew docImages`**. Nimm
+  jedes neue Bild im selben Schritt in den Generator auf. Verwende feste
+  synthetische Eingaben und kleine lokale Realdatenausschnitte mit Quelle.
+  Nutze einheitliche Skalen für Vergleiche, Schrift und Bildgrössen.
+  Keine manuellen Nacharbeiten, Downloads im Generator oder zusätzlichen
+  Laufzeitabhängigkeiten. Prüfe zwei Läufe auf identische Bilddateien.
+- Führe betroffene Beispiele aus und baue das [Handbuch](README.md#handbuch)
+  aus dem Arbeitsbaum. Prüfe Werte, Bilder, Anker und Navigation in der
+  gerenderten Ausgabe. Benenne offen, was ungeprüft bleibt.
+
 ## Architektur
 
 - KISS und Ockham's Razor gelten auch für den Aufwand der Aufrufer. Suche

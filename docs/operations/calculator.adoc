@@ -1,0 +1,53 @@
+[[calculator]]
+= Raster calculator
+
+`RasterOperations.calc` evaluates a formula on named sources or views.
+Match dimensions, origin, steps and pixel convention. Georeferenced inputs follow the
+<<alignment,alignment CRS rules>>. Pixel-only inputs can be combined with each other.
+The first referenced raster supplies the horizontal grid. The single Float64 output drops
+band annotations, vertical reference and Z mapping. See <<recipe-fill,combining two sources>>.
+
+Use every supplied name. Names are case sensitive. Prefer ASCII letters and underscores,
+with digits after the first character. `A` means `A[0]`. Decimal points and exponents are
+supported. Limit expressions to 128 operands and operators combined and 128 nesting levels.
+
+In descending precedence, power `^` associates right, followed by unary signs and `!`,
+then multiplication, division and remainder, addition and subtraction, comparisons
+(`== != < <= > >=`), logical AND (`&&`) and OR (`||`). Zero is false. Comparisons
+and logic yield 0 or 1. Functions include `abs`, `sqrt`, natural `log`, `exp`, `round`
+(ties to even), `floor`, `ceil`, `sin`, `cos`, `tan` (radians) and binary `min`, `max`, `pow`.
+
+Raw NoData and non-finite results propagate as NaN, including in logic.
+`nodata()` yields NaN. `if(isNoData(A), B, A)` selects B in gaps.
+An invalid condition returns NaN. Only the chosen scalar branch is evaluated.
+Filter branches are evaluated per window before scalar expressions. Read errors abort the operation.
+
+[[filters]]
+== Neighbourhood filters
+
+Use a source or expression as the first argument. Distances are in pixels even on
+non-square cells. A square radius r includes the centre and extends r cells each way,
+cropped at image boundaries. Ignore masked, NoData and non-finite neighbours.
+Except for fillNoData an invalid centre remains invalid even for focalCount.
+
+[cols="2,3",options="header"]
+|===
+|Expression |Meaning
+|`focalMin(A,r)`, `focalMax(A,r)`, `focalRange(A,r)` |Smallest, largest and largest minus smallest.
+|`focalSum(A,r)`, `focalCount(A,r)`, `focalMean(A,r)` |Sum, valid cell count and arithmetic mean.
+|`focalMedian(A,r)`, `focalStdDev(A,r)` |Median averaging the middle pair for even counts and population standard deviation.
+|`erode(A,r)`, `dilate(A,r)` |Greyscale minimum and maximum.
+|`gaussian(A,r,sigma)` |Weights exp(−distance² / (2 sigma²)), normalised over valid cells. Sigma must be positive and finite.
+|`convolve(A,K)` |Kernel flipped across both axes without normalisation.
+|`fillNoData(A,r)` |One pass over invalid centres with inverse squared distance weights inside a circle of radius r. Only original valid neighbours contribute.
+|===
+
+A kernel must have odd dimensions, equal row lengths and finite entries. The API copies
+it on construction. Supply each used CLI kernel after the sources and before writer options.
+Separate coefficients with commas and rows with slashes. See <<recipe-smooth,a directional kernel>>.
+
+Radii are positive integer constants. Sigma is constant and may be fractional.
+Radii sum to at most 256 along a nested path, counting the larger kernel half-extent.
+Each worker needs expanded source windows, temporary Float64 arrays for active filters
+and output. Work grows with neighbourhood area and the median also requires sorting.
+See <<recipe-focal,the nine-cell-wide window>>.

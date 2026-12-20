@@ -61,12 +61,12 @@ export ORG_GRADLE_PROJECT_sogeoSnapshotsUrl="$(mktemp -d)"
 ./gradlew clean check installDist
 ```
 
-Raster Java implementiert das [ZSTD-Profil](bibliothek.md#zstd-stufen)
+Raster Java implementiert das [ZSTD-Profil](writing/rasters.adoc#zstd)
 nach [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html) mit JDK-APIs.
 GDAL und libzstd dienen ausschliesslich der unabhängigen Prüfung.
 
 Der eigene Decoder liest alle ZSTD-Blöcke. Bei grossen Strips und Tiles
-verwendet er ein gleitendes [Fenster](bibliothek.md#ressourcen-und-parallele-zugriffe).
+verwendet er ein gleitendes [Fenster](reading/rasters.adoc#resources).
 Er prüft genau einen Frame, die erwartete Ausgabelänge und eine
 vorhandene Prüfsumme vor der Rückgabe. Huffman- und FSE-Tabellen
 sowie Rückverweise gelten nur innerhalb desselben Frames.

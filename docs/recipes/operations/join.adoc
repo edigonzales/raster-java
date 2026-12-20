@@ -1,0 +1,45 @@
+[[recipe-join]]
+= Merge two adjacent tiles
+
+Can the <<mosaic,physical mosaic>> recover the original grid? Split
+<<recipe-create,the height model>> down the middle into a fresh directory containing only these two tiles.
+
+[source,bash]
+----
+java -cp 'build/install/raster/lib/*' examples/operations/Join.java
+----
+
+[source,java]
+----
+include::../../../examples/operations/Join.java[tag=join,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+$raster mosaic build/joined-cli.tif build/tiles/a.tif build/tiles/b.tif
+----
+
+[[recipe-index]]
+== Read across the seam
+
+The second part of Join opens the same pair as a <<virtual,virtual mosaic>>.
+Read a strip spanning the boundary without materialising the entire union.
+
+[source,java]
+----
+include::../../../examples/operations/Join.java[tag=index,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+$raster index build/tiles build/area-cli.ridx
+$raster clip build/area-cli.ridx build/seam-cli.tif --window 20,0,30,38
+----
+
+.The complete mosaic and a 30-column strip.
+image::operations/join.png[The gradient continues across the boundary between columns 34 and 35.,width=100%]
+
+The merge restores 70 × 38 cells. At row 0 the two central strip samples (14 and 15)
+are 634.25 and 635.25 m, exactly one metre apart.

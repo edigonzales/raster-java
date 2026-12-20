@@ -1,0 +1,78 @@
+[[recipe-mask]]
+= Mask the western strip
+
+How does a <<masks,validity mask>> change statistics? Run Export once after
+<<recipe-create,creating the model>>. It also prepares the compression and RGB comparisons.
+The first two 16-pixel tile columns of the UInt8 mask contain only zeros and can be omitted.
+
+[source,bash]
+----
+java -cp 'build/install/raster/lib/*' examples/writing/Export.java
+----
+
+[source,java]
+----
+include::../../../examples/writing/Export.java[tag=mask,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+$raster translate build/heights.tif build/masked-cli.tif --mask build/validity.tif --tile 16,16
+$raster stats build/masked-cli.tif --window 0,0,70,38 --valid-only
+----
+
+.Validity and elevation after applying the mask.
+image::writing/mask.png[The western 32 columns are excluded from the height statistics.,width=100%]
+
+Columns 32 through 69 leave 1444 cells. The mean is 687.75 m. Raw reads still return the stored heights.
+
+[[recipe-compression]]
+== Compare lossless profiles
+
+Which file is smaller for this plane? Use the same open height source as in <<recipe-mask,Export>>.
+Compare the <<compression,profile estimates>> with the actual sizes printed by Java.
+
+[source,java]
+----
+include::../../../examples/writing/Export.java[tag=compress,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+$raster compression build/heights.tif --profile size
+$raster translate build/heights.tif build/size-cli.tif --profile size
+$raster translate build/heights.tif build/fast-cli.tif --profile fast
+----
+
+.File sizes measured after closing each output.
+image::writing/compression.png[The two height fields are identical despite different encoded lengths.,width=100%]
+
+Both retain 606.25 m at (2,2). In this run, size produced 1,070 bytes and fast produced
+16,044 bytes. Size uses ZSTD level 3 with predictor 3,
+while fast uses level 1 with predictor 1. The ranking depends on sample patterns and codec version.
+
+[[recipe-jpeg]]
+== Inspect a JPEG colour channel
+
+How does <<jpeg,JPEG>> affect a smooth gradient? The same Export run creates test RGB data
+without a sentinel or alpha. Compare red before and after a quality 85 round trip.
+
+[source,java]
+----
+include::../../../examples/writing/Export.java[tag=jpeg,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+$raster translate build/rgb.tif build/photo-cli.tif --compression jpeg --jpeg-quality 85 --tile 16,16
+$raster sample build/photo-cli.tif --col 0 --row 0 --band 0
+----
+
+.Red channel values on a common scale.
+image::writing/photo.png[Both red gradients brighten eastwards with small rounding differences.,width=100%]
+
+At the upper left the original red value is 0 and Raster Java decodes 1.
+Keep numerical measurements in a lossless format.

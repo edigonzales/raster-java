@@ -1,0 +1,37 @@
+[[mosaic]]
+= Mosaics
+
+Use `RasterOperations.mosaic` to write the rectangular union of ordered local inputs.
+Keep files unchanged until return. Steps must agree and origins differ by whole cells.
+Each axis is limited to 2147483647 cells. The embedded catalogue must confirm horizontal
+and declared vertical systems. Match sorted GeoKeys and parameters, pixel convention,
+Z mapping, sample type, colour model, alpha and band metadata. Compression may differ.
+
+For each numerical band the last valid unmasked sample wins. Gaps use explicit NoData,
+then the first source sentinel, then floating NaN. A mask can block wholly absent pixels.
+Unrepresentable integer gaps and sentinel collisions fail. For RGB or RGBA the last complete
+pixel wins even when transparent. NoData declarations must agree. Colours are never blended.
+
+Each worker reads intersecting files in turn and compresses one output tile. At most one
+original file per worker stays open. Tile order is fixed. The default uses up to four
+workers, limited by processors. Use `--threads 1` for serial export.
+Allow space beside the destination for temporary levels. See <<recipe-join,two adjacent tiles>>.
+
+[[virtual]]
+== Virtual mosaics
+
+Open ordered paths with `RasterMosaic.open(inputs)` or supply an additional output NoData.
+Gap and collision checks apply when windows are read. `writeIndex` stores relative paths,
+metadata, extents, mask presence and spatial order in RIDX version 2.
+The CLI `index` scans .tif and .tiff files recursively in lexical path order.
+Use `--replace` to refresh an index. It contains no pixels. Use it at full resolution for
+queries, statistics, clipping, alignment, calculations and export. Reopen a trusted local index to read across file boundaries
+as in <<recipe-index,the seam example>>.
+
+The packed R-tree parent nodes are rebuilt in memory. Memory scales with source count.
+Each concurrent call reads one source at a time. The pool keeps at most one idle reader
+per available processor. Close the mosaic after all derived views finish.
+
+Paths resolve through real files and may point outside the index directory.
+Size and modification time are checked at access. Replacements preserving both can escape
+detection. Rebuild after changes. Each text or path field is limited to 65535 modified UTF-8 bytes.

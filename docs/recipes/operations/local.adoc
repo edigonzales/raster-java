@@ -1,0 +1,104 @@
+[[recipe-fill]]
+= Fill short gaps across a threshold
+
+Can a four-pixel search recover a masked valley? Run LocalRaster once for this and all following
+filter comparisons. It opens the <<recipe-location,Solothurn crop>> as `dem`, stores outputs in
+`build/` and uses default writer options. The <<calculator,calculator>> turns values below
+450 m into NaN. The final expression subtracts the original from the filled view.
+
+[source,bash]
+----
+java -cp 'build/install/raster/lib/*' examples/operations/LocalRaster.java
+----
+
+[source,java]
+----
+include::../../../examples/operations/LocalRaster.java[tag=calc,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+dem=examples/fixtures/solothurn.tif
+$raster calc build/gaps-cli.tif 'if(A < 450, nodata(), A)' A=$dem
+$raster calc build/filled-cli.tif 'fillNoData(A,4)' A=build/gaps-cli.tif
+$raster calc build/change-cli.tif 'B - A' A=$dem B=build/filled-cli.tif
+----
+
+.One pass with a 2 m search radius (©swisstopo).
+image::operations/fill.png[Narrow gaps shrink while broad interiors remain grey.,width=100%]
+
+The centre sample stays at 451.1485 m. No estimate travels farther than four pixels.
+
+.Difference from the unmodified surface (©swisstopo).
+image::operations/change.png[A narrow positive difference outlines the filled edge.,width=100%]
+
+The difference at (145,121) is zero. A large gap remains invalid wherever the search circle contains no valid source.
+
+[[recipe-focal]]
+== Measure variation across a neighbourhood
+
+How much relief is there around (145,121)? In <<recipe-fill,LocalRaster>> the input map binds A
+to the unmodified crop. A radius of four selects a 9 × 9 square for all these <<filters,filters>>.
+
+[source,java]
+----
+include::../../../examples/operations/LocalRaster.java[tag=focal,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+for op in focalMin focalMax focalRange focalSum focalCount focalMean focalMedian focalStdDev erode dilate; do
+  $raster calc "build/$op-cli.tif" "$op(A,4)" A=examples/fixtures/solothurn.tif
+done
+----
+
+.Local extremes (©swisstopo).
+image::operations/extremes.png[High ridges narrow in the minimum and widen in the maximum.,width=100%]
+
+The centre window extends from 447.8041 to 454.4228 m.
+
+.Two measures of spread (©swisstopo).
+image::operations/spread.png[The range highlights steep edges more strongly than the standard deviation.,width=100%]
+
+The range is 6.6186 m and the population standard deviation is 1.6517 m. The range colour saturates at 4 m.
+
+.Sum and count (©swisstopo).
+image::operations/total.png[Truncated windows form a dark border around both panels.,width=100%]
+
+The centre has 81 samples totalling 36537.9826 m. A corner has only 25 cells.
+
+.Two estimates of central elevation (©swisstopo).
+image::operations/centre.png[Mean and median retain the main elevated strip but smooth edges differently.,width=100%]
+
+The mean is 451.0862 m and the median is 451.1355 m.
+
+.Greyscale morphology (©swisstopo).
+image::operations/morphology.png[Erosion contracts bright areas while dilation expands them.,width=100%]
+
+Erosion gives the same 447.8041 m as minimum and dilation the same 454.4228 m as maximum.
+
+[[recipe-smooth]]
+== Measure eastward change after smoothing
+
+Does the surface rise towards the east? In <<recipe-fill,LocalRaster>> use a Gaussian
+with sigma two pixels, then <<filters,convolve>> the resulting view without rereading the saved copy.
+
+[source,java]
+----
+include::../../../examples/operations/LocalRaster.java[tag=smooth,indent=0]
+----
+
+[source,bash]
+----
+raster=build/install/raster/bin/raster
+$raster calc build/smooth-cli.tif 'gaussian(A,4,2)' A=examples/fixtures/solothurn.tif
+$raster calc build/dx-cli.tif 'convolve(A,K)' A=build/smooth-cli.tif --kernel K=0.5,0,-0.5
+----
+
+.Smoothed height and change per pixel (©swisstopo).
+image::operations/smooth.png[Blue areas descend eastwards and red areas rise.,width=100%]
+
+The centre smooths to 451.1186 m. Flipping the kernel gives half the eastern minus western height,
+−0.5938 m per pixel at the centre. The surface descends eastwards here.
