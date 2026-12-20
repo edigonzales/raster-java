@@ -5381,7 +5381,7 @@ Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
 `git switch -c codex/r985-profiles` ab `54c64dc` auf sauberem Stand.
 `RasterCompression.Profile` und `--profile` verwenden die festen
 Kandidaten und Kosten aus R9.8.4. Die Bewertung ist im
-[Handbuch](writing/rasters.adoc#compression) beschrieben.
+[Handbuch](writing/compression.adoc#compression) beschrieben.
 Die Zahlen sind Gewichtungen für verschiedene Zielsetzungen.
 `BALANCED` erhält das bisherige Verhalten. Die bestehenden APIs,
 die Standardkompression DEFLATE und das explizite JPEG bleiben erhalten.
@@ -6218,3 +6218,28 @@ Beide GitHub-Workflows für diesen Commit waren erfolgreich.
 Der unabhängige Review und der anschliessende Vereinfachungsreview
 des Nachtrags am Baum `0fe373cf` ergaben keine offenen Befunde.
 `python3 "$D/pages/docs.py"` und `git diff --cached --check` bestanden.
+
+## Kommandoreferenz im Handbuch (20.12.2026)
+
+Ausgehend von `061bdaef` erhielten alle 13 Kommandos eigene Abschnitte
+mit Syntax, Parametern, Java-Aufrufen und Rezepten. Die gemeinsamen
+Schreiboptionen stehen an einer Stelle. Die Beispiele prüfen jetzt auch
+LV95 gegen WKT und lesen zwei Zellen über die Kachelgrenze eines RIDX.
+
+- `./gradlew check installDist docImages --rerun-tasks` bestand mit 124 Tests.
+  Nach `./gradlew docImages --rerun-tasks` bestätigte `shasum -c build/first.sha`
+  alle 18 PNGs. Die Abbildungen blieben unverändert.
+- `python3 build/recipes.py` führte lokal die Shellblöcke der Rezepte und
+  alle Java-Ausschnitte der Referenz mit der installierten JVM-Distribution aus.
+  RIDX lieferte 634,25 und 635,25 m, im Mittel 634,75 m. Der CRS-Vergleich
+  ergab horizontal MATCH und vertikal UNKNOWN. Ein Java-Vergleich der
+  Ausschnitte, Ausrichtungen und Mosaike bestätigte gleiche Werte und
+  Georeferenzierung auch bei unterschiedlicher Kompression.
+- Thoth Biblios baute den Arbeitsbaum mit `--use-local-working-tree` gemäss
+  README. `node build/check-site.cjs` prüfte in Chromium Navigation,
+  Tabellen, Bilder und interne Ziele. `python3 build/links.py`, Ruby YAML
+  und `git diff --cached --check` prüften UTF-8, lokale Links mit Ankern,
+  Skill-Verweise, Frontmatter und Whitespace. Die Hilfsskripte blieben lokal.
+- Unabhängiger Fachreview und anschliessender Vereinfachungsreview des
+  Baums `5162ddb5` ohne offene Befunde. Reine Dokumentationsänderung mit
+  Beispielen, keine erneute Native- oder GDAL-Abnahme und keine Publikation.

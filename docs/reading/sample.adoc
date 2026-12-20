@@ -1,0 +1,58 @@
+[[sample]]
+= sample
+
+[[windows]]
+Read one stored value, even when the pixel is masked.
+
+.CLI syntax
+[source,text]
+----
+raster sample <source> --col <column> --row <row> \
+    [--band <index>] [--overview <index>]
+----
+
+.Parameters
+[cols="2,3,3,2",options="header"]
+|===
+|Argument |Description |Valid values |Default
+|`source` |Input raster |<<inputs,File, URL or index>> |Required
+|`--col` |Column from the left |Integer in the selected level |Required
+|`--row` |Row from the top |Integer in the selected level |Required
+|`--band` |Band index |Integer from 0 to band count minus one |0
+|`--overview` |Reduced level index |Existing zero-based TIFF level |Full resolution
+|===
+
+.Java API
+[source,java]
+----
+double raw = reader.readBand(0, 2, 2, 1, 1).value(0);
+if (!reader.overviews().isEmpty()) {
+    var cell = reader.readOverviewBand(0, 0, 1, 1, 1, 1);
+    double reduced = cell.value(0);
+}
+----
+
+.How it works
+Count columns rightwards and rows downwards from zero at the upper left.
+A window needs positive dimensions and must fit entirely inside the image.
+`readBand(band,x,y,w,h)` selects a zero-based band. `readBands(x,y,w,h)` returns
+all bands in pixel order, rows first. For local coordinates (i,j), band b is at
+`(j * w + i) * bandCount + b`. See <<recipe-windows,the four-cell example>>.
+
+Each result owns a mutable primitive array at the original precision.
+Use the matching accessor such as `floats()` or `doubles()`.
+For unsigned types the array contains the original bits and `value(index)` returns
+the unsigned value exactly as a double. `readFloat` reads the first Float32 band directly.
+Raw samples include masked values and sentinels. Check <<masks,validity>> before arithmetic.
+An absent `metadata().noData()` differs from an explicit NaN. Inspect `metadata().bands()`
+for description, scale, offset, unit and colour interpretation. Apply scale and offset
+explicitly after testing validity. A band unit can differ from the CRS unit.
+Use <<sample-world,sample-world>> for a validity check in source coordinates.
+
+.Output
+One raw number in the stored band units before scaling. NoData sentinels are printed as stored.
+
+.Examples
+* <<recipe-create,Read the count band>>
+* <<recipe-windows,Sample a reduced level>>
+* <<recipe-jpeg,Inspect the red channel>>

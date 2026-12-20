@@ -1,0 +1,40 @@
+[[compare-crs]]
+= compare-crs
+
+Compare a raster’s GeoKeys with a coordinate system supplied as WKT.
+
+.CLI syntax
+[source,text]
+----
+raster compare-crs <source> --wkt <file> [--catalog <file>]
+----
+
+.Parameters
+[cols="2,3,3,2",options="header"]
+|===
+|Argument |Description |Valid values |Default
+|`source` |Input raster |<<inputs,File, URL or index>> |Required
+|`--wkt` |Query definition |Local UTF-8 WKT file |Required
+|`--catalog` |Additional CRS definitions |Local UTF-8 <<crs,TSV file>> |Embedded catalogue only
+|===
+
+.Java API
+[source,java]
+----
+var wkt = Files.readString(Path.of("examples/fixtures/lv95.wkt"));
+var result = CrsCatalog.load().compare(
+        reader.metadata().geoKeys(), wkt);
+----
+
+.How it works
+Compare identified definitions using the <<crs,CRS catalogue>>.
+Conflicting base definitions, unverified parameters and incompatible units can give UNKNOWN.
+For EPSG 4326 the catalogue checks GDAL ellipsoid keys 2057 and 2059.
+Longitude-first WKT and the LV03 Oblique_Mercator variant with a datum shift can remain unknown.
+
+.Output
+`horizontal` and `vertical` each report `MATCH`, `DIFFERENT` or `UNKNOWN`.
+A missing vertical component yields `UNKNOWN` for that component.
+
+.Examples
+* <<recipe-location,Check a horizontal WKT against Solothurn>>

@@ -1,0 +1,58 @@
+[[align]]
+= align
+
+Resample onto another raster’s grid within a compatible coordinate system.
+
+.CLI syntax
+[source,text]
+----
+raster align <source> <grid> <output> <method> \
+    [--nodata <value>] [writer options]
+----
+
+.Parameters
+[cols="2,3,3,2",options="header"]
+|===
+|Argument |Description |Valid values |Default
+|`source` |Input raster |<<inputs,File, URL or index>> |Required
+|`grid` |Target geometry |Georeferenced <<inputs,source>> |Required
+|`output` |Destination |Local TIFF path |Required
+|`method` |Resampling |`nearest`, `bilinear`, `max` |Required
+|`--nodata` |Output sentinel in raw units |Representable value or `NaN` for floating point |Source sentinel, else floating NaN or absent
+|===
+
+Place `--nodata` before all writer options. See <<writer-options,writer options>> for layout, compression, masks and replacement.
+
+.Java API
+[source,java]
+----
+try (var grid = RasterReader.open(Path.of("build/maxima.tif"))) {
+    var result = RasterOperations.align(reader,
+            RasterGrid.from(grid.metadata()),
+            RasterOperations.Resampling.MAX, CrsCatalog.load());
+    result.write(target, options);
+}
+----
+
+.How it works
+Alignment takes dimensions, corners and steps from the target grid. Pixel convention,
+band annotations, GeoKeys and units come from the source. The catalogue must confirm
+the horizontal match. When both inputs declare vertical systems, only MATCH is accepted.
+This vertical rule also applies to sampling with WKT. A missing vertical system is allowed.
+
+* Nearest selects the cell containing the target centre. Without sentinel substitution it retains invalid sample bits too.
+* Bilinear interpolates at pixel centres in Float64, renormalising positive weights across valid neighbours at edges and gaps.
+* Max takes the greatest valid raw value at original precision. Ratios must be integral and both origins on the coarse grid. Partially covered cells use available fine pixels.
+
+See <<recipe-align,the same plane at two resolutions>>. Scale, offset and Z mapping stay metadata
+even for negative scale. RGB and RGBA support clipping and nearest.
+Invalid numerical cells use the source sentinel, floating NaN or an explicit `--nodata` value.
+Integer gaps require a representable sentinel unless a mask blocks the entire pixel.
+A collision with a valid result fails.
+In Java append an `OptionalDouble` to supply the output sentinel.
+
+.Output
+One TIFF on the target grid. Bilinear produces Float64, nearest and max retain the sample type. The CLI prints `written=<output>` on success.
+
+.Examples
+* <<recipe-align,Compare three resampling methods>>

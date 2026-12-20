@@ -13,3 +13,7 @@ checked-in crop directly.
 ```sh
 raster clip swissalti3d_2025_2607-1228_0.5_2056_5728.tif solothurn.tif --window 1100,300,290,242 --compression deflate
 ```
+
+
+`lv95.wkt` is the horizontal CH1903+ / LV95 definition from the local
+`RasterOperationsTest` fixture. It declares no vertical CRS.

@@ -1,9 +1,42 @@
-[[calculator]]
-= Raster calculator
+[[calc]]
+= calc
 
+[[calculator]]
+Evaluate a formula on named rasters, including neighbourhood operations.
+
+.CLI syntax
+[source,text]
+----
+raster calc <output> <formula> <name>=<source>... \
+    [--kernel K=a,b,c/d,e,f/g,h,i] [--threads <count>] \
+    [writer options]
+----
+
+.Parameters
+[cols="2,3,3,2",options="header"]
+|===
+|Argument |Description |Valid values |Default
+|`output` |Destination |Local TIFF path |Required
+|`formula` |One expression, quoted for the shell |Syntax below |Required
+|`name=source` |Bind a <<inputs,source>> |One or more unique names used in the formula |Required
+|`--kernel` |Named convolution matrix |Odd width and height, finite coefficients, one option per kernel |None
+|`--threads` |Maximum workers |Positive integer |1
+|===
+
+See <<writer-options,writer options>> for layout, compression, masks and replacement.
+
+.Java API
+[source,java]
+----
+var inputs = Map.of("A", reader);
+var smooth = RasterOperations.calc("gaussian(A,4,2)", inputs);
+smooth.write(target, options);
+----
+
+.How it works
 `RasterOperations.calc` evaluates a formula on named sources or views.
 Match dimensions, origin, steps and pixel convention. Georeferenced inputs follow the
-<<alignment,alignment CRS rules>>. Pixel-only inputs can be combined with each other.
+<<align,alignment CRS rules>>. Pixel-only inputs can be combined with each other.
 The first referenced raster supplies the horizontal grid. The single Float64 output drops
 band annotations, vertical reference and Z mapping. See <<recipe-fill,combining two sources>>.
 
@@ -23,7 +56,7 @@ An invalid condition returns NaN. Only the chosen scalar branch is evaluated.
 Filter branches are evaluated per window before scalar expressions. Read errors abort the operation.
 
 [[filters]]
-== Neighbourhood filters
+.Neighbourhood filters
 
 Use a source or expression as the first argument. Distances are in pixels even on
 non-square cells. A square radius r includes the centre and extends r cells each way,
@@ -51,3 +84,11 @@ Radii sum to at most 256 along a nested path, counting the larger kernel half-ex
 Each worker needs expanded source windows, temporary Float64 arrays for active filters
 and output. Work grows with neighbourhood area and the median also requires sorting.
 See <<recipe-focal,the nine-cell-wide window>>.
+
+.Output
+One Float64 band. Invalid results are NaN. The CLI prints `written=<output>` on success.
+
+.Examples
+* <<recipe-fill,Fill gaps>>
+* <<recipe-focal,Measure neighbourhood variation>>
+* <<recipe-smooth,Convolve a smoothed surface>>

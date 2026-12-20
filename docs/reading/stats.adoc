@@ -1,0 +1,55 @@
+[[stats]]
+= stats
+
+[[statistics]]
+Summarise one band over a rectangular window.
+
+.CLI syntax
+[source,text]
+----
+raster stats <source> --window <col>,<row>,<width>,<height> \
+    [--valid-only] [--band <index>] [--overview <index>]
+----
+
+.Parameters
+[cols="2,3,3,2",options="header"]
+|===
+|Argument |Description |Valid values |Default
+|`source` |Input raster |<<inputs,File, URL or index>> |Required
+|`--window` |Column, row, width and height in pixels |Integer offsets and positive dimensions inside the image |Required
+|`--valid-only` |Skip masked, NoData and non-finite samples |Flag |Off
+|`--band` |Band index |Integer from 0 to band count minus one |0
+|`--overview` |Reduced level index |Existing zero-based TIFF level |Full resolution
+|===
+
+.Java API
+[source,java]
+----
+var values = reader.readBand(0, 2, 2, 2, 2);
+var mask = reader.readMask(2, 2, 2, 2);
+var stats = new DoubleSummaryStatistics();
+for (int i = 0; i < values.size(); i++) {
+    double v = values.value(i);
+    if (mask[i] != 0 && reader.metadata().isValidSample(v)) {
+        stats.accept(v);
+    }
+}
+----
+
+.How it works
+The Java example accumulates valid raw values in a small window.
+Check `stats.getCount()` before using the average. The CLI has its own
+aggregation in blocks of at most 256 × 256 pixels in the selected level.
+By default NaNs are skipped, numeric sentinels and infinities participate and masking is ignored.
+All-NaN inputs yield NaN statistics. Summation uses compensation and falls back to BigDecimal
+on finite-sum overflow. Use `--valid-only` to exclude masked and invalid samples.
+
+.Output
+`samples` counts all selected samples including `nan`. With `--valid-only` it counts
+only valid samples and `nan` is zero. `min`, `max` and `mean` use raw values.
+If no non-NaN sample remains, all three are NaN.
+
+.Examples
+* <<recipe-windows,Average four heights>>
+* <<recipe-mask,Exclude a masked strip>>
+* <<recipe-index,Measure across a seam>>

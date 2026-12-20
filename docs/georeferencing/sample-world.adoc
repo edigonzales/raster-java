@@ -1,0 +1,52 @@
+[[sample-world]]
+= sample-world
+
+[[grid]]
+Find the cell containing a point in the raster coordinate system.
+
+.CLI syntax
+[source,text]
+----
+raster sample-world <source> --xy <x>,<y> [--band <index>] [--wkt <file>]
+----
+
+.Parameters
+[cols="2,3,3,2",options="header"]
+|===
+|Argument |Description |Valid values |Default
+|`source` |Input raster |<<inputs,File, URL or index>> |Required
+|`--xy` |X and Y in source units |Finite coordinates on the source axes |Required
+|`--band` |Band index |Integer from 0 to band count minus one |0
+|`--wkt` |Check the query CRS |Local UTF-8 WKT file |No CRS check
+|===
+
+.Java API
+[source,java]
+----
+double x = 2607622.75, y = 1228789.25;
+var sample = RasterOperations.sample(reader, 0, x, y);
+var wkt = Files.readString(Path.of("examples/fixtures/lv95.wkt"));
+var checked = RasterOperations.sample(reader, 0, x, y,
+        CrsCatalog.load(), wkt);
+----
+
+.How it works
+For north-up GeoTIFF, the reader accepts pixel scale with a tie point or a model matrix.
+Rotation, shear and contradictory grids are rejected. TIFFs without a grid support pixel operations.
+`RasterGrid.from(metadata)` normalises PixelIsArea and PixelIsPoint to outer corners.
+X increases eastwards and Y decreases southwards. The west and north edges belong to the grid,
+the east and south edges lie outside. An internal boundary belongs to the eastern or southern cell.
+
+Use `centerX` and `centerY` for the half-step offset. Centres must differ from both edges.
+A multi-cell axis needs at least two floating-point spacings at the coarser end.
+At exactly two spacings the origin must lie on that lattice.
+`RasterOperations.sample` returns the containing cell's raw value as an OptionalDouble.
+Outside the grid, masked, non-finite and NoData samples yield an empty result.
+The overload with a catalogue and LAS WKT also checks compatibility.
+With `--wkt` the embedded catalogue must confirm the <<align,CRS match>>. No coordinates are transformed.
+
+.Output
+One raw number or `invalid` for an empty result. A failed CRS check is an error.
+
+.Examples
+* <<recipe-location,Locate a point in Solothurn>>

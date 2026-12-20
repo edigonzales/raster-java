@@ -14,6 +14,8 @@ Use a JDK to launch the source examples. The commands below assume a POSIX shell
 build/install/raster/bin/raster --help
 ----
 
+Use the <<command-reference,command reference>> for syntax, defaults and Java calls.
+
 Start by <<recipe-create,creating a two-band elevation model>>.
 Then <<recipe-windows,inspect four cells>> or go straight to the independent
 <<recipe-location,Solothurn example>>. Run each preparation program once after a clean build.

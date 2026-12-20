@@ -14,10 +14,11 @@ Georeferenzierung lassen sich mit Pixelkoordinaten bearbeiten.
 ## Handbuch
 
 Das englische [Handbuch](https://edigonzales.github.io/raster-java/raster/main/) führt vom [Einstieg](docs/getting-started.adoc)
-über die Fachreferenz zu den [bebilderten Rezepten](docs/recipes/index.adoc).
+über die [Kommandoreferenz](https://edigonzales.github.io/raster-java/raster/main/#command-reference) zu den [bebilderten Rezepten](docs/recipes/index.adoc).
 Erzeuge ein [Höhenmodell mit Zählband](docs/recipes/writing/height.adoc) oder
 untersuche [Nachbarschaften in Solothurn](docs/recipes/operations/local.adoc)
-mit einem lokalen swissALTI3D-Ausschnitt (©swisstopo).
+mit einem lokalen swissALTI3D-Ausschnitt (©swisstopo). Das Beispiel zum
+[virtuellen Mosaik](docs/recipes/operations/join.adoc#recipe-index) liest direkt über eine Kachelgrenze.
 
 ```sh
 ./gradlew docImages
@@ -96,12 +97,12 @@ Die [Migration](docs/getting-started.adoc#migration) beschreibt die Änderungen 
 
 | Aufgabe | Befehle |
 |---|---|
-| [Fenster, Werte und Statistik](docs/reading/rasters.adoc) | `info`, `sample`, `stats` |
-| [Koordinaten und CRS](docs/georeferencing/grid.adoc) | `sample-world`, `crs`, `compare-crs` |
-| [TIFF, BigTIFF und COG schreiben](docs/writing/rasters.adoc) | `translate`, `compression` |
-| [Ausschneiden und ausrichten](docs/operations/windows.adoc) | `clip`, `align` |
-| [Rechnen und filtern](docs/operations/calculator.adoc) | `calc` |
-| [Lokale und virtuelle Mosaike](docs/operations/mosaic.adoc) | `mosaic`, `index` |
+| Fenster, Werte und Statistik | [`info`](docs/reading/info.adoc), [`sample`](docs/reading/sample.adoc), [`stats`](docs/reading/stats.adoc) |
+| Koordinaten und CRS | [`sample-world`](docs/georeferencing/sample-world.adoc), [`crs`](docs/georeferencing/crs.adoc), [`compare-crs`](docs/georeferencing/compare-crs.adoc) |
+| TIFF, BigTIFF und COG schreiben | [`translate`](docs/writing/translate.adoc), [`compression`](docs/writing/compression.adoc) |
+| Ausschneiden und ausrichten | [`clip`](docs/operations/clip.adoc), [`align`](docs/operations/align.adoc) |
+| Rechnen und filtern | [`calc`](docs/operations/calc.adoc) |
+| Lokale und virtuelle Mosaike | [`mosaic`](docs/operations/mosaic.adoc), [`index`](docs/operations/index.adoc) |
 
 Weitere Angaben findest du in [Entwicklung und Abnahme](docs/entwicklung.md)
 und im [Etappenplan](docs/roadmap.md).

@@ -2,7 +2,7 @@
 = Remove a two-cell border
 
 Use the outputs already produced by <<recipe-create,HeightRaster>>.
-The <<alignment,clip view>> starts at (2,2) and retains both bands.
+The <<clip,clip view>> starts at (2,2) and retains both bands.
 The program passes it directly to three alignments before saving the clip for inspection.
 
 [source,java]
@@ -25,7 +25,7 @@ Both selections return 66 × 34 cells. Their upper left height is 606.25 m.
 [[recipe-align]]
 == Compare resampling methods
 
-How should four fine cells contribute to one coarse cell?
+When you <<align,align grids>>, how should four fine cells contribute to one coarse cell?
 Use the 33 × 17 target from <<recipe-clip,the previous example>>.
 The CLI takes its grid from the generated maxima file.
 

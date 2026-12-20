@@ -6,17 +6,63 @@
 
 include::getting-started.adoc[leveloffset=+1]
 
-include::reading/rasters.adoc[leveloffset=+1]
+[[command-reference]]
+== Command reference
 
-include::georeferencing/grid.adoc[leveloffset=+1]
+Run `raster --help` to list all commands. Arguments in angle brackets are placeholders.
+Square brackets mark optional arguments. Use comma-separated lists without spaces.
+The examples assume a POSIX shell.
 
-include::writing/rasters.adoc[leveloffset=+1]
+[[inputs]]
+=== Inputs and conventions
 
-include::operations/windows.adoc[leveloffset=+1]
+A `source` can be a local TIFF, an <<remote,HTTP(S) URL>> or a trusted local
+<<index,virtual mosaic index>> (`.ridx`). Use local TIFF files to build mosaics.
+Outputs are local paths. Follow the argument order shown for each command.
+Column, row, band and overview indices start at zero. A read option `--overview`
+selects an existing level. The <<writer-options,writer option>> chooses how to build new ones.
 
-include::operations/calculator.adoc[leveloffset=+1]
+The Java snippets use `reader` for an open `RasterReader`, `target` for a new
+output `Path` and `options` for `RasterWriter.Options.DEFAULT`.
+They assume imports from `ch.so.agi.raster.*`, `ch.so.agi.crs.CrsCatalog`,
+`java.nio.file.*` and `java.util.*`. The <<recipes,recipes>> include runnable programs.
+For the snippets, open <<recipe-create,build/heights.tif>> for pixel queries,
+<<recipe-location,examples/fixtures/solothurn.tif>> for coordinate queries and
+<<recipe-clip,build/clip-cli.tif>> for alignment. Run <<recipe-join,Join>> to prepare the mosaic tiles.
 
-include::operations/mosaic.adoc[leveloffset=+1]
+`RasterOperations.clip` and `align` return readable views. Chain them before writing.
+Only requested windows are computed. Keep every underlying reader or mosaic open and unchanged
+until all parallel accesses finish. Closing a result leaves input ownership with the caller.
+
+[[reading]]
+=== Reading rasters
+
+include::reading/info.adoc[leveloffset=+3]
+include::reading/sample.adoc[leveloffset=+3]
+include::reading/stats.adoc[leveloffset=+3]
+
+[[georeferencing]]
+=== Grids and coordinate systems
+
+include::georeferencing/sample-world.adoc[leveloffset=+3]
+include::georeferencing/crs.adoc[leveloffset=+3]
+include::georeferencing/compare-crs.adoc[leveloffset=+3]
+
+[[writing]]
+=== Writing rasters
+
+include::writing/options.adoc[leveloffset=+3]
+include::writing/translate.adoc[leveloffset=+3]
+include::writing/compression.adoc[leveloffset=+3]
+
+[[operations]]
+=== Raster operations
+
+include::operations/clip.adoc[leveloffset=+3]
+include::operations/align.adoc[leveloffset=+3]
+include::operations/calc.adoc[leveloffset=+3]
+include::operations/mosaic.adoc[leveloffset=+3]
+include::operations/index.adoc[leveloffset=+3]
 
 include::recipes/index.adoc[leveloffset=+1]
 

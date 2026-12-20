@@ -3,7 +3,7 @@
 
 Can a four-pixel search recover a masked valley? Run LocalRaster once for this and all following
 filter comparisons. It opens the <<recipe-location,Solothurn crop>> as `dem`, stores outputs in
-`build/` and uses default writer options. The <<calculator,calculator>> turns values below
+`build/` and uses default writer options. The <<calc,calculator>> turns values below
 450 m into NaN. The final expression subtracts the original from the filled view.
 
 [source,bash]
@@ -39,7 +39,7 @@ The difference at (145,121) is zero. A large gap remains invalid wherever the se
 == Measure variation across a neighbourhood
 
 How much relief is there around (145,121)? In <<recipe-fill,LocalRaster>> the input map binds A
-to the unmodified crop. A radius of four selects a 9 × 9 square for all these <<filters,filters>>.
+to the unmodified crop. A radius of four selects a 9 × 9 square for all these <<calc,calculator>> <<filters,filters>>.
 
 [source,java]
 ----
@@ -82,7 +82,7 @@ Erosion gives the same 447.8041 m as minimum and dilation the same 454.4228 m as
 [[recipe-smooth]]
 == Measure eastward change after smoothing
 
-Does the surface rise towards the east? In <<recipe-fill,LocalRaster>> use a Gaussian
+Does the surface rise towards the east? In <<recipe-fill,LocalRaster>> use <<calc,calc>> with a Gaussian
 with sigma two pixels, then <<filters,convolve>> the resulting view without rereading the saved copy.
 
 [source,java]

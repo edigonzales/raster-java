@@ -1,7 +1,7 @@
 [[recipe-mask]]
 = Mask the western strip
 
-How does a <<masks,validity mask>> change statistics? Run Export once after
+How does a <<masks,validity mask>> change <<stats,statistics>>? Apply it with <<translate,translate>>. Run Export once after
 <<recipe-create,creating the model>>. It also prepares the compression and RGB comparisons.
 The first two 16-pixel tile columns of the UInt8 mask contain only zeros and can be omitted.
 
@@ -31,7 +31,7 @@ Columns 32 through 69 leave 1444 cells. The mean is 687.75 m. Raw reads still re
 == Compare lossless profiles
 
 Which file is smaller for this plane? Use the same open height source as in <<recipe-mask,Export>>.
-Compare the <<compression,profile estimates>> with the actual sizes printed by Java.
+Compare the <<compression,profile estimates>> with the <<translate,exported>> sizes printed by Java.
 
 [source,java]
 ----
@@ -57,7 +57,7 @@ while fast uses level 1 with predictor 1. The ranking depends on sample patterns
 == Inspect a JPEG colour channel
 
 How does <<jpeg,JPEG>> affect a smooth gradient? The same Export run creates test RGB data
-without a sentinel or alpha. Compare red before and after a quality 85 round trip.
+without a sentinel or alpha. Use <<translate,translate>> and <<sample,sample>> to compare red before and after a quality 85 round trip.
 
 [source,java]
 ----

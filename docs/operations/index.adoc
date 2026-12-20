@@ -1,0 +1,58 @@
+[[index]]
+= index
+
+[[virtual]]
+Build a virtual mosaic for repeated queries without copying raster samples.
+
+.CLI syntax
+[source,text]
+----
+raster index <directory> <output.ridx> [--replace]
+----
+
+.Parameters
+[cols="2,3,3,2",options="header"]
+|===
+|Argument |Description |Valid values |Default
+|`directory` |Root to scan recursively |Local directory with compatible <<mosaic,tiles>> |Required
+|`output.ridx` |Spatial index |Local path ending in `.ridx` |Required
+|`--replace` |Refresh an existing index |Flag |Off
+|===
+
+.Java API
+[source,java]
+----
+var tiles = List.of(Path.of("build/tiles/a.tif"),
+        Path.of("build/tiles/b.tif"));
+var index = Path.of("build/query.ridx");
+try (var mosaic = RasterMosaic.open(tiles)) {
+    mosaic.writeIndex(index, false);
+}
+try (var mosaic = RasterMosaic.open(index)) {
+    var pair = mosaic.readBand(0, 34, 0, 2, 1);
+}
+----
+
+.How it works
+Open ordered paths with `RasterMosaic.open(inputs)` or supply an additional output NoData.
+Gap and collision checks apply when windows are read. `writeIndex` stores relative paths,
+metadata, extents, mask presence and spatial order in RIDX version 2.
+The CLI `index` scans .tif and .tiff files recursively in lexical path order.
+Use `--replace` to refresh an index. It contains no pixels. Use it at full resolution for
+queries, statistics, clipping, alignment, calculations and export. Reopen a trusted local index to read across file boundaries
+as in <<recipe-index,the seam example>>.
+
+The packed R-tree parent nodes are rebuilt in memory. Memory scales with source count.
+Each concurrent call reads one source at a time. The pool keeps at most one idle reader
+per available processor. Close the mosaic after all derived views finish.
+
+Paths resolve through real files and may point outside the index directory.
+Size and modification time are checked at access. Replacements preserving both can escape
+detection. Rebuild after changes. Each text or path field is limited to 65535 modified UTF-8 bytes.
+The same <<mosaic,compatibility and overlap rules>> apply in scan order.
+
+.Output
+One RIDX file referencing the original tiles. The CLI prints `written=<output.ridx>`.
+
+.Examples
+* <<recipe-index,Query a virtual mosaic across a tile boundary>>

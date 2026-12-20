@@ -16,4 +16,4 @@ Grey cells are invalid. Colours saturate at the legend limits. Each panel fits i
 ** <<recipe-focal,Measure variation across a neighbourhood>>
 ** <<recipe-smooth,Measure eastward change after smoothing>>
 * <<recipe-join,Merge two adjacent tiles>>
-** <<recipe-index,Read across the seam>>
+** <<recipe-index,Query a virtual mosaic across a tile boundary>>

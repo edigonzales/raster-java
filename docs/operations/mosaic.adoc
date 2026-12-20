@@ -1,6 +1,36 @@
 [[mosaic]]
-= Mosaics
+= mosaic
 
+Merge aligned local tiles into one file. For a reusable index see <<index,index>>.
+
+.CLI syntax
+[source,text]
+----
+raster mosaic <output> <file>... [--nodata <value>] \
+    [--threads <count>] [writer options]
+----
+
+.Parameters
+[cols="2,3,3,2",options="header"]
+|===
+|Argument |Description |Valid values |Default
+|`output` |Destination |Local TIFF path |Required
+|`file` |Input tiles in priority order, last has highest priority |One or more compatible local TIFFs |Required
+|`--nodata` |Output sentinel in raw units |Representable value or `NaN` for floating point |First source sentinel, else floating NaN or absent
+|`--threads` |Maximum workers |Positive integer |4
+|===
+
+See <<writer-options,writer options>> for layout, compression, masks and replacement.
+
+.Java API
+[source,java]
+----
+var tiles = List.of(Path.of("build/tiles/a.tif"),
+        Path.of("build/tiles/b.tif"));
+RasterOperations.mosaic(tiles, target, options);
+----
+
+.How it works
 Use `RasterOperations.mosaic` to write the rectangular union of ordered local inputs.
 Keep files unchanged until return. Steps must agree and origins differ by whole cells.
 Each axis is limited to 2147483647 cells. The embedded catalogue must confirm horizontal
@@ -16,22 +46,10 @@ Each worker reads intersecting files in turn and compresses one output tile. At 
 original file per worker stays open. Tile order is fixed. The default uses up to four
 workers, limited by processors. Use `--threads 1` for serial export.
 Allow space beside the destination for temporary levels. See <<recipe-join,two adjacent tiles>>.
+Append an `OptionalDouble` and a worker count to set NoData and parallelism in Java.
 
-[[virtual]]
-== Virtual mosaics
+.Output
+One TIFF covering the rectangular union at the original resolution and sample type. The CLI prints `written=<output>` on success.
 
-Open ordered paths with `RasterMosaic.open(inputs)` or supply an additional output NoData.
-Gap and collision checks apply when windows are read. `writeIndex` stores relative paths,
-metadata, extents, mask presence and spatial order in RIDX version 2.
-The CLI `index` scans .tif and .tiff files recursively in lexical path order.
-Use `--replace` to refresh an index. It contains no pixels. Use it at full resolution for
-queries, statistics, clipping, alignment, calculations and export. Reopen a trusted local index to read across file boundaries
-as in <<recipe-index,the seam example>>.
-
-The packed R-tree parent nodes are rebuilt in memory. Memory scales with source count.
-Each concurrent call reads one source at a time. The pool keeps at most one idle reader
-per available processor. Close the mosaic after all derived views finish.
-
-Paths resolve through real files and may point outside the index directory.
-Size and modification time are checked at access. Replacements preserving both can escape
-detection. Rebuild after changes. Each text or path field is limited to 65535 modified UTF-8 bytes.
+.Examples
+* <<recipe-join,Merge neighbouring tiles>>

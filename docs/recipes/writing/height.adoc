@@ -4,6 +4,7 @@
 How many measurements support each height? Generate a 70 × 38 grid with 1 m pixels,
 EPSG 2056 and vertical EPSG 5728. The first band rises by 1 m per column and 2 m per row.
 The second cycles from one to four. Its unit is dimensionless. Both have a missing 2 × 2 corner.
+Check the result with <<info,info>> and <<sample,sample>>.
 The program writes its <<writing,computed tiles>> under `build/` (the `dir` argument) and prepares the alignment examples too.
 
 [source,bash]

@@ -3,6 +3,7 @@
 
 What mean elevation lies just beyond the missing corner?
 Use <<recipe-create,heights.tif>>. A <<windows,two-band window>> alternates heights and counts.
+Use <<stats,stats>> for the mean, <<info,info>> for the dimensions and <<sample,sample>> for one value.
 Read every second value to average the four known valid heights.
 
 [source,bash]

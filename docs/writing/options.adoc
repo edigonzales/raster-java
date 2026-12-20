@@ -1,13 +1,32 @@
-[[writing]]
-= Writing rasters
+[[writer-options]]
+= Writer options
 
-Use `RasterWriter.write(target, source, options)` to export the main image of a reader,
-mosaic or computed view. For a new surface, supply metadata and a callback returning
-pixel-interleaved RasterSamples for the requested rectangle. See <<recipe-create,building a COG>>.
-The main pass requests tiles in row order. The first overview may request the same data earlier
-in groups of two by two tiles. Return identical values on both passes.
+Use these options after the command arguments for <<translate,translate>>,
+<<clip,clip>>, <<align,align>>, <<calc,calc>> and <<mosaic,mosaic>>.
+Specify each once. Only translate, calc and mosaic accept `--threads`.
 
-The callback and the three-argument source method write serially.
+[cols="2,3,3,2",options="header"]
+|===
+|Option |Description |Valid values |Default
+|`--format` |TIFF container |`auto`, `classic`, `bigtiff` |`auto`
+|`--tile` |Width,height in pixels |Positive multiples of 16 |256,256
+|`--cog` |Cloud Optimized GeoTIFF |Flag, square tiles ≤ 1024 and grid with model GeoKey |Off
+|`--overview` |Build reduced levels |`nearest` or `average`, COG only, nearest only for RGB and RGBA |`nearest`
+|`--compression` |Tile encoding |`none`, `deflate`, `lzw`, `zstd`, `jpeg` or `auto` |`deflate`
+|`--profile` |Automatic <<compression,lossless selection>> |`fast`, `size`, `balanced`, `read`, `cloud` |`balanced` for `auto`, otherwise unset
+|`--predictor` |Preprocess samples |1 (none), 2 (integer) or 3 (floating point). Only 1 for uncompressed or JPEG. |1
+|`--zstd-level` |<<zstd,ZSTD strategy>> |1, 2 or 3 with explicit ZSTD |3
+|`--jpeg-quality` |<<jpeg,Lossy RGB quality>> |Integer 1–100 with explicit JPEG |85
+|`--mask` |Intersect with output validity |Coincident single-band UInt8 <<inputs,source>> |No additional mask
+|`--sparse` |Omit eligible blocks |Flag |Off
+|`--replace` |Replace an existing output atomically |Flag |Off
+|===
+
+`--profile` implies `--compression auto`. Automatic selection chooses the codec,
+tile size and predictor. Omit manual tile, predictor, ZSTD level and JPEG quality.
+`--format auto` chooses the container independently.
+
+The tile callback and the three-argument source method write serially.
 The source overload with a positive worker count can read and encode tiles in parallel,
 limited by available processors and tile count. Keep sources open throughout.
 For N workers allow up to N encoders and up to 2N uncompressed output buffers or N + 1
@@ -19,12 +38,8 @@ Explicit replacement (`--replace`) requires an atomic move. The writer protects 
 inputs including symbolic and hard links. Protect any hidden inputs of a custom callback yourself.
 An unsupported operation or an I/O error fails the export.
 
-CLI commands `translate`, `clip`, `align`, `calc` and `mosaic` share the output options.
-Use `--mask` for an additional validity raster. Set `--threads` on translate, calc and
-mosaic to limit concurrency. Use `--overview nearest` or `--overview average` with `--cog`.
-
 [[layout]]
-== Layout and resolution
+.Layout and resolution
 
 The default is little-endian tiled TIFF with interleaved pixels, 256 × 256 tiles,
 DEFLATE and predictor 1. Automatic container selection uses an upper size bound.
@@ -43,7 +58,7 @@ Each level carries declared NoData. RGB and RGBA use nearest only.
 See <<recipe-windows,reading a reduced level>>.
 
 [[masks]]
-== Masks and sparse tiles
+.Masks and sparse tiles
 
 `hasMask()` indicates a shared explicit mask. `readMask(x,y,w,h)` returns an independent
 row-major byte array with 0 for blocked and 255 (signed byte −1) for open pixels.
@@ -64,43 +79,8 @@ eligible blocks. The writer checks even hidden raw samples and the sign of zero.
 NaN blocks are retained to preserve payloads. Check support in downstream software.
 See <<recipe-mask,excluding a strip>>.
 
-[[compression]]
-== Compression profiles
-
-Choose none, deflate, lzw or zstd for lossless export. All accept predictor 1.
-DEFLATE (tags 8 and 32946 on input), LZW and ZSTD also support predictor 2 for integers
-and 3 for Float32 and Float64. JPEG is explicit only.
-
-`RasterCompression.compare` ranks candidates. `select` returns options for writing.
-The CLI command `compression` analyses without writing. Use `--compression auto` for
-balanced selection or `--profile` to select an objective on the actual output view.
-Do not combine automatic selection with manual tile, predictor, ZSTD level or JPEG quality.
-Request COG layout separately. See <<recipe-compression,measuring the results>>.
-
-The search tries 64, 128 and 256 pixel square tiles, stopping at a single tile or before
-exceeding 8 MiB raw per tile. Specify options manually for wider pixels.
-It compares lossless codecs, all ZSTD levels and applicable predictors on all tiles up to
-four or three spatially staggered tiles for larger grids. Estimates include padding, masks, sparse savings
-and eight bytes per block for tables (sixteen for explicit BigTIFF). Headers, overviews
-and rare unsampled patterns can change the final size.
-
-[cols="1,4",options="header"]
-|===
-|Profile |Objective
-|size |Estimated main image bytes including block tables.
-|fast |Bytes plus encoding cost and 8192 per tile.
-|balanced |Bytes plus 1/16 of combined read and write costs and 2048 per tile.
-|read |Bytes plus twice the read cost and 4096 per tile.
-|cloud |For a 64 × 64 window, mean bytes plus 1/16 of mean read cost and 16384 per tile touched.
-|===
-
-Fixed weights from separate benchmarks apply to non-skipped raw bytes.
-Selection does not time the codecs at runtime. Cloud assumes one tile on a single-tile axis
-or 1 + 63 / tile side otherwise. Compare scores only within an analysis.
-Network latency and actual cache hits are outside the model.
-
 [[zstd]]
-=== ZSTD levels
+.ZSTD levels
 
 `--zstd-level` chooses a Raster Java strategy for every tile and overview.
 Numbers are specific to this implementation. Levels 1 and 2 use a 64 KiB frame window
@@ -113,7 +93,7 @@ for search data, literals and sequences plus small coding tables. Tile buffers a
 A higher level does not guarantee a smaller file. Use level 0 in explicit Options for other codecs.
 
 [[jpeg]]
-=== Photographic data
+.Photographic data
 
 Use <<recipe-jpeg,JPEG>> only for three interleaved UInt8 RGB channels without alpha
 or NoData. Predictor 1, TIFF compression 7 and a single baseline Huffman scan are required.

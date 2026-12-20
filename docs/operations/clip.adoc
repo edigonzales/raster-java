@@ -1,0 +1,48 @@
+[[clip]]
+= clip
+
+[[alignment]]
+Extract all bands from a rectangular part of the source.
+
+.CLI syntax
+[source,text]
+----
+raster clip <source> <output> --window <col>,<row>,<width>,<height> \
+    [writer options]
+raster clip <source> <output> --bounds <west>,<south>,<east>,<north> \
+    [writer options]
+----
+
+.Parameters
+[cols="2,3,3,2",options="header"]
+|===
+|Argument |Description |Valid values |Default
+|`source` |Input raster |<<inputs,File, URL or index>> |Required
+|`output` |Destination |Local TIFF path |Required
+|`--window` |Column, row, width and height in pixels |Integer offsets and positive dimensions inside the image |One of the two
+|`--bounds` |West, south, east, north in source units |Ordered finite bounds overlapping the grid |One of the two
+|===
+
+Choose exactly one extent immediately after the output. See <<writer-options,writer options>> for layout, compression, masks and replacement.
+
+.Java API
+[source,java]
+----
+var window = new RasterGrid.Window(2, 2, 66, 34);
+var cut = RasterOperations.clip(reader, window);
+cut.write(target, options);
+----
+
+.How it works
+A pixel Window retains raw samples and band metadata, including on pixel-only images.
+Bounds in source coordinates are clipped to the grid and include pixels with positive overlap.
+Empty intersections fail. The new outer corners must be representable. PixelIsPoint export
+fails if tie-point encoding would move the origin. See <<recipe-clip,removing a border>>.
+Pass `RasterGrid.Bounds` instead of the window for source coordinates.
+
+.Output
+One cropped TIFF at the source resolution. The CLI prints `written=<output>` on success.
+
+.Examples
+* <<recipe-clip,Remove a border>>
+* <<recipe-index,Clip a virtual mosaic>>

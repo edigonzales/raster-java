@@ -1,0 +1,46 @@
+[[translate]]
+= translate
+
+Export the full-resolution source with a new storage layout.
+
+.CLI syntax
+[source,text]
+----
+raster translate <source> <output> [--threads <count>] [writer options]
+----
+
+.Parameters
+[cols="2,3,3,2",options="header"]
+|===
+|Argument |Description |Valid values |Default
+|`source` |Input raster |<<inputs,File, URL or index>> |Required
+|`output` |Destination |Local TIFF path |Required
+|`--threads` |Maximum workers |Positive integer |1
+|===
+
+See <<writer-options,writer options>> for layout, compression, masks and replacement.
+
+.Java API
+[source,java]
+----
+RasterWriter.write(target, reader, options);
+----
+
+.How it works
+Use `RasterWriter.write(target, source, options)` to export the main image of a reader,
+mosaic or computed view. For a new surface, supply metadata and a callback returning
+pixel-interleaved RasterSamples for the requested rectangle. See <<recipe-create,building a COG>>.
+The main pass requests tiles in row order. The first overview may request the same data earlier
+in groups of two by two tiles. Return identical values on both passes.
+
+For automatic selection use `RasterCompression.select(reader)` as the options.
+Pass the worker count as a fourth argument to the source writer for parallel export.
+The writer regenerates COG levels from the main image.
+
+.Output
+One TIFF with the source grid and bands. Only explicit JPEG is lossy. The CLI prints `written=<output>` on success.
+
+.Examples
+* <<recipe-mask,Apply a validity mask>>
+* <<recipe-compression,Compare two exports>>
+* <<recipe-jpeg,Write a photograph>>

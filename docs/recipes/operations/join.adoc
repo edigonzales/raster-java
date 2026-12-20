@@ -21,10 +21,12 @@ $raster mosaic build/joined-cli.tif build/tiles/a.tif build/tiles/b.tif
 ----
 
 [[recipe-index]]
-== Read across the seam
+== Query a virtual mosaic across a tile boundary
 
-The second part of Join opens the same pair as a <<virtual,virtual mosaic>>.
-Read a strip spanning the boundary without materialising the entire union.
+The second part of Join opens the same pair as a <<index,virtual mosaic>>.
+Only the two original tiles and the index are needed for the queries.
+Inspect the union with <<info,info>> and compute <<stats,statistics>> for one cell
+on each side of the seam in row 0. Then <<clip,export a strip>> for the figure.
 
 [source,java]
 ----
@@ -35,11 +37,14 @@ include::../../../examples/operations/Join.java[tag=index,indent=0]
 ----
 raster=build/install/raster/bin/raster
 $raster index build/tiles build/area-cli.ridx
+$raster info build/area-cli.ridx
+$raster stats build/area-cli.ridx --window 34,0,2,1
 $raster clip build/area-cli.ridx build/seam-cli.tif --window 20,0,30,38
 ----
 
 .The complete mosaic and a 30-column strip.
 image::operations/join.png[The gradient continues across the boundary between columns 34 and 35.,width=100%]
 
-The merge restores 70 × 38 cells. At row 0 the two central strip samples (14 and 15)
+The index reports `container=Virtual mosaic` and `size=70,38`, matching the physical merge.
+Columns 34 and 35 have a mean height of 634.75 m. At row 0 the two central strip samples (14 and 15)
 are 634.25 and 635.25 m, exactly one metre apart.

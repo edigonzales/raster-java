@@ -26,6 +26,8 @@ public class Join {
             mosaic.writeIndex(index, false);
         }
         try (var mosaic = RasterMosaic.open(index)) {
+            var pair = mosaic.readBand(0, 34, 0, 2, 1);
+            System.out.println(pair.value(0) + " " + pair.value(1));
             var cut = RasterOperations.clip(mosaic, new RasterGrid.Window(20, 0, 30, 38));
             cut.write(dir.resolve("seam.tif"), options);
         }
