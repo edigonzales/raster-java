@@ -337,13 +337,18 @@ füllt erreichbare Lücken in einem Durchgang.
 ```sh
 ./bin/raster compression heights.tif --cog
 ./bin/raster translate heights.tif auto.tif --compression auto --cog
+./bin/raster compression heights.tif --profile size
+./bin/raster translate heights.tif cloud.tif --profile cloud --cog
 ```
 
 `compression` zeigt die [Rangliste](docs/bibliothek.md#automatische-kompression).
 `--compression auto` übernimmt die erste Wahl einschliesslich Predictor
 und Kachelgrösse. Das funktioniert auch bei berechneten Ausgaben und
 Mosaiken. Die Stichprobe kostet zusätzliche Lese- und Kodierzeit.
-Ohne diese Option bleibt DEFLATE der Standard. JPEG ist immer explizit.
+Mit `--profile fast|size|balanced|read|cloud` aktivierst du die
+Automatik und wählst das Ziel. Ohne Profil verwendet `--compression auto`
+die ausgewogene Bewertung. Ohne beide Optionen bleibt DEFLATE der
+Standard. JPEG ist immer explizit.
 
 ### Gemeinsame Schreiboptionen
 
@@ -355,6 +360,7 @@ Diese Optionen gelten für `translate`, `clip`, `align`, `calc` und `mosaic`.
 | `--sparse` | Implizite Leerblöcke im GDAL-Format erlauben | aus |
 | `--format` | `auto`, `classic` oder `bigtiff` | `auto` |
 | `--compression` | `auto`, `none`, `deflate`, `lzw`, `zstd` oder `jpeg` | `deflate` |
+| `--profile` | Automatische Auswahl für schnelles Schreiben, kleine Dateien, ausgewogene Kosten, Lesen oder Fensterzugriff. Kombinierbar mit `--compression auto`. | aus |
 | `--jpeg-quality` | Nur mit `--compression jpeg`. Qualität von 1 bis 100. JPEG erfordert Predictor 1 und RGB, daher für `calc` ausgeschlossen. | `85` |
 | `--zstd-level` | Nur mit `--compression zstd`. `1` für schnelle Suche, `2` für dichtere Suche, `3` für Aircompressor. | `3` |
 | `--predictor` | `1` ohne Vorhersage, `2` für komprimierte Ganzzahlen, `3` für komprimierte Gleitkommawerte | `1` |

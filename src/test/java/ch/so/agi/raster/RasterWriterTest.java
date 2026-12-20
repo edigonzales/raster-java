@@ -696,4 +696,38 @@ class RasterWriterTest {
             }
         }
     }
+
+    @Test
+    void profilesRankTheSameEncodingsWithoutChangingLayoutOrDefault() throws Exception {
+        var file = dir.resolve("structured.tif");
+        var data = metadata(269, 181, SampleType.Float32, OptionalDouble.empty(), projected(), List.of(NO_BAND_METADATA));
+        RasterWriter.write(file, data, RasterWriter.Options.DEFAULT, (x, y, w, h) -> {
+            var tile = new RasterSamples(SampleType.Float32, w * h);
+            for (int i = 0; i < tile.size(); i++) tile.floats()[i] = 500 + (i % w + x) / 10f + (i / w + y) / 5f;
+            return tile;
+        });
+        try (var r = RasterReader.open(file)) {
+            var layout = RasterWriter.Options.DEFAULT;
+            var balanced = RasterCompression.compare(r, layout);
+            assertEquals(balanced, RasterCompression.compare(r, layout, RasterCompression.Profile.BALANCED));
+            var choices = new java.util.HashSet<RasterWriter.Options>();
+            for (var profile : RasterCompression.Profile.values()) {
+                var ranking = RasterCompression.compare(r, layout, profile);
+                assertEquals(balanced.size(), ranking.size());
+                double prior = 0;
+                for (var item : ranking) {
+                    assertTrue(item.score() >= prior && Double.isFinite(item.score()));
+                    prior = item.score();
+                    var original = balanced.stream().filter(c -> c.options().equals(item.options())).findFirst().orElseThrow();
+                    assertEquals(original.estimatedBytes(), item.estimatedBytes());
+                    if (profile == RasterCompression.Profile.SIZE) assertEquals(item.estimatedBytes(), item.score());
+                }
+                var best = RasterCompression.select(r, profile);
+                assertEquals(ranking.getFirst().options(), best);
+                assertFalse(best.cog());
+                choices.add(best);
+            }
+            assertTrue(choices.size() > 1);
+        }
+    }
 }

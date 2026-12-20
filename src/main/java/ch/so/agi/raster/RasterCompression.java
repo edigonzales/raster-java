@@ -19,6 +19,20 @@ import java.util.List;
  * @param score comparative cost, lower is better
  */
 public record RasterCompression(Options options, int samples, double estimatedBytes, double score) {
+    /** Objective for ranking the same lossless encodings. */
+    public enum Profile {
+        /** Prioritize encoding and output throughput. */
+        FAST,
+        /** Minimize estimated main-image bytes. */
+        SIZE,
+        /** Balance estimated bytes, encoding and reading. */
+        BALANCED,
+        /** Prioritize sequential decoding and input throughput. */
+        READ,
+        /** Estimate transferred blocks and requests for 64-by-64 windows. Does not force COG layout. */
+        CLOUD
+    }
+
     private record Sample(RasterSamples tile, int width, int height) {}
 
     /** Selects a balanced lossless encoding for a dense TIFF.
@@ -28,7 +42,18 @@ public record RasterCompression(Options options, int samples, double estimatedBy
      * @throws IllegalArgumentException for an unsupported raster
      */
     public static Options select(RasterSource source) throws IOException {
-        return compare(source, Options.DEFAULT).getFirst().options;
+        return select(source, Profile.BALANCED);
+    }
+
+    /** Selects settings for a dense TIFF with the specified objective.
+     * @param source stable open source, owned by the caller
+     * @param profile deterministic cost model
+     * @return lossless writer settings
+     * @throws IOException if a sample cannot be read or encoded
+     * @throws IllegalArgumentException for an unsupported raster
+     */
+    public static Options select(RasterSource source, Profile profile) throws IOException {
+        return compare(source, Options.DEFAULT, profile).getFirst().options;
     }
 
     /**
@@ -47,6 +72,22 @@ public record RasterCompression(Options options, int samples, double estimatedBy
      * @throws IllegalArgumentException for an unsupported raster or layout
      */
     public static List<RasterCompression> compare(RasterSource source, Options layout) throws IOException {
+        return compare(source, layout, Profile.BALANCED);
+    }
+
+    /**
+     * Ranks the candidates of {@link #compare(RasterSource, Options)} using a fixed objective.
+     * Changing the profile only changes scores and order. Scores are comparable within
+     * one analysis. Use the first entry's options with the same unchanged source.
+     * @param source open raster or computed view
+     * @param layout output policy, with encoding and tile dimensions to be selected
+     * @param profile objective, independent of container and COG settings
+     * @return immutable ranked candidates
+     * @throws IOException if a sample cannot be read or encoded
+     * @throws IllegalArgumentException for an unsupported raster or layout
+     */
+    public static List<RasterCompression> compare(RasterSource source, Options layout, Profile profile) throws IOException {
+        java.util.Objects.requireNonNull(profile);
         source.checkOpen();
         var data = source.metadata();
         var result = new ArrayList<RasterCompression>();
@@ -90,8 +131,7 @@ public record RasterCompression(Options options, int samples, double estimatedBy
                         long bytes = encode(data, options, raw, samples);
                         double estimated = (bytes + masks) * factor + table * grid.tiles();
                         double work = samples.size() * factor * raw;
-                        double score = estimated + work * (writeCost(options) + readCost(options)) / 16
-                                + grid.tiles() * 2048;
+                        double score = score(profile, options, grid, estimated, work);
                         result.add(new RasterCompression(options, count, estimated, score));
                     }
                 }
@@ -100,6 +140,22 @@ public record RasterCompression(Options options, int samples, double estimatedBy
         }
         result.sort(Comparator.comparingDouble(RasterCompression::score));
         return List.copyOf(result);
+    }
+
+    private static double score(Profile profile, Options o, TiffLayout.Shape grid, double bytes, double raw) {
+        double blocks = grid.tiles();
+        return switch (profile) {
+            case SIZE -> bytes;
+            case FAST -> bytes + raw * writeCost(o) + blocks * 8192;
+            case BALANCED -> bytes + raw * (writeCost(o) + readCost(o)) / 16 + blocks * 2048;
+            case READ -> bytes + raw * readCost(o) * 2 + blocks * 4096;
+            case CLOUD -> {
+                // A 64-pixel span crosses a boundary at 63 possible starting offsets.
+                double extra = 63.0 / o.tileWidth();
+                double touched = (grid.across() == 1 ? 1 : 1 + extra) * (grid.down() == 1 ? 1 : 1 + extra);
+                yield touched * (16_384 + (bytes + raw * readCost(o) / 16) / blocks);
+            }
+        };
     }
 
     private static int anchor(int blocks, int side, int third) {

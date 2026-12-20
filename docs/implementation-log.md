@@ -5379,3 +5379,154 @@ Unabhängiger Review und anschliessender Vereinfachungsreview von
 `zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
 Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
 Linux-CI ausstehend.
+
+## R9.8.5 – Kompressionsprofile (20.12.2026)
+
+`git switch -c codex/r985-profiles` ab `54c64dc` auf sauberem Stand.
+`RasterCompression.Profile` und `--profile` verwenden die festen
+Kandidaten und Kosten aus R9.8.4. Die Bewertung ist im
+[Handbuch](bibliothek.md#kompressionsprofile) beschrieben.
+Die Zahlen sind Gewichtungen für verschiedene Zielsetzungen.
+`BALANCED` erhält das bisherige Verhalten. Die bestehenden APIs,
+die Standardkompression DEFLATE und das explizite JPEG bleiben erhalten.
+Keine Migration oder neue Laufzeitabhängigkeit.
+
+### Abnahme
+
+`./gradlew test installDist javadoc` und
+`./gradlew test --tests '*RasterWriterTest.profiles*'` bestanden.
+`gdalpython "$D/check94"` und `zsh "$D/cases985"` prüften alle fünf
+Profile, die Kommandozeilenbeispiele, die Ranglisten auf RIDX und
+einem DEM, verlustfreien RGB-Export, Masken, COG, HTTP-Ausschnitt,
+Konflikte, vollständige Mosaikausgabe und verkettete Filter.
+Beide CLIs lieferten identische Ranglisten. JVM-Heap 32 MiB.
+
+`zsh "$D/doc985"` prüfte die Beispiele mit beiden CLIs, einem
+Java-21-Aufrufer und GDAL. `zsh "$D/build" 985` bestand mit
+den Gradle-Prüfungen und unveränderten Dependencies von R9.4.
+Je 117 erfolgreiche Tests. Referenzabnahme mit dem JAR auf
+Temurin 21 und beiden CLIs. Externes `HeightRaster` nutzte alle
+fünf Profile auf einer berechneten Sicht mit CRS, ZSTD und Masken
+auf Java 21 und als Native Image. Bytegleiche Ausgaben laut `cmp`.
+
+### Profilvergleich auf der JVM
+
+`zsh "$D/perf985"` startete `python3 compare985.py` für dieselben
+16 swissALTI3D-Kacheln wie R9.8.1. Java analysiert bei jedem
+vollständigen Mosaikexport die Daten erneut. R984b ist die bisherige
+ausgewogene Auswahl. GDAL erhält die zugehörigen festen Einstellungen
+ohne Analyse. Für DEFLATE wurde die Standardstufe 6 verwendet.
+Die Zahlen der ZSTD-Stufen bedeuten unterschiedliche Suchverfahren
+in beiden Produkten. Für alle Varianten 8000² Float32-Werte mit
+acht Workern, JVM-Heap 32 MiB, GDAL-Cache 16 MiB, warmer Dateicache.
+Erster API-Aufruf und letzte drei von sechs Aufrufen in je drei
+Prozessen in wechselnder Reihenfolge nach Vorlauf mit GDAL-VRT.
+Wie R9.8.1 komplette Dateien gegen den jeweiligen Vorlauf geprüft,
+Allokationen mit getrenntem Diagnoselauf.
+
+| Profil | Codec | Predictor | Tile-Seite |
+|---|---|---:|---:|
+| FAST | NONE | 1 | 256 |
+| SIZE | DEFLATE | 3 | 128 |
+| BALANCED | ZSTD 1 | 3 | 256 |
+| READ | ZSTD 2 | 1 | 128 |
+| CLOUD | ZSTD 3 | 3 | 64 |
+
+| Export | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| BALANCED | 8 | 844.4 (784–940) | 557.2 (537–579) | 114.9 | 179.7/184.4 | 188.1 | 113600376 |
+| CLOUD | 8 | 2260.7 (2205–2499) | 1700.9 (1656–1780) | 37.6 | 193.9/204.3 | 3686.8 | 113049462 |
+| FAST | 8 | 719.3 (687–754) | 527.0 (481–566) | 121.4 | 180.3/195.2 | 188.8 | 268444140 |
+| R984b | 8 | 857.5 (841–880) | 567.9 (537–606) | 112.7 | 189.6/208.8 | 187.4 | 113600376 |
+| READ | 8 | 1139.4 (1134–1141) | 773.5 (743–833) | 82.7 | 163.3/182.1 | 199.8 | 239125596 |
+| SIZE | 8 | 1458.7 (1458–1466) | 1228.1 (1213–1252) | 52.1 | 178.1/186.5 | 165.1 | 110491691 |
+| gd-BALANCED | 8 | 559.7 (546–578) | 615.5 (597–635) | 104.0 | 137.9/138.1 | – | 109478390 |
+| gd-CLOUD | 8 | 531.3 (516–539) | 628.7 (603–647) | 101.8 | 118.3/119.4 | – | 111903187 |
+| gd-FAST | 8 | 486.8 (477–493) | 477.3 (459–500) | 134.1 | 111.6/114.4 | – | 268444322 |
+| gd-READ | 8 | 362.5 (354–374) | 473.8 (455–506) | 135.1 | 131.1/138.5 | – | 172838303 |
+| gd-SIZE | 8 | 545.7 (525–555) | 655.8 (634–683) | 97.6 | 123.3/123.9 | – | 110481779 |
+
+Bei FAST liegen die warmen Zeiten teilweise im Bereich von
+BALANCED. Die unkomprimierte Datei ist mehr als doppelt so gross.
+SIZE liefert hier die kleinste der fünf Java-Ausgaben, benötigt
+aber mehr als doppelt so lange wie BALANCED. CLOUD erzeugt bei
+vielen kleinen Tiles mit Aircompressor erhebliche kurzlebige
+Allokationen. 3687 MiB summiert pro Export sind vom gemessenen
+maximalen RSS von 204 MiB und dem 32-MiB-Heap zu unterscheiden.
+Für allgemeine Exporte bleibt BALANCED die automatische Vorgabe.
+
+### Lesen und HTTP
+
+`zsh "$D/read985"` mit `python3 read985.py` misst das sequentielle
+Öffnen und Lesen aller Werte in 256²-Fenstern, an Rändern abgeschnitten.
+Beide Reader lesen dieselben, zuvor vollständig mit GDAL überprüften
+Java-Ausgaben. Pro Fenster einen Wert in eine Kontrollsumme aufgenommen,
+alle Summen gleich. Wie beim Export drei Prozesse mit sechs Durchläufen,
+gleiche Heaps bzw. Caches und separater Allokationslauf.
+
+| Eingabe | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| BALANCED | 1 | 405.4 (392–408) | 240.7 (239–247) | 265.9 | 95.6/95.9 | 713.0 | 113600376 |
+| READ | 1 | 304.0 (301–311) | 139.8 (130–149) | 457.8 | 92.4/95.8 | 815.9 | 239125596 |
+| gd-BALANCED | 1 | 240.1 (240–243) | 239.1 (239–243) | 267.6 | 72.0/72.3 | – | 113600376 |
+| gd-READ | 1 | 69.9 (70–73) | 68.6 (68–70) | 933.0 | 72.2/72.3 | – | 239125596 |
+
+READ verkürzt die warme Lesezeit auf der JVM um rund 42 % bei
+mehr als doppelter Dateigrösse. GDAL liest beide Dateien schneller,
+bei BALANCED überlappen sich die gemessenen Zeiten.
+
+`gdalpython http985.py` prüfte auf dem lokalen Range-Server das
+64²-Fenster ab (221,287) der COGs aus `alti`. Pro Variante dreimal
+frischer Java-21-Prozess bzw. geleerter GDAL-VSI-Cache. Summe aller
+4096 Werte gleich der unkomprimierten Quelle. GET-Zahlen und
+Nutzbytes schliessen das Öffnen ein, die Wandzeiten messen nur das
+Lesen bei offenem Reader. Die JVM summiert die Werte innerhalb der
+Zeitmessung. Die GDAL-Python-Prüfung summiert anschliessend.
+Der GDAL-Prozess bleibt geöffnet. Die Zeiten dienen zur Einordnung
+innerhalb der jeweiligen Variante.
+
+| COG | Reader | Cache | GET | Bytes | Median ms (Spanne) |
+|---|---|---|---:|---:|---:|
+| cog-cloud.tif | JVM | cold | 7 | 45056 | 10.759 (10.673–10.815) |
+| cog-cloud.tif | JVM | warm | 0 | 0 | 1.626 (1.605–1.636) |
+| cog-cloud.tif | GDAL | cold | 3 | 49263 | 0.417 (0.417–0.466) |
+| cog-cloud.tif | GDAL | warm | 0 | 0 | 0.013 (0.010–0.013) |
+| cog-balanced.tif | JVM | cold | 13 | 249856 | 21.250 (21.023–22.002) |
+| cog-balanced.tif | JVM | warm | 0 | 0 | 7.621 (7.433–7.680) |
+| cog-balanced.tif | GDAL | cold | 2 | 262144 | 0.923 (0.877–0.965) |
+| cog-balanced.tif | GDAL | warm | 0 | 0 | 0.014 (0.014–0.019) |
+
+Beim einmaligen JVM-Zugriff sinkt die Übertragung von 249’856 auf
+45’056 Bytes. Der erste GDAL-Zugriff braucht mit CLOUD einen GET
+mehr, überträgt aber ebenfalls deutlich weniger Daten. Die direkte
+Wiederholung desselben Fensters braucht bei beiden Lesern keine
+weiteren GETs. Das konkrete Fenster und der lokale Server erlauben
+keine allgemeine Prognose über Netzlatenzen.
+
+### Präzisierung nach dem Review
+
+Der erste unabhängige Review am Baum `1ba4b04a` zeigte, dass das
+Handbuch die Layout-Vorgaben mit dem erzeugten Layout gleichsetzte.
+Der anschliessende Vereinfachungsreview ergab keinen weiteren Befund.
+Die Korrektur betrifft nur die Dokumentation. `zsh "$D/layout985"`
+startete zunächst vor Abschluss von `nativeCompile`. Nach dem Build
+bestätigten beide CLIs und GDAL mit identischen Rasterwerten die
+Unterschiede. Bei 4’194’304 × 1 Float32-Pixeln mit drei Einsen und
+`--sparse` ergab BALANCED Classic TIFF und SIZE BigTIFF. Bei
+339 × 263 fortlaufenden UInt32-Werten mit `--cog` ergaben sich
+je nach Profil eine bis drei Overviews.
+
+`zsh "$D/build" 985b`, `zsh "$D/doc985b"` und `zsh "$D/cases985"`
+bestanden erneut mit je 117 JVM- und Native-Tests, Referenzabnahme,
+externem Verbraucher und Beispielen. Das neue Distributions-JAR
+ist laut `cmp` bytegleich mit dem JAR der Messreihe. Die
+Leistungsmessungen gelten unverändert.
+
+### Abschluss
+
+Erneuter unabhängiger Review und anschliessender Vereinfachungsreview
+am Baum `1fed1ed3` ohne offene Befunde. Alle fünf Profile verwenden
+dieselben Stichproben und Encoder. Die CLI übernimmt die Rangliste
+der Java-API. `zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
+Frontmatter und Whitespace. R9.3, R9.4, R9.6 und alle fünf Schritte von
+R9.8 sind lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.

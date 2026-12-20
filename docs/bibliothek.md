@@ -343,7 +343,7 @@ Sparse und Ersatz einer vorhandenen Datei. Die Empfehlung
 bleiben im Besitz des Aufrufers. Quelle bis nach dem Schreiben
 unverändert offen halten. Unabhängige Analysen können parallel laufen.
 
-Die CLI gibt mit `raster compression <Quelle> [--cog] [--sparse]` pro
+Die CLI gibt mit `raster compression <Quelle> [--profile Name] [--cog] [--sparse]` pro
 Rang eine Zeile aus. Nach `rank.1=` stehen kommasepariert Codec,
 ZSTD-Stufe (sonst 0), Predictor, quadratische Tile-Seite, Anzahl der
 Stichproben, geschätzte Bytes und Kostenwert. Kleinere Kosten sind
@@ -374,6 +374,42 @@ keine Zieldatei an.
   erfolgte separat. Bei Gleichstand gilt die Reihenfolge der Prüfung.
   Gleiche Eingangsdaten und Codec-Versionen ergeben so dieselbe Wahl
   unabhängig von der aktuellen Systemlast.
+
+### Kompressionsprofile
+
+```java
+try (var dem = RasterReader.open(Path.of("heights.tif"))) {
+    var compact = RasterCompression.select(dem, RasterCompression.Profile.SIZE);
+    RasterWriter.write(Path.of("small.tif"), dem, compact);
+}
+```
+
+`RasterCompression.compare(dem, layout, profile)` zeigt alle
+Kandidaten. Die CLI akzeptiert die Profilnamen mit `--profile`
+auch ohne `--compression auto`. Ein expliziter Codec, Predictor,
+eine Stufe, JPEG-Qualität oder Tile-Grösse schliessen Profile aus.
+Die Profilwahl übernimmt die Vorgaben für Container, COG und
+Overview-Methode. Bei `AUTO` können Kodierung und Kachelgrösse
+die Wahl zwischen Classic TIFF und BigTIFF beeinflussen. Bei COGs
+hängt die Anzahl der Overviews von der Kachelgrösse ab. Ein COG
+erfordert weiterhin `--cog` bzw. passende Layout-Optionen.
+
+| Profil | Ziel und Bewertung |
+|---|---|
+| `fast` | Schnelle Ausgabe. Geschätzte Bytes plus Schreibkosten und 8192 je Kachel. |
+| `size` | Kleinste geschätzte Bytezahl des Hauptbilds mit Blocktabellen. |
+| `balanced` | Ausgewogene Voreinstellung wie oben. |
+| `read` | Sequentielles Lesen. Geschätzte Bytes plus doppelte Lesekosten und 4096 je Kachel. |
+| `cloud` | Zugriff auf 64 × 64 Pixel. Pro berührter Kachel mittlere geschätzte Bytes plus ein Sechzehntel der mittleren Lesekosten und 16’384 pro Abruf. |
+
+Die [Kostengewichte](implementation-log.md#r984--automatische-kompression-20122026)
+gelten je unkomprimiertem, nicht ausgespartem Rohbyte.
+`cloud` modelliert pro Achse mit mehr als einer Kachel im Mittel
+1 + 63 / Kachelseite berührte Kacheln. Bei nur einer Kachel gilt 1.
+Das Modell ignoriert den konkreten Range-Cache und die Netzlatenz.
+Kostenzahlen sind nur innerhalb derselben Analyse vergleichbar.
+Die Profile sind Schätzungen. Bei bekannten Lasten lohnt es sich,
+die Auswahl gegen eigene Messungen zu prüfen.
 
 ### ZSTD-Stufen
 

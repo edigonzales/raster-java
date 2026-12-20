@@ -1336,6 +1336,32 @@ def verify_compression(root, cli_paths, path):
             assert out.read_bytes() == before
     assert len(set(choices)) == 1
     print("Automatic lossless compression: choices, mask, metadata, COG and conflicts checked")
+    profiles = {}
+    with serve_ranges(root) as (port, ranges):
+        for profile in ("fast", "size", "balanced", "read", "cloud"):
+            for i, cli in enumerate(cli_paths):
+                out = root / f"{profile}-{i}.tif"
+                ranking = properties(run(cli, "compression", path, "--profile", profile, "--cog", "--sparse"))
+                choice = ranking["rank.1"]
+                assert profiles.setdefault(profile, choice) == choice
+                if profile == "balanced":
+                    assert choice == choices[0]
+                codec, _, _, side, _, _, _ = choice.split(",")
+                run(cli, "translate", path, out, "--profile", profile, "--threads", 2, "--sparse", "--cog")
+                with gdal.Open(str(path)) as a, gdal.Open(str(out)) as b:
+                    assert a.ReadRaster() == b.ReadRaster()
+                    assert a.GetRasterBand(1).GetMaskBand().ReadRaster() == b.GetRasterBand(1).GetMaskBand().ReadRaster()
+                    assert b.GetRasterBand(1).GetBlockSize() == [int(side)] * 2
+                    assert b.GetMetadata("IMAGE_STRUCTURE").get("COMPRESSION", "NONE") == codec
+                if profile == "cloud":
+                    url = f"http://127.0.0.1:{port}/{out.name}"
+                    args = ("--window", "12,2,52,33", "--valid-only")
+                    assert run(cli, "stats", out, *args) == run(cli, "stats", url, *args)
+                    before = out.read_bytes()
+                    reject(cli, "automatic", "translate", path, out, "--compression", "jpeg",
+                           "--profile", "cloud", "--replace")
+                    assert out.read_bytes() == before
+    print("All lossless profiles match the selected layouts and preserve masked data")
 
 
 def verify_focal(root, cli_paths):
