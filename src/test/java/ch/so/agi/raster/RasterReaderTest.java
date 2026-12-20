@@ -598,6 +598,28 @@ class RasterReaderTest {
     }
 
     @Test
+    void streamsMatchesAcrossWindowWrapAndChecksTheLastPartialStripe() throws IOException {
+        // libzstd 1.5.7, window 128 KiB, two full blocks and a short tail.
+        var frame = HexFormat.of().parseHex("28b52ffd04383c0200d403000102030405060708090a0b0c0d0e0f10"
+                + "1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a"
+                + "3b3c01000dfc0fe4010a540000102c2d0100fbff39c0023d0000081b01003610020b53cae4");
+        int size = 262171;
+        var fixture = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, size, 1)
+                .shorts(258, 8).remove(339).shorts(259, 50000);
+        var file = fixture.strips(1, frame).write(dir.resolve("ring.tif"));
+        byte[] expected = new byte[size];
+        for (int i = 0; i < size; i++) expected[i] = (byte) (i % 61);
+        try (var reader = RasterReader.open(file)) {
+            assertArrayEquals(expected, reader.readBand(0, 0, 0, size, 1).bytes());
+        }
+        frame[frame.length - 1] ^= 1;
+        fixture.strips(1, frame).write(file);
+        try (var reader = RasterReader.open(file)) {
+            assertThrows(IOException.class, () -> reader.readBands(0, 0, 1, 1));
+        }
+    }
+
+    @Test
     void boundsZstdOutputAndRejectsTruncatedFramesAndTrailingBytes() throws IOException {
         var hex = HexFormat.of();
         // One Zstandard frame with a final raw block of six bytes.

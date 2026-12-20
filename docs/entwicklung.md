@@ -61,17 +61,16 @@ export ORG_GRADLE_PROJECT_sogeoSnapshotsUrl="$(mktemp -d)"
 ./gradlew clean check installDist
 ```
 
-Der Streaming-Decoder und die Standardstufe 3 des Writers verwenden
+Nur die Standardstufe 3 des ZSTD-Writers verwendet
 `io.airlift:aircompressor:2.0.3` (Apache-2.0). Die Distribution enthält
 auch Lizenz und Notices. Für `sun.misc.Unsafe` in diesem Codec gilt
 die versionsgebundene [Ausnahme](../AGENTS.md#architektur).
 
-Der eigene Decoder liest ZSTD-Blöcke, wenn komprimierte und rohe Daten
-in die beiden [Arbeitspuffer](bibliothek.md#ressourcen-und-parallele-zugriffe)
-von je maximal 256 KiB passen und das Frame-Fenster die Ausgabe abdeckt.
-Sonst verwendet der Reader `ZstdInputStream`. Beide Wege prüfen genau
-einen Frame, die erwartete Ausgabelänge und eine vorhandene Prüfsumme.
-Huffman- und FSE-Tabellen sowie Rückverweise gelten nur im selben Frame.
+Der eigene Decoder liest alle ZSTD-Blöcke. Bei grossen Strips und Tiles
+verwendet er ein gleitendes [Fenster](bibliothek.md#ressourcen-und-parallele-zugriffe).
+Er prüft genau einen Frame, die erwartete Ausgabelänge und eine
+vorhandene Prüfsumme vor der Rückgabe. Huffman- und FSE-Tabellen
+sowie Rückverweise gelten nur innerhalb desselben Frames.
 
 Die [schnellen Schreibstufen](bibliothek.md#zstd-stufen) verwenden
 JDK-Arrays und einen eigenen Encoder nach

@@ -1,12 +1,11 @@
 package ch.so.agi.raster;
 
 import ch.so.agi.raster.RasterGrid.Window;
-import io.airlift.compress.MalformedInputException;
-import io.airlift.compress.zstd.ZstdInputStream;
-
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -24,8 +23,9 @@ import java.util.zip.InflaterInputStream;
 /**
  * Reads TIFF and BigTIFF from a local file or public HTTP(S) URL.
  * Independent window reads can run concurrently. Call close after all reads have completed.
- * ZSTD reads borrow exclusive buffers. At most one idle pair (up to 512 KiB)
- * is retained per reader until close. Decoder state is local to a single frame.
+ * ZSTD reads borrow exclusive buffers. At most one idle workspace with up to
+ * 512 KiB of data buffers plus entropy tables is retained per reader until close.
+ * Decoder history is local to a single frame.
  * Immutable metadata remains available after close. For JPEG/YCbCr, both
  * samples and metadata describe decoded UInt8 RGB. Colour values can differ
  * slightly between JPEG implementations because of rounding and interpolation.
@@ -571,6 +571,33 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
             }
         }
 
+        private static final VarHandle WORD = MethodHandles
+                .byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
+
+        // Pair adjacent bytes in 16-bit lanes. Up to 128 words fit without a carry.
+        private static int sum(byte[] data, int start, int width) {
+            int end = start + width;
+            int total = 0;
+            while (end - start >= 8) {
+                long sums = 0;
+                int limit = start + Math.min(end - start, 1024);
+                for (; start <= limit - 8; start += 8) {
+                    long word = (long) WORD.get(data, start);
+                    sums += (word & 0x00ff00ff00ff00ffL) + ((word >>> 8) & 0x00ff00ff00ff00ffL);
+                }
+                total += (int) sums + (int) (sums >>> 16) + (int) (sums >>> 32) + (int) (sums >>> 48);
+            }
+            while (start < end) total += data[start++];
+            return total;
+        }
+
+        private static boolean constantHighByte(byte[] data, int start, int width) {
+            if (width < 8 || (width & 7) != 0) return false;
+            long bits = (long) WORD.get(data, start) & ~255L;
+            for (int i = 8; i < width; i += 8) bits |= (long) WORD.get(data, start + i);
+            return bits == 0;
+        }
+
         private void copyFloatRows(byte[] data, int firstRow, int rows) {
             int width = (int) rowSamples;
             float[] values = output.floats();
@@ -580,15 +607,24 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
                 // The last byte of each plane seeds the next one. Sum the deltas
                 // first, then advance all four planes together without changing
                 // the source bytes (a mosaic may reuse them for another window).
-                int a = 0, b = 0, c = 0, d = 0;
-                for (int i = start; i < start + width; i++) {
-                    b += data[i];
-                    c += data[i + width];
-                    d += data[i + 2 * width];
-                }
-                c += b;
-                d += c;
+                int a = 0;
+                boolean uniform = left == 0 && constantHighByte(data, start, width);
+                int b = uniform ? data[start] : sum(data, start, width);
+                int c = b + sum(data, start + width, width);
+                int d = c + sum(data, start + 2 * width, width);
                 int target = destination + (row - top) * stride;
+                if (uniform) {
+                    int high = data[start] << 24;
+                    for (int x = 0; x < right; x++) {
+                        int i = start + width + x;
+                        b += data[i];
+                        c += data[i + width];
+                        d += data[i + 2 * width];
+                        int bits = high | ((b & 255) << 16) | ((c & 255) << 8) | (d & 255);
+                        values[target++] = Float.intBitsToFloat(bits);
+                    }
+                    continue;
+                }
                 for (int x = 0; x < right; x++) {
                     int i = start + x;
                     a += data[i];
@@ -641,15 +677,6 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
             while (capacity < blockBytes && blockBytes <= DIRECT_BYTES) capacity *= 2;
             if (output == null || output.capacity() < capacity) output = ByteBuffer.allocate(capacity);
             return output;
-        }
-
-        private void decode(ZstdFrameInput frame, int size, ByteBuffer target, int expected) throws IOException {
-            if (encoded == null || encoded.length < size) encoded = new byte[Math.max(size, expected)];
-            if (frame.readNBytes(encoded, 0, size) != size || frame.read() != -1) {
-                throw new IOException("Incorrect ZSTD frame length");
-            }
-            if (zstd == null) zstd = new ZstdDecoder();
-            zstd.decode(frame, encoded, size, target.array(), expected);
         }
     }
 
@@ -705,18 +732,21 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
         private void decode(TiffInput input, long expected, long index, int predictor,
                 ByteBuffer buffer, int[] previous, Transfer transfer) throws IOException {
             try {
-                long size = input.remaining();
-                var frame = compression == TiffCompression.ZSTD ? new ZstdFrameInput(input, expected) : null;
-                if (frame != null && frame.windowCoversOutput && size <= ReadBuffers.DIRECT_BYTES
-                        && expected <= buffer.capacity()) {
-                    buffers.decode(frame, (int) size, buffer, (int) expected);
-                    transfer.decoded(buffer, 0, (int) expected, predictor, previous);
+                if (compression == TiffCompression.ZSTD) {
+                    var frame = new ZstdFrameInput(input, expected);
+                    if (buffers.zstd == null) buffers.zstd = new ZstdDecoder();
+                    buffers.zstd.reset(frame, buffer.capacity());
+                    for (long completed = 0; completed < expected;) {
+                        int n = (int) Math.min(buffer.capacity(), expected - completed);
+                        buffers.zstd.read(frame, buffer.array(), n, completed + n == expected);
+                        transfer.decoded(buffer, completed, n, predictor, previous);
+                        completed += n;
+                    }
                     return;
                 }
                 try (InputStream decoder = switch (compression) {
                     case LZW -> buffers.lzw.resetBlock(input);
                     case DEFLATE -> new DeflateInput(input, inflater, buffers.encoded);
-                    case ZSTD -> new ZstdInputStream(frame);
                     default -> throw new AssertionError(compression);
                 }) {
                     for (long completed = 0; completed < expected;) {
@@ -732,7 +762,7 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
                         throw new IOException("Incorrect decoded size or trailing compressed data");
                     }
                 }
-            } catch (IOException | MalformedInputException e) {
+            } catch (IOException e) {
                 throw new IOException("Invalid " + compression + " TIFF block " + index + ": " + e.getMessage(), e);
             }
         }
@@ -741,7 +771,7 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
         public void close() {
             if (inflater != null) inflater.end();
             if (borrowed) {
-                buffers.zstd = null;
+                if (buffers.zstd != null) buffers.zstd.release();
                 idleZstd.compareAndSet(null, buffers);
             }
         }

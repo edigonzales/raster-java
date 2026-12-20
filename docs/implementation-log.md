@@ -5693,3 +5693,78 @@ Unabhängiger Review und anschliessender Vereinfachungsreview des
 Baums `7f8c7526` ohne offene Befunde. Encoder und Decoder teilen Alphabet und Tabellenaufbau. Leistungsentscheid folgt in R9.9.3.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
 und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+
+## R9.9.3 – ZSTD-Streaming und Leseleistung (20.12.2026)
+
+`git switch -c codex/r993-zstd-stream` ab `9140b9e` auf sauberem Stand.
+Ein Dekodierkern für direkte Ausgabe und Streaming. Das Ringfenster
+speichert die ursprünglichen Bytes vor der Predictor-Rückrechnung.
+Bei grossen Strips wird der XXH64-Zustand in 32-Byte-Vielfachen bis
+zum letzten Teilstück fortgeführt. Der Reader behält pro inaktivem
+Puffersatz maximal 512 KiB Nutzpuffer und die Codetabellen. Das
+Ringfenster und der zusätzliche Streaming-Block gehen nach dem Lesen
+zurück an die Speicherbereinigung. Kein Aircompressor mehr im Lesepfad.
+
+### Versuche und Messung
+
+`zsh "$D/fast"` für einzelne Varianten. JFR wie R9.9.2 mit
+`Read985`, `Events` und `Lines`. Fünf Huffman-Symbole je 64-Bit-Zugriff
+auf vier unabhängigen Strömen, gemeinsame Extraktion der Zusatz- und
+Zustandsbits, begrenzte Wortkopien kurzer Sequenzen. Varianten mit
+grösseren Zustandstabellen, zusätzlichem Bitcache und vollständig
+entrollter Schleife zeigten keinen zuverlässigen Vorteil. Das
+Float32-Profil zeigte noch 133 von 564 Stichproben in `copyFloatRows`.
+Die Summen für die Startwerte verwenden nun mehrere Bytes pro
+Zugriff. Bei konstantem höchstwertigem Byte entfällt eine Addition
+pro Pixel. Ein Versuchsskript namens `math.py` verdeckte das Python-Modul
+vor dem Start einer Messung. Nach Umbenennung erfolgreich wiederholt.
+
+`python3 measure paired` und `python3 stats.py paired.jsonl` wie R9.9.1.
+`stream` ist der neue Java-21-Reader. Getrennte Wiederholung
+`paired2` der beiden Java-Varianten auf der bisherigen Stufe 3
+wegen der Nähe zur Toleranzgrenze.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| base-rbase-1x256 | 1 | 410.9 (403–544) | 243.1 (238–254) | 263.2 | 89.1/95.0 | 713.0 | 113600376 |
+| base-rbase-3x256 | 1 | 467.9 (455–509) | 271.1 (259–279) | 236.0 | 93.9/95.0 | 392.5 | 110330089 |
+| base-rgd-3x256 | 1 | 401.7 (398–407) | 249.2 (248–256) | 256.8 | 92.9/92.9 | 393.4 | 109737779 |
+| gd-rbase-1x256 | 1 | 241.0 (240–245) | 239.5 (239–240) | 267.2 | 72.0/72.5 | – | 113600376 |
+| gd-rbase-3x256 | 1 | 281.5 (281–288) | 281.8 (280–346) | 227.1 | 72.0/74.5 | – | 110330089 |
+| gd-rgd-3x256 | 1 | 261.2 (261–262) | 259.9 (259–261) | 246.2 | 72.3/72.6 | – | 109737779 |
+| stream-rbase-1x256 | 1 | 341.4 (340–348) | 214.0 (212–216) | 299.0 | 79.1/89.2 | 246.2 | 113600376 |
+| stream-rbase-3x256 | 1 | 497.9 (487–508) | 280.2 (279–287) | 228.4 | 82.3/83.1 | 246.2 | 110330089 |
+| stream-rgd-3x256 | 1 | 495.6 (423–499) | 233.7 (233–237) | 273.8 | 93.9/94.2 | 246.3 | 109737779 |
+| base-rbase-3x256 | 1 | 521.1 (469–532) | 269.8 (258–274) | 237.2 | 93.8/94.2 | 392.5 | 110330089 |
+| stream-rbase-3x256 | 1 | 515.5 (499–549) | 280.8 (280–291) | 227.9 | 82.0/82.1 | 246.2 | 110330089 |
+
+Auf der bisherigen Stufe 3 steigt die warme Zeit um 3,4 % bzw. 4,1 %.
+Der mediane Spitzen-RSS sinkt um rund 12 %. Auf der Stufe 1 und der
+GDAL-Datei sinkt die warme Zeit um 12 % bzw. 6 %. Die GDAL-Datei
+kostet rund 1 % mehr RSS. Damit liegen alle drei Lesevergleiche
+innerhalb der vereinbarten Grenzen. Der erste Zugriff auf GDAL-Stufe 3
+ist mit dem neuen Reader langsamer. Die Zeitangaben betreffen die JVM.
+
+### Abnahme
+
+`./gradlew test installDist`, `zsh "$D/build" 993` wie R9.9.1 mit je
+123 erfolgreichen Tests, Referenzabnahme und externem Verbraucher.
+`cmp` bestätigte das bytegleiche Mess-JAR. `zsh "$D/cases992"` mit
+angepasstem `Verify` wiederholte die Korrektheitsprüfungen von R9.9.2
+mit dem neuen Streaming-Pfad, zusätzlich alle 600 Frames mit 96 und
+262’144 Bytes Ausgabekapazität. `zsh "$D/large"` las mit beiden CLIs
+aus einem 96-MiB-Strip mit 8-MiB-Fenster den letzten Wert 14 wie GDAL
+(24 MiB JVM-Heap). GDAL bestätigte die vollständigen Float32-Rohdaten
+nach Übersetzung von Big-Endian-Strips mit Predictor 3 und 1023,
+1024, 1025, 2064 und 4096 Spalten. Neue Testdatei im Reader-Test
+aus libzstd 1.5.7 mit Stufe 3, Fensterlog 17, ohne Inhaltsgrösse,
+mit Prüfsumme und Werten i modulo 61.
+
+### Abschluss
+
+Unabhängiger Review und anschliessender Vereinfachungsreview des
+Baums `095ad7cb` ohne offene Befunde. Ein Kern genügt für beide Ausgabepfade. Die vollständigen Messaufrufe in zsh waren
+`python3 measure paired 1:{stream,base,gd}-r{base-3,gd-3,base-1}x256`
+und `python3 measure paired2 1:{base,stream}-rbase-3x256`.
+`zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.

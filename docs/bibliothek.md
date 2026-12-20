@@ -186,8 +186,11 @@ kann grösser als das ZSTD-Fenster sein. BigTIFF-Dateipositionen reichen bis
 zum adressierbaren Bereich eines Java-`long`.
 
 Für ZSTD nutzt jeder gleichzeitige Leseaufruf eigene Arbeitspuffer.
-Pro Reader bleibt höchstens ein freies Pufferpaar mit zusammen bis zu
-512 KiB für folgende Aufrufe erhalten. `close()` gibt die Referenz frei.
+Pro Reader bleibt höchstens ein freier Satz mit bis zu 512 KiB Datenpuffern
+(256 KiB Ausgabe, je 128 KiB Eingabe und Literale) und kleinen Codetabellen
+erhalten. `close()` gibt die Referenz frei. Bei grösseren Ausgaben hält der
+Decoder zusätzlich höchstens ein Frame-Fenster und einen 128-KiB-Block
+während des Zugriffs bzw. bis zum Ende des Worker-Einsatzes.
 Der Decoder beginnt jeden Frame mit frischem Zustand. Die Puffer kommen
 zum Speicher für das angeforderte Window und den Codec hinzu.
 Bei Predictor 3 rekonstruiert der Reader vollständige Float32-Zeilen mit

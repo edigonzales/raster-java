@@ -22,11 +22,15 @@ final class ZstdChecksum {
         return (h ^ round(0, value)) * P1 + P4;
     }
 
-    static int hash(byte[] data, int length) {
+    private long a = P1 + P2, b = P2, c, d = -P1;
+    private long total;
+
+    // Reader chunks end on 32-byte boundaries except at the end of the frame.
+    int update(byte[] data, int length, boolean last) {
+        total += length;
         int p = 0;
         long h = P5;
         if (length >= 32) {
-            long a = P1 + P2, b = P2, c = 0, d = -P1;
             do {
                 a = round(a, (long) WORD.get(data, p));
                 b = round(b, (long) WORD.get(data, p + 8));
@@ -34,10 +38,13 @@ final class ZstdChecksum {
                 d = round(d, (long) WORD.get(data, p + 24));
                 p += 32;
             } while (p <= length - 32);
+        }
+        if (!last) return 0;
+        if (total >= 32) {
             h = Long.rotateLeft(a, 1) + Long.rotateLeft(b, 7) + Long.rotateLeft(c, 12) + Long.rotateLeft(d, 18);
             h = merge(merge(merge(merge(h, a), b), c), d);
         }
-        h += length;
+        h += total;
         while (p <= length - 8) {
             h = Long.rotateLeft(h ^ round(0, (long) WORD.get(data, p)), 27) * P1 + P4;
             p += 8;

@@ -33,34 +33,110 @@ final class ZstdDecoder {
         return values;
     }
 
-    void decode(ZstdFrameInput frame, byte[] input, int size, byte[] out, int expected) throws IOException {
+    private byte[] input;
+    private byte[] block;
+    private byte[] history;
+    private int head, available, pending, consumed;
+    private long produced;
+    private ZstdChecksum checksum;
+
+    void reset(ZstdFrameInput frame, int capacity) {
         lengths.states = offsets.states = matches.states = null;
         huffmanLog = 0;
         recent = 1;
         second = 4;
         third = 8;
-        int p = frame.prefixLength;
-        int dst = 0;
-        // FrameInput has already checked block headers, payload lengths and the exact end.
-        while (p < size - (frame.checksum ? 4 : 0)) {
-            int header = little(input, p, 3);
-            p += 3;
-            int type = (header >>> 1) & 3;
-            int length = header >>> 3;
-            if (type == 2) {
-                dst = compressed(input, p, p + length, out, dst, Math.min(expected, dst + frame.maxBlock), expected);
-            } else {
-                require(length <= expected - dst);
-                if (type == 0) System.arraycopy(input, p, out, dst, length);
-                else Arrays.fill(out, dst, dst + length, input[p]);
-                dst += length;
+        head = available = pending = consumed = 0;
+        produced = 0;
+        checksum = frame.checksum ? new ZstdChecksum() : null;
+        if (frame.expected > capacity) {
+            int window = (int) Math.min(frame.expected, frame.window);
+            if (history == null || history.length < window) history = new byte[window];
+            if (block == null || block.length < frame.maxBlock) block = new byte[frame.maxBlock];
+        }
+    }
+
+    // A borrowed reader retains only its bounded block scratch space.
+    void release() {
+        history = block = bits.data = null;
+        checksum = null;
+    }
+
+    void read(ZstdFrameInput frame, byte[] out, int length, boolean last) throws IOException {
+        if (frame.expected == length) {
+            int dst = 0;
+            while (!frame.last) dst = block(frame, out, dst);
+            require(dst == length);
+        } else {
+            int dst = 0;
+            while (dst < length) {
+                if (pending == consumed) {
+                    require(!frame.last);
+                    pending = block(frame, block, 0);
+                    consumed = 0;
+                    remember(pending);
+                    if (pending == 0) continue;
+                }
+                int n = Math.min(length - dst, pending - consumed);
+                System.arraycopy(block, consumed, out, dst, n);
+                dst += n;
+                consumed += n;
             }
-            p += type == 1 ? 1 : length;
+            // A valid frame may end with empty blocks.
+            if (last) {
+                while (!frame.last) require(block(frame, block, 0) == 0);
+            }
         }
-        require(dst == expected);
-        if (frame.checksum && ZstdChecksum.hash(out, dst) != little(input, p, 4)) {
-            throw new IOException("ZSTD checksum mismatch");
+        int hash = checksum == null ? 0 : checksum.update(out, length, last);
+        if (last) {
+            require(produced == frame.expected && consumed == pending);
+            frame.finish(hash);
         }
+    }
+
+    private int block(ZstdFrameInput frame, byte[] out, int dst) throws IOException {
+        int header = frame.nextBlock();
+        int type = (header >>> 1) & 3;
+        int length = header >>> 3;
+        int maximum = (int) Math.min(frame.maxBlock, frame.expected - produced);
+        int start = dst;
+        if (type == 2) {
+            if (input == null || input.length < length) input = new byte[frame.maxBlock];
+            frame.read(input, 0, length);
+            dst = compressed(input, 0, length, out, dst, dst + maximum, frame.window);
+        } else {
+            require(length <= maximum);
+            if (type == 0) {
+                frame.read(out, dst, length);
+            } else {
+                if (input == null) input = new byte[1];
+                frame.read(input, 0, 1);
+                Arrays.fill(out, dst, dst + length, input[0]);
+            }
+            dst += length;
+        }
+        produced += dst - start;
+        return dst;
+    }
+
+    private void remember(int length) {
+        int first = Math.min(length, history.length - head);
+        System.arraycopy(block, 0, history, head, first);
+        System.arraycopy(block, first, history, 0, length - first);
+        head = (head + length) % history.length;
+        available = Math.min(history.length, available + length);
+    }
+
+    private int fromHistory(byte[] out, int dst, int distance, int match) throws IOException {
+        int back = distance - dst;
+        require(back <= available);
+        int p = head - back;
+        if (p < 0) p += history.length;
+        int length = Math.min(back, match);
+        int first = Math.min(history.length - p, length);
+        System.arraycopy(history, p, out, dst, first);
+        System.arraycopy(history, 0, out, dst + first, length - first);
+        return length;
     }
 
     private int compressed(byte[] input, int start, int end, byte[] out, int dst, int limit, int window)
@@ -102,18 +178,11 @@ final class ZstdDecoder {
             ensureLiterals(literalCount);
             source = literals;
             if (format == 0) {
-                symbols(input, position, stop, 0, literalCount);
+                finish(input, position, Bits.size(input, position, stop), 0, literalCount);
             } else {
                 require(position + 6 <= stop && literalCount >= 6);
                 int chunk = (literalCount + 3) / 4;
-                int p = position + 6;
-                for (int i = 0; i < 3; i++) {
-                    int next = p + little(input, position + 2 * i, 2);
-                    require(next <= stop);
-                    symbols(input, p, next, i * chunk, (i + 1) * chunk);
-                    p = next;
-                }
-                symbols(input, p, stop, 3 * chunk, literalCount);
+                fourStreams(input, position, stop, chunk, literalCount);
             }
             position = stop;
         }
@@ -141,33 +210,72 @@ final class ZstdDecoder {
             int ll = bits.read(lengths.log);
             int of = bits.read(offsets.log);
             int ml = bits.read(matches.log);
+            int leftBits = bits.remaining;
             while (count-- > 0) {
                 int l = lengths.states[ll], o = offsets.states[of], m = matches.states[ml];
                 int lc = l & 255, oc = o & 255, mc = m & 255;
                 require(oc <= 23);
-                int code = (1 << oc) + bits.read(oc);
-                int match = MATCH_BASE[mc] + bits.read(ZstdTables.ML_BITS[mc]);
-                int length = LITERAL_BASE[lc] + bits.read(ZstdTables.LL_BITS[lc]);
+                int mb = ZstdTables.ML_BITS[mc], lb = ZstdTables.LL_BITS[lc];
+                int extraBits = oc + mb + lb;
+                int ob = width(o), mbits = width(m);
+                int stateBits = count == 0 ? 0 : width(l) + mbits + ob;
+                int total = extraBits + stateBits;
+                long extras;
+                int states;
+                // Decode both fields with one load for common short matches.
+                if (leftBits >= 57 && total <= 57) {
+                    long packed = word(input, position, leftBits);
+                    leftBits -= total;
+                    // The leading one supplies the offset base, including when oc is zero.
+                    extras = (packed >>> 1 | Long.MIN_VALUE) >>> (63 - extraBits);
+                    states = (int) (packed >>> (64 - total)) & ((1 << stateBits) - 1);
+                } else {
+                    bits.remaining = leftBits;
+                    extras = bits.take(extraBits);
+                    states = (int) bits.take(stateBits);
+                    leftBits = bits.remaining;
+                }
+                int code = (1 << oc) | (int) (extras >>> (mb + lb));
+                int match = MATCH_BASE[mc] + (((int) (extras >>> lb)) & ((1 << mb) - 1));
+                int length = LITERAL_BASE[lc] + ((int) extras & ((1 << lb) - 1));
                 int distance = distance(code, length);
                 require(length <= literalEnd - literalStart && length + match <= limit - dst);
-                System.arraycopy(source, literalStart, out, dst, length);
+                // Two word copies may extend past the sequence but stay inside
+                // the literal and output ranges. Later sequences overwrite the excess.
+                if (length <= 16 && literalStart <= literalEnd - 16 && dst <= limit - 16) {
+                    LONG.set(out, dst, (long) LONG.get(source, literalStart));
+                    LONG.set(out, dst + 8, (long) LONG.get(source, literalStart + 8));
+                } else {
+                    System.arraycopy(source, literalStart, out, dst, length);
+                }
                 literalStart += length;
                 dst += length;
-                require(distance > 0 && distance <= dst && distance <= window);
-                // Grow the available match exponentially for overlapping copies.
-                for (int step = distance; match > 0; step *= 2) {
-                    int n = Math.min(step, match);
-                    System.arraycopy(out, dst - step, out, dst, n);
-                    dst += n;
-                    match -= n;
+                require(distance > 0 && distance <= window);
+                if (distance > dst) {
+                    int copied = fromHistory(out, dst, distance, match);
+                    dst += copied;
+                    match -= copied;
+                }
+                if (distance >= 8 && distance <= dst && match <= 16 && dst <= limit - 16) {
+                    LONG.set(out, dst, (long) LONG.get(out, dst - distance));
+                    LONG.set(out, dst + 8, (long) LONG.get(out, dst - distance + 8));
+                    dst += match;
+                } else {
+                    // Grow the available match exponentially for overlapping copies.
+                    for (int step = distance; match > 0; step *= 2) {
+                        int n = Math.min(step, match);
+                        System.arraycopy(out, dst - step, out, dst, n);
+                        dst += n;
+                        match -= n;
+                    }
                 }
                 if (count != 0) {
-                    ll = bits.next(l);
-                    ml = bits.next(m);
-                    of = bits.next(o);
+                    ll = (l >>> 16) + (states >>> (mbits + ob));
+                    ml = (m >>> 16) + ((states >>> ob) & ((1 << mbits) - 1));
+                    of = (o >>> 16) + (states & ((1 << ob) - 1));
                 }
             }
-            require(bits.remaining == 0);
+            require(leftBits == 0);
         }
         int left = literalEnd - literalStart;
         require(left <= limit - dst);
@@ -196,12 +304,62 @@ final class ZstdDecoder {
         if (literals == null || literals.length < n) literals = new byte[n];
     }
 
-    private void symbols(byte[] input, int start, int end, int dst, int stop) throws IOException {
-        bits.start(input, start, end);
+    // Five symbols consume at most 55 bits. Decode the four independent
+    // streams together so lookup latency in one stream does not stall the others.
+    private void fourStreams(byte[] data, int p, int end, int chunk, int count) throws IOException {
+        int a = p + 6;
+        int b = a + little(data, p, 2);
+        int c = b + little(data, p + 2, 2);
+        int d = c + little(data, p + 4, 2);
+        require(a < b && b < c && c < d && d < end);
+        int x = Bits.size(data, a, b);
+        int y = Bits.size(data, b, c);
+        int z = Bits.size(data, c, d);
+        int w = Bits.size(data, d, end);
+        int i = 0;
+        int shift = 64 - huffmanLog;
+        int[] table = huffman;
+        byte[] dest = literals;
+        int tail = count - 3 * chunk;
+        while (i <= tail - 5 && Math.min(Math.min(x, y), Math.min(z, w)) >= 57) {
+            x -= group(word(data, a, x), table, shift, dest, i);
+            y -= group(word(data, b, y), table, shift, dest, i + chunk);
+            z -= group(word(data, c, z), table, shift, dest, i + 2 * chunk);
+            w -= group(word(data, d, w), table, shift, dest, i + 3 * chunk);
+            i += 5;
+        }
+        finish(data, a, x, i, chunk);
+        finish(data, b, y, i + chunk, 2 * chunk);
+        finish(data, c, z, i + 2 * chunk, 3 * chunk);
+        finish(data, d, w, i + 3 * chunk, count);
+    }
+
+    private static int group(long word, int[] table, int shift, byte[] dst, int at) {
+        int a = table[(int) (word >>> shift)];
+        int b = table[(int) ((word <<= a) >>> shift)];
+        int c = table[(int) ((word <<= b) >>> shift)];
+        int d = table[(int) ((word <<= c) >>> shift)];
+        int e = table[(int) ((word << d) >>> shift)];
+        dst[at] = (byte) (a >>> 8);
+        dst[at + 1] = (byte) (b >>> 8);
+        dst[at + 2] = (byte) (c >>> 8);
+        dst[at + 3] = (byte) (d >>> 8);
+        dst[at + 4] = (byte) (e >>> 8);
+        return (a + b + c + d + e) & 255;
+    }
+
+    private static long word(byte[] data, int start, int remaining) {
+        return (long) LONG.get(data, start + ((remaining + 7) >>> 3) - 8) << (-remaining & 7);
+    }
+
+    private void finish(byte[] input, int first, int remaining, int dst, int stop) throws IOException {
+        bits.data = input;
+        bits.first = first;
+        bits.remaining = remaining;
         while (dst < stop) {
             int entry = huffman[bits.peek(huffmanLog)];
-            literals[dst++] = (byte) entry;
-            bits.remaining -= entry >>> 8;
+            literals[dst++] = (byte) (entry >>> 8);
+            bits.remaining -= entry & 255;
         }
         require(bits.remaining == 0);
     }
@@ -264,7 +422,7 @@ final class ZstdDecoder {
             if (w == 0) continue;
             int at = frequencies[w];
             frequencies[w] += 1 << (w - 1);
-            Arrays.fill(huffman, at, frequencies[w], ((huffmanLog + 1 - w) << 8) | i);
+            Arrays.fill(huffman, at, frequencies[w], (i << 8) | (huffmanLog + 1 - w));
         }
     }
 
@@ -362,14 +520,30 @@ final class ZstdDecoder {
         int first, remaining;
 
         void start(byte[] data, int first, int end) throws IOException {
-            require(first < end && data[end - 1] != 0);
+            remaining = size(data, first, end);
             this.data = data;
             this.first = first;
-            remaining = (end - first - 1) * 8 + 31 - Integer.numberOfLeadingZeros(data[end - 1] & 255);
+        }
+
+        static int size(byte[] data, int first, int end) throws IOException {
+            require(first < end && data[end - 1] != 0);
+            return (end - first - 1) * 8 + 31 - Integer.numberOfLeadingZeros(data[end - 1] & 255);
         }
 
         int next(int entry) throws IOException {
             return (entry >>> 16) + read(width(entry));
+        }
+
+        // All extra bits or all three state updates fit into one 57-bit lookahead.
+        long take(int n) throws IOException {
+            if (n == 0) return 0;
+            int left = remaining;
+            require(left >= n);
+            remaining = left - n;
+            if (left >= 57) return word(data, first, left) >>> (64 - n);
+            long v = 0;
+            for (int i = 0; i * 8 < left; i++) v |= (data[first + i] & 255L) << (i * 8);
+            return (v << (64 - left)) >>> (64 - n);
         }
 
         int read(int n) throws IOException {
@@ -384,8 +558,7 @@ final class ZstdDecoder {
             require(remaining > 0);
             int bytes = (remaining + 7) >>> 3;
             if (bytes >= 8) {
-                long v = (long) LONG.get(data, first + bytes - 8);
-                return (int) ((v << (-remaining & 7)) >>> (64 - n));
+                return (int) (word(data, first, remaining) >>> (64 - n));
             }
             long v = 0;
             for (int i = 0; i < bytes; i++) v |= (data[first + i] & 255L) << (i * 8);
