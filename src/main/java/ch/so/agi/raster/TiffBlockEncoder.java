@@ -5,7 +5,6 @@ import static ch.so.agi.raster.TiffLzwInputStream.EOI;
 import static ch.so.agi.raster.TiffLzwInputStream.FIRST;
 import static ch.so.agi.raster.TiffLzwInputStream.TABLE_SIZE;
 
-import io.airlift.compress.zstd.ZstdCompressor;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -22,7 +21,7 @@ final class TiffBlockEncoder implements AutoCloseable {
     private final ByteBuffer scratch;
     private final byte[] shuffled;
     private final Deflater deflater;
-    private final ZstdCompressor zstd;
+    private final DenseZstdEncoder zstd;
     private final FastZstdEncoder fastZstd;
     private final Lzw lzw;
     private final JpegEncoder jpeg;
@@ -38,7 +37,7 @@ final class TiffBlockEncoder implements AutoCloseable {
                 ? ByteBuffer.allocate(tileBytes).order(ByteOrder.LITTLE_ENDIAN) : null;
         shuffled = predictor == 3 ? new byte[rowBytes] : null;
         deflater = compression == TiffCompression.DEFLATE ? new Deflater() : null;
-        zstd = options.zstdLevel() == 3 ? new ZstdCompressor() : null;
+        zstd = options.zstdLevel() == 3 ? new DenseZstdEncoder(tileBytes) : null;
         fastZstd = compression == TiffCompression.ZSTD && zstd == null
                 ? new FastZstdEncoder(tileBytes, options.zstdLevel(), rowBytes) : null;
         lzw = compression == TiffCompression.LZW ? new Lzw() : null;
@@ -53,9 +52,8 @@ final class TiffBlockEncoder implements AutoCloseable {
             case DEFLATE -> (long) bytes + (bytes >>> 12) + (bytes >>> 14) + (bytes >>> 25) + 13;
             // Up to 12 bits per input byte plus clear codes and end-of-information.
             case LZW -> (3L * bytes + 1) / 2 + (bytes / (TABLE_SIZE - FIRST - 1) + 2L) * 2;
-            // Aircompressor returns an int even when its bound is slightly above Integer.MAX_VALUE.
             case ZSTD -> options.zstdLevel() == 3
-                    ? Integer.toUnsignedLong(new ZstdCompressor().maxCompressedLength(bytes))
+                    ? DenseZstdEncoder.maxLength(bytes)
                     : FastZstdEncoder.maxLength(bytes);
         };
     }
@@ -86,7 +84,7 @@ final class TiffBlockEncoder implements AutoCloseable {
             case DEFLATE -> deflate(bytes, compressed);
             case LZW -> lzw.encode(bytes, compressed);
             case ZSTD -> fastZstd != null ? fastZstd.compress(raw, compressed)
-                    : zstd.compress(bytes, 0, bytes.length, compressed, 0, compressed.length);
+                    : zstd.compress(bytes, compressed);
         };
         return output.clear().limit(size);
     }

@@ -416,8 +416,7 @@ die Auswahl gegen eigene Messungen zu prüfen.
 
 ### ZSTD-Stufen
 
-Der Konstruktor mit acht Argumenten verwendet bei ZSTD weiterhin Stufe 3
-(Aircompressor). Das neunte Argument `zstdLevel` wählt beim Schreiben
+Der Konstruktor mit acht Argumenten verwendet bei ZSTD weiterhin Stufe 3. Das neunte Argument `zstdLevel` wählt beim Schreiben
 von TIFF, BigTIFF und COG die Suchstrategie für alle Tiles und Overviews.
 
 ```java
@@ -449,6 +448,15 @@ zu den Tile-Puffern. Die Puffer gehören dem Schreibaufruf und werden
 für nachfolgende Tiles wiederverwendet. Die Datei kann grösser werden
 als mit Stufe 3. Die Nummern bezeichnen Strategien von Raster Java.
 Gleiche Stufen in GDAL können andere Ergebnisse bei Grösse und Zeit liefern.
+
+Stufe 3 schreibt je Tile einen Frame mit 256 KiB Fenster und
+XXH64-Inhaltsprüfsumme (untere 32 Bit). Sie sucht auch in vorherigen
+Blöcken desselben Frames nach Wiederholungen. Je Block von höchstens
+128 KiB kann sie Huffman- und FSE-Tabellen aus den Daten bilden oder
+bereits übertragene Tabellen wiederverwenden. Für Suchdaten, Literale
+und Sequenzen benötigt jeder aktive Encoder zusätzlich zu den
+Tile-Puffern höchstens 896 KiB, dazu kommen die kleinen Codetabellen.
+Der Speicher wird über die Tiles hinweg wiederverwendet.
 
 ZSTD erlaubt nur 1, 2 und 3. Bei anderen Kompressionsarten verlangt der
 neunte Parameter 0. Ungültige Kombinationen lösen bereits beim Erzeugen

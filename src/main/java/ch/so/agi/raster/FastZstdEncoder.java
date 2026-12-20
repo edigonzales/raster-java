@@ -14,11 +14,11 @@ final class FastZstdEncoder {
     private static final VarHandle LONG_LE =
             MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
 
-    private static final byte[] LL_CODE = codes(ZstdTables.LL_BITS);
-    private static final byte[] ML_CODE = codes(ZstdTables.ML_BITS);
-    private static final int[][] LL = invert(ZstdTables.LL, ZstdTables.LL_BITS.length);
-    private static final int[][] ML = invert(ZstdTables.ML, ZstdTables.ML_BITS.length);
-    private static final int[][] OF = invert(ZstdTables.OF, 29);
+    static final byte[] LL_CODE = codes(ZstdTables.LL_BITS);
+    static final byte[] ML_CODE = codes(ZstdTables.ML_BITS);
+    static final int[][] LL = invert(ZstdTables.LL, ZstdTables.LL_BITS.length);
+    static final int[][] ML = invert(ZstdTables.ML, ZstdTables.ML_BITS.length);
+    static final int[][] OF = invert(ZstdTables.OF, 29);
 
     private final char[] positions;
     private final int runStep;
@@ -27,7 +27,7 @@ final class FastZstdEncoder {
     private final int skipShift;
     private final byte[] scratch;
     private Huffman previous;
-    private int bits, bitCount, cursor;
+    private final SequenceBits stream = new SequenceBits();
 
     FastZstdEncoder(int tileBytes, int level, int rowBytes) {
         this.rowBytes = rowBytes;
@@ -195,27 +195,27 @@ final class FastZstdEncoder {
 
         int limit = out + (end - start);
         Huffman model = Huffman.choose(scratch, literals, previous);
-        cursor = model == null ? 0 : model.write(scratch, literals, output, out, model == previous);
+        stream.cursor = model == null ? 0 : model.write(scratch, literals, output, out, model == previous);
         if (count == 0) {
-            if (cursor == 0 || cursor >= limit - 1) return 0;
-            output[cursor++] = 0;
+            if (stream.cursor == 0 || stream.cursor >= limit - 1) return 0;
+            output[stream.cursor++] = 0;
             previous = model;
-            return cursor - out;
+            return stream.cursor - out;
         }
-        if (cursor == 0) {
+        if (stream.cursor == 0) {
             model = null;
             // The first match saves at least four bytes, covering the three-byte header.
             put24(output, out, (literals << 4) | 12);
             System.arraycopy(scratch, 0, output, out + 3, literals);
-            cursor = out + 3 + literals;
+            stream.cursor = out + 3 + literals;
         }
-        if (limit - cursor < 4) return 0;
-        if (count >= 128) output[cursor++] = (byte) (128 + (count >>> 8));
-        output[cursor++] = (byte) count;
+        if (limit - stream.cursor < 4) return 0;
+        if (count >= 128) output[stream.cursor++] = (byte) (128 + (count >>> 8));
+        output[stream.cursor++] = (byte) count;
         // RLE offset code 2 with zero extra-bit value means explicit distance one.
         // A repeat code would depend on offsets in previous blocks of this frame.
-        output[cursor++] = (byte) (runs ? 0x10 : 0);
-        if (runs) output[cursor++] = 2;
+        output[stream.cursor++] = (byte) (runs ? 0x10 : 0);
+        if (runs) output[stream.cursor++] = 2;
         int length = writeSequences(output, out, limit, sequences, runs);
         // A raw fallback must not change the decoder's last committed table.
         if (model != null && length != 0) previous = model;
@@ -223,12 +223,12 @@ final class FastZstdEncoder {
     }
 
     private int writeSequences(byte[] output, int out, int limit, int sequences, boolean runs) {
-        bits = bitCount = 0;
+        stream.reset();
         int ll = 0, ml = 0, of = 0;
         // Sequences are already in reverse order. The last has no state update.
         for (int p = sequences; p < scratch.length; p += SEQUENCE) {
             // The 17 state bits advance at most three bytes before the second store.
-            if (limit - cursor < 3 + Long.BYTES) return 0;
+            if (limit - stream.cursor < 3 + Long.BYTES) return 0;
             int literal = get16(scratch, p);
             int match = get16(scratch, p + 2);
             int offset = get16(scratch, p + 4) + 3;
@@ -237,52 +237,65 @@ final class FastZstdEncoder {
             int m = match < 256 ? ML_CODE[match] : log2(match) + 36;
             int o = log2(offset);
             int lt = LL[l][ll], mt = ML[m][ml], ot = runs ? 0 : OF[o][of];
-            if (p != sequences) put(output, of, ot >>> 6, ml, mt >>> 6, ll, lt >>> 6);
+            if (p != sequences) stream.put(output, of, ot >>> 6, ml, mt >>> 6, ll, lt >>> 6);
             ll = lt & 63;
             ml = mt & 63;
             of = ot & 63;
-            put(output, literal, ZstdTables.LL_BITS[l], match, ZstdTables.ML_BITS[m], offset, o);
+            stream.put(output, literal, ZstdTables.LL_BITS[l], match, ZstdTables.ML_BITS[m], offset, o);
         }
-        if (limit - cursor < Long.BYTES) return 0;
-        put(output, ml, 6, of, runs ? 0 : 5, ll, 6);
-        output[cursor++] = (byte) (bits | (1 << bitCount));
-        return cursor - out;
+        if (limit - stream.cursor < Long.BYTES) return 0;
+        stream.put(output, ml, 6, of, runs ? 0 : 5, ll, 6);
+        output[stream.cursor++] = stream.lastByte();
+        return stream.cursor - out;
     }
 
-    // At most 16 bits per field plus seven pending bits. Only whole bytes
-    // advance the cursor, the next store overwrites the unused high bytes.
-    private void put(byte[] output, int a, int na, int b, int nb, int c, int nc) {
-        long packed = c & ((1 << nc) - 1);
-        packed = (packed << nb) | (b & ((1 << nb) - 1));
-        packed = (packed << na) | (a & ((1 << na) - 1));
-        long value = bits | (packed << bitCount);
-        bitCount += na + nb + nc;
-        LONG_LE.set(output, cursor, value);
-        cursor += bitCount >>> 3;
-        bits = (int) (value >>> (bitCount & ~7));
-        bitCount &= 7;
+    static final class SequenceBits {
+        int cursor;
+        private int bits, bitCount;
+
+        void reset() {
+            bits = bitCount = 0;
+        }
+
+        byte lastByte() {
+            return (byte) (bits | (1 << bitCount));
+        }
+
+        // At most 16 + 16 + 18 bits plus seven pending bits. Only whole bytes
+        // advance the cursor, the next store overwrites the unused high bytes.
+        void put(byte[] output, int a, int na, int b, int nb, int c, int nc) {
+            long packed = c & ((1 << nc) - 1);
+            packed = (packed << nb) | (b & ((1 << nb) - 1));
+            packed = (packed << na) | (a & ((1 << na) - 1));
+            long value = bits | (packed << bitCount);
+            bitCount += na + nb + nc;
+            LONG_LE.set(output, cursor, value);
+            cursor += bitCount >>> 3;
+            bits = (int) (value >>> (bitCount & ~7));
+            bitCount &= 7;
+        }
     }
 
     private static int get16(byte[] bytes, int pos) {
         return (bytes[pos] & 255) | ((bytes[pos + 1] & 255) << 8);
     }
 
-    private static void put16(byte[] bytes, int pos, int value) {
+    static void put16(byte[] bytes, int pos, int value) {
         bytes[pos] = (byte) value;
         bytes[pos + 1] = (byte) (value >>> 8);
     }
 
-    private static void put32(byte[] bytes, int pos, int value) {
+    static void put32(byte[] bytes, int pos, int value) {
         put24(bytes, pos, value);
         bytes[pos + 3] = (byte) (value >>> 24);
     }
 
-    private static void put24(byte[] bytes, int pos, int value) {
+    static void put24(byte[] bytes, int pos, int value) {
         put16(bytes, pos, value);
         bytes[pos + 2] = (byte) (value >>> 16);
     }
 
-    private static int log2(int value) {
+    static int log2(int value) {
         return 31 - Integer.numberOfLeadingZeros(value);
     }
 
@@ -309,16 +322,22 @@ final class FastZstdEncoder {
         return table;
     }
 
-    /** Fixed models for narrow, medium and wide distributions of byte differences. */
-    private static final class Huffman {
+    /** Canonical literal codes shared by the fixed and dynamic models. */
+    static final class Huffman {
         private static final int[][] WEIGHTS = invert(ZstdTables.defaults(5, 1, 24, 2, 1, 1, 1, 1, 1), 8);
         private static final Huffman NARROW = new Huffman(3, 1, 2, 1, 1, 2, 3, 236, 3, 2, 2, 1, 2);
         private static final Huffman MEDIUM = new Huffman(4, 1, 4, 4, 5, 9, 210, 10, 5, 4, 4);
         private static final Huffman DELTA = new Huffman(4, 2, 3, 2, 2, 1, 236, 1, 2, 2, 3, 2);
         private static final Huffman WIDE = new Huffman(5, 2, 8, 9, 22, 174, 23, 9, 8, 1);
 
-        private final int[] codes = new int[256];
-        private final byte[] tree;
+        final int[] codes = new int[256];
+        final byte[] tree;
+        int treeSize;
+        int maxBits;
+
+        Huffman() {
+            tree = new byte[128];
+        }
 
         // Counts in unsigned byte order. Lengths increase to nine bits around
         // the middle of the alphabet, then decrease towards negative deltas.
@@ -330,10 +349,16 @@ final class FastZstdEncoder {
                 symbol += counts[i];
             }
             tree = encodeWeights(codes);
+            treeSize = tree.length;
+            canonical(9);
+        }
+
+        void canonical(int longest) {
+            maxBits = longest;
             // Canonical codes in increasing weight order (RFC 8878 section 4.2.1.3).
             // Pack the code and its length into one lookup.
             int next = 0;
-            for (int length = 9; length >= firstLength; length--) {
+            for (int length = longest; length >= 1; length--) {
                 for (int i = 0; i < codes.length; i++) {
                     if (codes[i] == length) codes[i] |= next++ << 4;
                 }
@@ -399,8 +424,9 @@ final class FastZstdEncoder {
         int write(byte[] input, int size, byte[] output, int out, boolean reuse) {
             int jump = out + 5;
             if (!reuse) {
-                System.arraycopy(tree, 0, output, jump, tree.length);
-                jump += tree.length;
+                if (size < 20 + treeSize) return 0;
+                System.arraycopy(tree, 0, output, jump, treeSize);
+                jump += treeSize;
             }
             int p = jump + 6;
             int chunk = (size + 3) / 4;
@@ -420,7 +446,7 @@ final class FastZstdEncoder {
             long bits = 0;
             int n = 0;
             // Three independent pairs, at most 6 * 9 + 7 bits per store.
-            while (i - from >= 6) {
+            while (maxBits <= 9 && i - from >= 6) {
                 if (limit - p < Long.BYTES) return 0;
                 int a = codes[input[--i] & 255], b = codes[input[--i] & 255];
                 int c = codes[input[--i] & 255], d = codes[input[--i] & 255];
@@ -429,6 +455,20 @@ final class FastZstdEncoder {
                 int nab = (a & 15) + (b & 15), ncd = (c & 15) + (d & 15);
                 bits |= (((((long) ef << ncd) | cd) << nab) | ab) << n;
                 n += nab + ncd + (e & 15) + (f & 15);
+                LONG_LE.set(output, p, bits);
+                p += n >>> 3;
+                bits >>>= n & ~7;
+                n &= 7;
+            }
+            // Dynamic level-3 trees may need eleven bits per symbol.
+            while (maxBits > 9 && i - from >= 5) {
+                if (limit - p < Long.BYTES) return 0;
+                int a = codes[input[--i] & 255], b = codes[input[--i] & 255];
+                int c = codes[input[--i] & 255], d = codes[input[--i] & 255];
+                int e = codes[input[--i] & 255];
+                int nab = (a & 15) + (b & 15), ncd = (c & 15) + (d & 15);
+                bits |= (((((long) (e >>> 4) << ncd) | pair(c, d)) << nab) | pair(a, b)) << n;
+                n += nab + ncd + (e & 15);
                 LONG_LE.set(output, p, bits);
                 p += n >>> 3;
                 bits >>>= n & ~7;

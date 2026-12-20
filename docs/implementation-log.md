@@ -5768,3 +5768,49 @@ Baums `095ad7cb` ohne offene Befunde. Ein Kern genügt für beide Ausgabepfade. 
 und `python3 measure paired2 1:{base,stream}-rbase-3x256`.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
 und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+
+## R9.9.4 – Eigene ZSTD-Stufe 3 (20.12.2026)
+
+`git switch -c codex/r994-zstd-level3` ab `fcf5a92`. Die Standardstufe
+verwendet pro Schreibslot eine begrenzte Hashtabelle mit verketteten
+Fundstellen und prüft auch den nächsten Startpunkt. 256 KiB Fenster,
+128 KiB Blöcke und XXH64 über das gesamte Tile. Eigene dynamische
+Huffman- und FSE-Tabellen nach RFC 8878, gemeinsame Bit-Ausgabe mit
+Stufe 1 und 2. Nur tatsächlich komprimierte Blöcke ändern den Zustand
+für Folgetabellen und Wiederholungsabstände. Der Writer prüft vor
+der Allokation die Obergrenze für Rohblöcke inklusive Frame und
+Prüfsumme. API, CLI und Standardwert unverändert. Die Abhängigkeit
+bleibt bis zur Entscheidung R9.9.5 im Build.
+
+### Abnahme
+
+Ein erster GDAL-Vergleich mit Rauschen zeigte eine überlaufende
+Kostenabschätzung bei fehlender Huffman-Tabelle. Nach Korrektur
+`./gradlew test installDist`, in `$D` auf Java 21 `Codec check 1 Z1 Z2 Z3`
+und `gdalpython check98.py Z1 Z2 Z3` erfolgreich für alle 18 Ausgaben.
+`cmp` gegen R9.8 bestätigte identische Dateien der Stufen 1 und 2.
+`zsh "$D/cross"` sowie `Edge` mit `densecheck.py`, `Verify` und `Cross`
+verglichen insgesamt 4’800 Frames byteweise mit libzstd 1.5.7, eigenem
+Decoder und altem Aircompressor-Reader (Java 21, 32 MiB Heap).
+Wechselnde Alphabete, Rauschen, Blockgrenzen, 256 KiB Rückverweis
+und lange Wiederholungen, 1 Byte bis 1 MiB. Neuer Regressionstest für
+Verweise in einen Rohblock und beschädigte Prüfsumme.
+
+`STOP=1 python3 measure preview 8:dense-3x256` vor Konsolidierung
+der Bit-Ausgabe ergab 111’126’916 Bytes (+0,72 %). GDAL bestätigte
+Werte, Gültigkeit, Grid und CRS. `All` verglich sämtliche Werte
+mit beiden Java-Readern, jeweils vier Threads. `gdalpython what.py`
+zählte 9,07 Mio. Sequenzen, gegenüber 9,19 Mio. bisher und 4,73 Mio.
+bei GDAL. Die Vergleichsmessung und Optimierung folgen in R9.9.5.
+
+`zsh "$D/build" 994` wie R9.9.1 mit je 124 erfolgreichen Tests,
+GDAL 3.13.3 einschliesslich gemischter Blöcke aller drei Stufen,
+externem Java- und Native-Verbraucher und identischen Ausgaben.
+Nach Aktualisierung der Optionsbeschreibung nochmals `./gradlew javadoc`.
+
+### Abschluss
+
+Unabhängiger Review und anschliessender Vereinfachungsreview des
+Baums `50b28394` ohne offene Befunde. Sequenzen und Huffman-Codes nutzen dieselbe Bit-Ausgabe je Codierungsart ohne neue öffentliche Typen. Der Review prüfte zusätzlich 12’749 Frames gegen den alten Reader und BigTIFF über beide CLIs mit GDAL.
+`zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.

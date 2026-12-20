@@ -61,10 +61,10 @@ export ORG_GRADLE_PROJECT_sogeoSnapshotsUrl="$(mktemp -d)"
 ./gradlew clean check installDist
 ```
 
-Nur die Standardstufe 3 des ZSTD-Writers verwendet
-`io.airlift:aircompressor:2.0.3` (Apache-2.0). Die Distribution enthält
-auch Lizenz und Notices. Für `sun.misc.Unsafe` in diesem Codec gilt
-die versionsgebundene [Ausnahme](../AGENTS.md#architektur).
+Raster Java schreibt alle drei [ZSTD-Stufen](bibliothek.md#zstd-stufen)
+mit eigenen Encodern. Bis zur Leistungsauswertung bleibt
+`io.airlift:aircompressor:2.0.3` (Apache-2.0) samt Lizenz und Notices
+in der Distribution.
 
 Der eigene Decoder liest alle ZSTD-Blöcke. Bei grossen Strips und Tiles
 verwendet er ein gleitendes [Fenster](bibliothek.md#ressourcen-und-parallele-zugriffe).

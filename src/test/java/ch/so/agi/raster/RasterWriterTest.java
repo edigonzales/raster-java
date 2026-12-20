@@ -464,6 +464,28 @@ class RasterWriterTest {
     }
 
     @Test
+    void denseZstdFindsMatchesInRawBlocksAndChecksTheWholeFrame() throws IOException {
+        int block = 128 * 1024;
+        byte[] data = new byte[3 * block];
+        new Random(994).nextBytes(data);
+        System.arraycopy(data, 0, data, block, block);
+        for (int i = 2 * block; i < data.length; i++) data[i] &= 7;
+        byte[] encoded = new byte[(int) DenseZstdEncoder.maxLength(data.length)];
+        int size = new DenseZstdEncoder(data.length).compress(data, encoded);
+        assertTrue(size < 2 * block);
+        var decoder = new ZstdDecoder();
+        byte[] result = new byte[data.length];
+        var input = new ZstdFrameInput(new java.io.ByteArrayInputStream(encoded, 0, size), data.length);
+        decoder.reset(input, data.length);
+        decoder.read(input, result, data.length, true);
+        assertArrayEquals(data, result);
+        encoded[size - 1] ^= 1;
+        var damaged = new ZstdFrameInput(new java.io.ByteArrayInputStream(encoded, 0, size), data.length);
+        decoder.reset(damaged, data.length);
+        assertThrows(IOException.class, () -> decoder.read(damaged, result, data.length, true));
+    }
+
+    @Test
     void checksZstdLevelAgainstTheCodec() {
         assertEquals(3, new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD,
                 1, 16, 16, RasterWriter.Overview.NEAREST, false).zstdLevel());
@@ -481,7 +503,7 @@ class RasterWriterTest {
                 List.of(NO_BAND_METADATA));
         var path = dir.resolve("large-tile.tif");
         var tooLarge = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD, 1,
-                65520, 8192, RasterWriter.Overview.NEAREST, false);
+                16400, 32736, RasterWriter.Overview.NEAREST, false);
         assertTrue(assertThrows(IllegalArgumentException.class, () -> RasterWriter.write(path, metadata, tooLarge,
                 (x, y, w, h) -> null)).getMessage().contains("Compressed TIFF tile"));
         var large = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD, 1,

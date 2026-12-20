@@ -362,7 +362,7 @@ Diese Optionen gelten für `translate`, `clip`, `align`, `calc` und `mosaic`.
 | `--compression` | `auto`, `none`, `deflate`, `lzw`, `zstd` oder `jpeg` | `deflate` |
 | `--profile` | Automatische Auswahl für schnelles Schreiben, kleine Dateien, ausgewogene Kosten, Lesen oder Fensterzugriff. Kombinierbar mit `--compression auto`. | aus |
 | `--jpeg-quality` | Nur mit `--compression jpeg`. Qualität von 1 bis 100. JPEG erfordert Predictor 1 und RGB, daher für `calc` ausgeschlossen. | `85` |
-| `--zstd-level` | Nur mit `--compression zstd`. `1` für schnelle Suche, `2` für dichtere Suche, `3` für Aircompressor. | `3` |
+| `--zstd-level` | Nur mit `--compression zstd`. `1` für schnelle Suche, `2` für dichtere Suche, `3` für blockübergreifende Suche mit Prüfsumme. | `3` |
 | `--predictor` | `1` ohne Vorhersage, `2` für komprimierte Ganzzahlen, `3` für komprimierte Gleitkommawerte | `1` |
 | `--tile` | `Breite,Höhe` in Pixeln, jeweils positive Vielfache von 16 | `256,256` |
 | `--cog` | COG mit internen Overviews nach Bedarf. Erfordert ein GeoTIFF-Grid mit Modell-GeoKey und quadratische Tiles bis 1024 × 1024 Pixel. | aus |

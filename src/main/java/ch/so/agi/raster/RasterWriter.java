@@ -61,7 +61,7 @@ public final class RasterWriter {
      * @param overview reduction used for COG, RGB requires nearest
      * @param replaceExisting allow atomic replacement of an existing target
      * @param zstdLevel ZSTD only: 1 for fast search, 2 for denser search, 3 for
-     *        Aircompressor's default. Use 0 with other codecs. Levels 1 and 2
+     *        the default search across blocks with a frame checksum. Use 0 with other codecs. Levels 1 and 2
      *        trade larger files and no optional frame checksum for speed.
      * @param sparse omit implicit NoData or zero tiles (GDAL extension)
      * @param jpegQuality 1 through 100 for JPEG (lossy even at 100), zero for other codecs

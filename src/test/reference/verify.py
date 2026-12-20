@@ -789,13 +789,13 @@ def verify_zstd_blocks(root, producers):
     with gdal.GetDriverByName("GTiff").Create(str(source), 256, 1280, 1, gdal.GDT_Byte) as ds:
         ds.GetRasterBand(1).WriteRaster(0, 0, 256, 1280, bytes(data))
     for number, producer in enumerate(producers):
-        for level in (1, 2):
+        for level in (1, 2, 3):
             output = root / f"zstd-mixed-{number}-{level}.tif"
             write_copy(output, source, producer, "ZSTD", 1, "BIGTIFF", (256, 1280), zstd_level=level)
             with compare_copy(source, output) as result:
                 assert result.GetRasterBand(1).GetBlockSize() == [256, 1280]
                 assert result.GetMetadataItem("COMPRESSION", "IMAGE_STRUCTURE") == "ZSTD"
-    print("ZSTD levels 1 and 2: GDAL decoded mixed blocks in a single frame")
+    print("ZSTD levels 1 to 3: GDAL decoded mixed blocks in a single frame")
 
 
 def verify_overview_validity(root, producers):
