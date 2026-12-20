@@ -31,12 +31,14 @@ final class FastZstdEncoder {
 
     private final char[] positions;
     private final int runStep;
+    private final int rowBytes;
     private final int shift;
     private final int skipShift;
     private final byte[] scratch;
     private int bits, bitCount, cursor;
 
-    FastZstdEncoder(int tileBytes, int level) {
+    FastZstdEncoder(int tileBytes, int level, int rowBytes) {
+        this.rowBytes = rowBytes;
         int size = Math.min(BLOCK, tileBytes);
         // After a miss, level 1 skips ahead more aggressively than level 2.
         runStep = level == 1 ? 4 : 2;
@@ -88,9 +90,12 @@ final class FastZstdEncoder {
 
     // Long zero runs, small deltas and noisy low bytes are common after
     // floating-point prediction. Repeated words favour the general search.
-    private boolean preferRuns(ByteBuffer raw, int start, int end) {
-        if (end - start < 4096) return false;
+    // 0 selects hashing, 1 the zero-run path, larger distances a verified
+    // candidate in the previous row (possibly shifted in a predictor plane).
+    private int searchDistance(ByteBuffer raw, int start, int end) {
+        if (end - start < 4096) return 0;
         Arrays.fill(positions, (char) 0);
+        int same = 0, left = 0, right = 0;
         int runs = 0, small = 0, large = 0, repeated = 0;
         int samples = (end - start) / 64;
         for (int i = 0; i < samples; i++) {
@@ -98,6 +103,13 @@ final class FastZstdEncoder {
             // columns in repeated rows while still sampling words more than once.
             int p = start + i * 64 + (i & 56);
             long word = raw.getLong(p);
+            // An odd stride avoids sampling just the first byte plane.
+            if (word != 0 && p - start > rowBytes && i % 7 == 0) {
+                int above = p - rowBytes;
+                if (word == raw.getLong(above)) same++;
+                if (word == raw.getLong(above - 1)) left++;
+                if (word == raw.getLong(above + 1)) right++;
+            }
             int value = (byte) word;
             if (word == 0) {
                 runs++;
@@ -111,15 +123,19 @@ final class FastZstdEncoder {
                 small++;
             }
         }
-        return runs * 8 >= samples && small * 24 >= samples && large * 8 >= samples && repeated * 4 < large;
+        int best = Math.max(same, Math.max(left, right));
+        if (best * 7 * 8 >= samples) return rowBytes + (best == same ? 0 : best == left ? 1 : -1);
+        return runs * 8 >= samples && small * 24 >= samples && large * 8 >= samples && repeated * 4 < large ? 1 : 0;
     }
 
     // The candidate must fit in the space for a raw block. Zero selects raw storage.
     private int block(ByteBuffer raw, int start, int end, byte[] output, int out) {
         byte[] input = raw.array();
-        boolean runs = preferRuns(raw, start, end);
+        int hint = searchDistance(raw, start, end);
+        boolean runs = hint == 1;
         // Discard all sample positions before looking for backwards matches.
         if (!runs) Arrays.fill(positions, (char) 0);
+        int distance = 0;
         int anchor = start, literals = 0, sequences = scratch.length;
         for (int pos = runs ? start + 1 : start; pos <= end - 4;) {
             int word = raw.getInt(pos);
@@ -134,7 +150,11 @@ final class FastZstdEncoder {
                 int hash = (word * 0x9e3779b1) >>> shift;
                 match = start + positions[hash] - 1;
                 positions[hash] = (char) (pos - start + 1);
-                if (match < start || raw.getInt(match) != word) {
+                if (hint != 0 && pos - start >= hint && raw.getInt(pos - hint) == word) {
+                    match = pos - hint;
+                } else if (distance != 0 && raw.getInt(pos - distance) == word) {
+                    match = pos - distance;
+                } else if (match < start || raw.getInt(match) != word) {
                     pos += 1 + ((pos - anchor) >>> skipShift);
                     continue;
                 }
@@ -149,10 +169,11 @@ final class FastZstdEncoder {
             System.arraycopy(input, anchor, scratch, literals, length);
             literals += length;
             // All three values fit in 16 bits since the block starts with a literal.
+            distance = pos - match;
             sequences -= SEQUENCE;
             put16(scratch, sequences, length);
             put16(scratch, sequences + 2, next - pos - 3);
-            put16(scratch, sequences + 4, pos - match);
+            put16(scratch, sequences + 4, distance);
             pos = anchor = next;
         }
         int count = (scratch.length - sequences) / SEQUENCE;

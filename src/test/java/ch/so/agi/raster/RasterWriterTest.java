@@ -357,6 +357,30 @@ class RasterWriterTest {
     }
 
     @Test
+    void fastZstdFindsRepeatedDiagonalsInFloatingPointPlanes() throws IOException {
+        var meta = RasterMetadata.numeric(513, 257, SampleType.Float64, OptionalDouble.empty(),
+                List.of(NO_BAND_METADATA));
+        RasterWriter.Tiles ramp = (x, y, w, h) -> {
+            var tile = new RasterSamples(SampleType.Float64, w * h);
+            for (int i = 0; i < w * h; i++) {
+                int col = x + i % w, row = y + i / w;
+                tile.doubles()[i] = col * .25 + 3 * row + Math.sin((col + row) * .01);
+            }
+            return tile;
+        };
+        for (int level : new int[]{1, 2}) {
+            var path = dir.resolve("diagonal-" + level);
+            var options = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD,
+                    3, 256, 256, RasterWriter.Overview.NEAREST, false, level);
+            RasterWriter.write(path, meta, options, ramp);
+            assertTrue(Files.size(path) < 200_000, "Diagonal matches should compress the repeated rows");
+            try (var reader = RasterReader.open(path)) {
+                assertArrayEquals(ramp.read(0, 0, 513, 257).doubles(), reader.readBands(0, 0, 513, 257).doubles());
+            }
+        }
+    }
+
+    @Test
     void fastZstdKeepsPeriodicDataCompactAndHandlesDenseShortMatches() throws IOException {
         int side = 256;
         var metadata = RasterMetadata.numeric(side, side, SampleType.UInt8, OptionalDouble.empty(),

@@ -40,7 +40,7 @@ final class TiffBlockEncoder implements AutoCloseable {
         deflater = compression == TiffCompression.DEFLATE ? new Deflater() : null;
         zstd = options.zstdLevel() == 3 ? new ZstdCompressor() : null;
         fastZstd = compression == TiffCompression.ZSTD && zstd == null
-                ? new FastZstdEncoder(tileBytes, options.zstdLevel()) : null;
+                ? new FastZstdEncoder(tileBytes, options.zstdLevel(), rowBytes) : null;
         lzw = compression == TiffCompression.LZW ? new Lzw() : null;
     }
 

@@ -343,7 +343,9 @@ Hier steht die erste `3` für den Gleitkomma-Predictor und die letzte
 Suche weniger Positionen und verwendet eine grössere Hashtabelle.
 Beide Stufen wählen je Block zwischen einer allgemeinen Suche und
 einer Suche nach langen Nullfolgen, wie sie etwa nach Predictor 3
-vorkommen. Die übrigen Bytes können sie mit Huffman kodieren.
+vorkommen. Wiederholte Bytefolgen in benachbarten Zeilen helfen bei
+der Wahl der Suchdistanz. Die allgemeine Suche prüft auch den zuletzt
+erfolgreichen Abstand. Die übrigen Bytes können sie mit Huffman kodieren.
 Die Dateigrösse hängt vom Datenmuster ab. Stufe 2 garantiert keine
 kleinere Datei als Stufe 1.
 

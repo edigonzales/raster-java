@@ -4999,3 +4999,92 @@ Unabhängiger Review und anschliessender Vereinfachungsreview von
 `zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
 Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
 Linux-CI ausstehend.
+
+## R9.8.2 – Wiederkehrende Suchabstände (20.12.2026)
+
+`git switch -c codex/r982-matches` ab `4dbe037`, Index und Arbeitsbaum
+sauber. Hypothese aus R9.8.1: Die Nullfolgensuche übersieht bei
+Gleitkommadaten mit Predictor 3 lange Wiederholungen in benachbarten
+Zeilen. Stufen 1 und 2 verwenden jetzt einen Hinweis auf die Zeile
+darüber oder eine um ein Byte versetzte Folge. Der Hinweis gilt ab
+rund einem Achtel übereinstimmender Stichproben ohne Nullwörter.
+Jedes siebte der ohnehin geprüften Wörter dient dazu. Die ungerade
+Schrittweite wechselt zwischen Byteebenen. Jeder Treffer wird geprüft.
+Die allgemeine Suche versucht ausserdem die zuletzt erfolgreiche
+Distanz vor dem Hash-Treffer. Die Ausgabe kodiert weiterhin explizite
+Distanzen. Keine zusätzlichen Arrays, keine Änderung von API,
+Arbeitsfenster oder Dependencies.
+
+### Varianten und Abnahme
+
+`gdalpython samples.py` prüfte die Wiederholungen auf dem ersten
+Tile. `python3 try982`, `python3 row982`, `python3 hint982` und
+`zsh "$D/variant" NAME` mit Java 21 in temporären Kopien von R9.8.1,
+GDAL-Prüfung und Codec-Messung wie dort. Die Auswahl erfolgte nach
+Nutzbytes der Float64-Rampe unter Kontrolle des DEM. Reihenfolge Z1/Z2.
+
+- Nur allgemeine Suche (`general`) ergab 652’450/531’746 Bytes, beim
+  DEM stieg die warme Z2-Zeit auf 10,24 ms und die Datei wuchs.
+- Begrenzung nach Anteil grosser Deltas (`large`) blieb bei mehr als
+  2,5 MB, mit letzter Distanz (`recent`) bei rund 2,48 MB.
+- Bei Übereinstimmung benachbarter Zeilen auf allgemeine Suche
+  umschalten (`row`) ergab 497’665/487’832 Bytes. Festes Prüfen
+  nur einer Diagonalrichtung (`diag`) erreichte 412’941/410’497
+  Bytes, bevorzugte jedoch eine bestimmte Orientierung.
+- Auswahl aller drei Richtungen mit jeder vierten Probe (`hint`)
+  veränderte die DEM-Ausgabe. Jede siebte Probe (`hint7`) erreichte
+  413’943/412’560 Bytes bei unveränderten Grössen des DEM-Ausschnitts.
+  Das ist die gewählte Variante.
+
+`./gradlew test --tests '*RasterWriterTest.fastZstd*'` und
+`zsh "$D/build" 982` mit denselben Gradle-Aufrufen und Abhängigkeiten
+wie R9.4 bestanden. Je 112 JVM- und Native-Tests, Javadoc,
+GDAL-Referenzlauf mit JAR auf Java 21 und beiden CLIs, externer
+Java-21- und Native-Verbraucher mit CRS und schnellem ZSTD-COG.
+
+`zsh "$D/bench98" R982 R981` prüfte 3456 Frames mit Aircompressor
+und libzstd 1.5.7 bitgenau. Je neun Längen bis 262’144 Bytes,
+sechs Zeilenbreiten, zwei Stufen und 32 Muster mit Zufallsdaten,
+kurzen Alphabeten, periodischen Werten, verschobenen Zeilen,
+Nullfolgen und gemischten Blocktypen bei 32 MiB Heap. Danach
+`codec98` und `checkboth` für Z1 und Z2 wie R9.8.1 mit GDAL und
+beiden CLIs. Beim Codec-Lauf 92,5/93,2 MiB RSS Median/Maximum.
+`python3 ex98.py` und `python3 compare98.py` verglichen den
+vollständigen Export, Eingaben und Verfahren wie R9.8.1.
+Zwei Worker mit Z2 für RGB und Float64, acht mit Z1 für das
+64-Megapixel-Mosaik. Keine Native-Zeitmessung.
+
+| Quelle | Z1 ms (Spanne) / Bytes / MiB/s | Z2 ms (Spanne) / Bytes / MiB/s |
+|---|---:|---:|
+| alti | 2.87 (2.7–5.1) / 1988091 / 1393 | 3.08 (3.0–3.1) / 1986478 / 1298 |
+| zones | 0.89 (0.7–1.0) / 1400 / 2247 | 0.74 (0.7–0.8) / 1400 / 2718 |
+| noise | 1.05 (0.9–1.2) / 1048784 / 953 | 0.96 (0.9–1.1) / 1048784 / 1038 |
+| ramp | 7.42 (7.2–7.7) / 413943 / 1078 | 7.29 (6.9–7.6) / 412560 / 1097 |
+| color | 2.87 (2.7–3.0) / 2992007 / 1044 | 19.16 (18.5–19.5) / 2280927 / 157 |
+| flat | 0.86 (0.8–1.1) / 2208 / 4632 | 0.86 (0.8–0.9) / 2208 / 4645 |
+
+| Export | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R981_color_2 | 2 | 129.4 (118–134) | 16.5 (15–21) | 63.7 | 72.3/73.0 | 1.7 | 2281445 |
+| R981_ramp_2 | 2 | 88.8 (88–90) | 10.8 (10–19) | 97.1 | 72.8/75.4 | 3.9 | 6172304 |
+| R982_color_2 | 2 | 133.9 (124–182) | 16.5 (15–21) | 63.7 | 72.1/72.2 | 1.7 | 2281243 |
+| R982_ramp_2 | 2 | 76.7 (69–99) | 11.0 (9–14) | 95.6 | 72.0/73.1 | 3.9 | 412860 |
+| gd16_color_2 | 2 | 3.7 (4–5) | 3.1 (3–4) | 333.2 | 64.2/69.6 | – | 1525189 |
+| gd16_ramp_2 | 2 | 7.8 (8–8) | 7.0 (7–7) | 148.9 | 73.5/74.1 | – | 226291 |
+| R981 | 8 | 771.7 (738–794) | 459.6 (438–491) | 139.3 | 188.6/194.2 | 165.9 | 113871030 |
+| R982 | 8 | 758.9 (683–909) | 467.5 (443–530) | 136.9 | 157.6/193.0 | 165.6 | 113827471 |
+| gd16 | 8 | 549.9 (539–583) | 618.8 (588–625) | 103.4 | 138.9/139.2 | – | 109478390 |
+
+Übernahme wegen der deutlich kleineren Float64-Ausgabe (−93,3 %)
+und der kleineren Zonen-Blöcke. Die warmen Exportzeiten überlappen
+sich. Beim DEM liegt der neue Median 1,7 % höher. GDAL liefert
+kleinere Dateien, liegt beim warmen Mosaik in dieser Serie zeitlich
+hinter beiden Java-Varianten und benötigt weniger maximalen RSS.
+
+### Abschluss
+
+Unabhängiger Review und anschliessender Vereinfachungsreview von
+`3377d615` ohne offene Befunde. Die vorhandene Stichprobe und ein zusätzlicher ganzzahliger Zeilenabstand genügen.
+`zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
+Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
+Linux-CI ausstehend.
