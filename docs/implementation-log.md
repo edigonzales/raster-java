@@ -5814,3 +5814,212 @@ Unabhängiger Review und anschliessender Vereinfachungsreview des
 Baums `50b28394` ohne offene Befunde. Sequenzen und Huffman-Codes nutzen dieselbe Bit-Ausgabe je Codierungsart ohne neue öffentliche Typen. Der Review prüfte zusätzlich 12’749 Frames gegen den alten Reader und BigTIFF über beide CLIs mit GDAL.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
 und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+
+## R9.9.5 – Suchkosten und Profile (20.12.2026)
+
+`git switch -c codex/r995-zstd-costs` ab `7789c33`. Datensätze,
+Plattform und Messverfahren wie R9.9.1. `python3 measure first995 8:v994-3x256`
+ergab vor Optimierung 656,8 ms warm (574–669), 139,5/155,5 MiB RSS,
+153,6 MiB Allokationen und 111’126’916 Bytes. Separates JFR-Profil
+`Codec bench 50 Z3` mit `Events` wie R9.9.1. Von 325 CPU-Stichproben
+entfielen 177 auf die Suche und 85 auf die Blockverarbeitung.
+Nur eine Stichprobe im FSE-Tabellenbau. Weitere Tabellen-Caches oder
+eine separate Spezialisierung auf Höhenmodelle lohnen sich hier kaum.
+
+`python3 vary.py`, `unchain.py`, `more.py`, `long.py`, `one.py`, `rein.py`
+und `zsh variant second` ausserhalb des Projekts. GDAL-Vollvergleich
+je Mosaik, zusätzliche Prüfung der sechs Bilder mit `zsh six`.
+Nach einem fehlerhaften Klassenpfad und einer belegten temporären
+Zieldatei die betroffenen Versuche einzeln wiederholt. Mit vier Bytes
+Mindestlänge und weniger Kandidaten wuchs das Mosaik auf 111’907’043
+Bytes. Sechs Bytes für neue Abstände senkten es bereits mit der
+bisherigen Suche auf 109’639’382 Bytes. Die gewählte Variante speichert
+einen Treffer je Sechs-Byte-Hash und prüft zwei kürzlich genutzte
+Abstände bereits ab vier Bytes. Eine zusätzliche Position am Anfang
+des Treffers hilft bei versetzten Zeilen. Die Verkettung entfällt.
+Das spart pro aktivem Encoder bei grossen Tiles 256 KiB.
+
+### Kalibrierung
+
+`./gradlew test installDist`, dreimal `/usr/bin/time -l java -Xmx32m`
+mit `ch.so.agi.raster.Cost` und `python3 calstats.py` wie R9.8.4.
+Schreiben/Lesen in ns pro Rohbyte, je Predictor und Tile-Seite.
+
+| Stufe | Predictor | 64 | 128 | 256 |
+|---|---:|---:|---:|---:|
+| Z1 | 1 | 0.17/0.78 | 0.12/0.26 | 0.09/0.11 |
+| Z1 | 2 | 0.90/1.92 | 0.86/1.24 | 0.79/1.00 |
+| Z1 | 3 | 1.14/1.27 | 0.90/0.91 | 0.77/0.82 |
+| Z2 | 1 | 0.56/0.96 | 0.17/0.25 | 0.12/0.11 |
+| Z2 | 2 | 1.04/1.96 | 0.94/1.23 | 0.81/1.01 |
+| Z2 | 3 | 1.19/1.27 | 0.96/0.89 | 0.82/0.84 |
+| Z3 | 1 | 1.73/1.34 | 1.08/0.80 | 0.83/1.01 |
+| Z3 | 2 | 2.34/2.31 | 1.56/1.35 | 1.22/1.12 |
+| Z3 | 3 | 2.01/1.28 | 1.34/0.93 | 1.19/0.91 |
+
+Feste Schreib-/Lesegewichte wie [R9.8.4](#r984--automatische-kompression-20122026)
+mit 1,1 statt 2 für das Schreiben auf Stufe 3. Das entspricht dem
+mittleren Wert der drei Grössen ohne Predictor. Lesekosten 0,85
+für Stufe 3 und konservativ 0,5 für Stufen 1 und 2. Alle Profile
+entscheiden weiterhin unabhängig von gemessenen Laufzeiten.
+
+`./gradlew test installDist`, `zsh cross` (2’400 Frames) und
+`zsh codec98 tuned Z1 Z2 Z3` mit GDAL erfolgreich.
+`python3 codecstats.py tuned` wie R9.9.1. RSS 97,2/98,9 MiB.
+Je Feld ms (Spanne), Nutzbytes und MiB/s.
+
+| Quelle | Z1 | Z2 | Z3 |
+|---|---|---|---|
+| alti | 3.40 (2.8–5.9) / 1985759 / 1178 | 3.08 (2.9–3.3) / 1984822 / 1300 | 19.17 (17.7–21.6) / 1930877 / 209 |
+| zones | 1.00 (1.0–1.3) / 1400 / 1994 | 0.83 (0.7–1.0) / 1400 / 2421 | 1.09 (1.1–2.1) / 1078 / 1833 |
+| noise | 1.10 (1.0–1.6) / 1048784 / 913 | 1.14 (0.9–1.3) / 1048784 / 874 | 1.50 (1.5–1.6) / 1048848 / 665 |
+| ramp | 7.66 (7.0–9.2) / 413943 / 1045 | 7.17 (6.9–8.4) / 412560 / 1116 | 11.33 (9.1–12.5) / 233339 / 706 |
+| color | 4.80 (4.5–5.0) / 1874480 / 626 | 5.32 (5.0–6.6) / 1889650 / 564 | 6.95 (6.6–7.4) / 1535733 / 432 |
+| flat | 1.06 (1.0–1.1) / 2208 / 3756 | 0.83 (0.8–1.1) / 2208 / 4796 | 1.24 (1.1–1.3) / 928 / 3231 |
+
+Die Nutzlast der synthetischen Float64-Rampe wächst gegenüber R9.9.1 um 16,1 %
+und braucht rund 10 % mehr Zeit. Dagegen sinkt die RGB-Nutzlast um
+11,4 %, die der Zonen um 94,9 %. Bei Rauschen bleiben 48 Bytes mehr
+für die Frame-Header. Die Grenzen beziehen sich auf swissALTI3D.
+
+### Primärvergleich
+
+`python3 measure main995 8:{base,tuned,gd}-3x256` und
+`python3 measure newread995 1:{base,tuned,gd}-rtuned-3x256`.
+`python3 stats.py` wie R9.9.1. `tuned` bezeichnet den neuen Stand.
+GDAL-Vollvergleich, `cmp` und zweimal `All` mit vier Threads über
+alle 64 Mio. Werte der neuen Datei mit beiden Readern erfolgreich.
+Zusätzlich unabhängige Wiederholung der Java-Exporte mit
+`python3 measure rss995 8:{tuned,base}-3x256` in den letzten zwei Zeilen.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| base-3x256 | 8 | 1215.8 (1175–1290) | 918.4 (883–1017) | 69.7 | 144.1/146.8 | 1299.2 | 110330089 |
+| gd-3x256 | 8 | 607.3 (606–631) | 610.7 (578–648) | 104.8 | 137.2/138.7 | – | 109737779 |
+| tuned-3x256 | 8 | 987.2 (857–1026) | 551.3 (535–612) | 116.1 | 173.7/185.5 | 157.9 | 109424606 |
+| base-rtuned-3x256 | 1 | 418.0 (409–432) | 267.4 (261–279) | 239.4 | 87.3/93.9 | 393.4 | 109424606 |
+| gd-rtuned-3x256 | 1 | 262.2 (259–288) | 256.0 (253–266) | 250.0 | 72.1/72.3 | – | 109424606 |
+| tuned-rtuned-3x256 | 1 | 386.8 (380–409) | 233.3 (232–246) | 274.3 | 84.8/86.0 | 246.4 | 109424606 |
+| base-3x256 | 8 | 1505.1 (1373–1513) | 1194.4 (1172–1232) | 53.6 | 177.2/183.8 | 1299.1 | 110330089 |
+| tuned-3x256 | 8 | 1021.4 (980–1218) | 738.0 (729–824) | 86.7 | 117.0/120.8 | 158.0 | 109424606 |
+
+Der mediane Spitzen-RSS stieg im ersten Vergleich um 20,5 % und
+sank im zweiten um 34,0 %. Wegen dieser Streuung neun weitere
+Prozesspaare mit `START=5 STOP=14 python3 measure repeat995 8:{base,tuned}-3x256`.
+`python3 grouped.py main995.jsonl rss995.jsonl repeat995.jsonl`
+berücksichtigt alle 15 Prozesse je Variante ohne die Einzeldurchläufe
+zum Vorwärmen und zur Allokationsdiagnose.
+
+| Variante | Prozesse | kalt ms | warm ms | MP/s warm | RSS Median (Spanne) MiB |
+|---|---:|---:|---:|---:|---:|
+| base-3x256 | 15 | 1427.0 (1175–1601) | 1162.0 (883–1232) | 55.1 | 170.0 (118.8–190.0) |
+| tuned-3x256 | 15 | 1026.3 (852–1218) | 729.6 (512–824) | 87.7 | 123.2 (115.1–188.4) |
+
+Über alle 15 Prozesspaare sinken die warme Zeit um 37,2 % und der
+mediane Spitzen-RSS um 27,5 %. Die Dateigrösse sinkt um 0,82 %
+gegenüber der bisherigen Stufe 3 und um 0,29 % gegenüber GDAL.
+Die kumulierten Allokationen im separaten Diagnoselauf sinken um
+87,8 %. Im direkten Dreiervergleich war die neue Stufe 3 warm rund
+10 % schneller als GDAL, beim ersten Aufruf aber deutlich langsamer.
+Die Schwankungen zwischen den Messreihen erlauben keine generelle
+Aussage über den Geschwindigkeitsvorteil gegenüber GDAL.
+
+### Weitere Konfigurationen
+
+`zsh "$D/sweep995"` mit `START=1 STOP=2 python3 side matrix995 {1,2,4}:{base,tuned,gd}-3x256 8:{base,tuned,gd}-3x{64,128,512}`.
+Je ein frischer Prozess mit sechs Durchläufen, Median der letzten
+drei und deren Spanne, `python3 compact.py matrix995.jsonl`.
+Bei 512² wegen der gleichzeitigen Roh- und Ausgabepuffer für beide
+Java-Versionen 96 MiB Heap. Sonst wie im Primärvergleich.
+Einzelprozesse zur Orientierung.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | Spitzen-RSS MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| base-3x256 | 1 | 2352 | 2098 (2091–2111) | 30.5 | 129.0 | 110330089 |
+| gd-3x256 | 1 | 1160 | 1172 (1138–1225) | 54.6 | 92.0 | 109737779 |
+| tuned-3x256 | 1 | 2341 | 2003 (1999–2005) | 31.9 | 126.3 | 109424606 |
+| base-3x256 | 2 | 1577 | 1307 (1304–1320) | 49.0 | 134.3 | 110330089 |
+| gd-3x256 | 2 | 804 | 863 (851–900) | 74.1 | 101.2 | 109737779 |
+| tuned-3x256 | 2 | 1549 | 1244 (1238–1249) | 51.5 | 170.8 | 109424606 |
+| base-3x256 | 4 | 1290 | 1048 (1034–1106) | 61.1 | 159.2 | 110330089 |
+| gd-3x256 | 4 | 709 | 711 (707–726) | 90.0 | 121.3 | 109737779 |
+| tuned-3x256 | 4 | 1309 | 961 (956–968) | 66.6 | 155.2 | 109424606 |
+| base-3x128 | 8 | 1345 | 950 (948–999) | 67.3 | 139.6 | 110245052 |
+| base-3x512 | 8 | 1000 | 684 (679–714) | 93.6 | 255.5 | 109543947 |
+| base-3x64 | 8 | 2292 | 1619 (1613–1622) | 39.5 | 179.3 | 113049462 |
+| gd-3x128 | 8 | 409 | 536 (518–552) | 119.3 | 122.8 | 110166754 |
+| gd-3x512 | 8 | 685 | 775 (772–794) | 82.5 | 157.6 | 109511786 |
+| gd-3x64 | 8 | 563 | 649 (620–663) | 98.6 | 118.5 | 111903187 |
+| tuned-3x128 | 8 | 1404 | 897 (895–954) | 71.3 | 122.8 | 109531546 |
+| tuned-3x512 | 8 | 999 | 634 (601–655) | 100.9 | 222.7 | 109251830 |
+| tuned-3x64 | 8 | 2314 | 1537 (1507–1544) | 41.6 | 128.2 | 110863261 |
+
+Alle Dateien der neuen Stufe 3 waren kleiner als beim bisherigen
+Writer. Die Parallelität änderte die Ausgaben innerhalb einer Variante
+nicht. Bei zwei Workern den höheren einzelnen RSS-Wert mit
+`START=2 STOP=4 python3 measure two995 2:{base,tuned}-3x256`
+überprüft.
+
+### Profile
+
+`javac --release 21`, `Profiles inputs/swiss*.tif` mit beiden JARs
+und `cmp base.settings tuned.settings` bestätigten die unveränderte
+Auswahl aus R9.8.5. FAST wählt NONE, SIZE DEFLATE, BALANCED Z1,
+READ Z2 und CLOUD Z3. `START=1 STOP=2 python3 measure profiles995 8:{base,tuned,gd}-{FAST,SIZE,BALANCED,READ,CLOUD}`
+mit `ProfileExport` und `python3 compact.py profiles995.jsonl`.
+Einzelprozesse wie im Zusatzvergleich einschliesslich Java-Auswahl,
+GDAL mit vorgegebener entsprechender Kodierung.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | Spitzen-RSS MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| base-BALANCED | 8 | 938 | 610 (609–635) | 104.9 | 169.3 | 113600376 |
+| base-CLOUD | 8 | 2318 | 1670 (1663–1706) | 38.3 | 197.6 | 113049462 |
+| base-FAST | 8 | 670 | 519 (513–564) | 123.4 | 171.4 | 268444140 |
+| base-READ | 8 | 1257 | 776 (764–864) | 82.5 | 143.2 | 239125596 |
+| base-SIZE | 8 | 1306 | 1219 (1204–1258) | 52.5 | 189.7 | 110491691 |
+| gd-BALANCED | 8 | 560 | 637 (624–640) | 100.4 | 134.4 | 109478390 |
+| gd-CLOUD | 8 | 540 | 647 (619–667) | 98.9 | 117.6 | 111903187 |
+| gd-FAST | 8 | 493 | 521 (521–525) | 122.8 | 110.9 | 268444322 |
+| gd-READ | 8 | 370 | 480 (463–482) | 133.4 | 134.5 | 172838303 |
+| gd-SIZE | 8 | 574 | 679 (652–690) | 94.2 | 125.8 | 110481779 |
+| tuned-BALANCED | 8 | 830 | 551 (548–581) | 116.1 | 187.6 | 113600376 |
+| tuned-CLOUD | 8 | 2291 | 1630 (1613–1658) | 39.3 | 170.3 | 110863261 |
+| tuned-FAST | 8 | 708 | 587 (548–605) | 109.1 | 212.4 | 268444140 |
+| tuned-READ | 8 | 1141 | 787 (774–804) | 81.3 | 201.4 | 239125596 |
+| tuned-SIZE | 8 | 1550 | 1278 (1264–1306) | 50.1 | 136.4 | 110491691 |
+
+CLOUD profitiert von der kleineren Ausgabe. Bei den anderen Profilen
+bleiben die Dateigrössen gleich. Zeit und RSS der einzelnen Prozesse
+schwanken stark, auch bei FAST mit unkomprimierter Ausgabe.
+
+### Ergänzung zum Zwei-Worker-Versuch
+
+`python3 stats.py twoall.jsonl` für die drei Java-Durchläufe pro
+Variante aus `matrix995` und `two995` (GDAL nur im ersten Durchlauf).
+Die warme Zeit sank von 1534,7 auf 1276,6 ms. Der mediane Spitzen-RSS
+stieg von 136,8 auf 170,8 MiB bei ähnlichen Maxima von 173,2 und
+174,1 MiB. Im letzten Prozess schwankten die drei warmen Zeiten
+des neuen Writers zwischen 1386 und 2932 ms.
+
+Deshalb sechs weitere Paare mit
+`START=5 STOP=11 python3 measure moretwo995 2:{tuned,base}-3x256`.
+`python3 grouped.py twoall.jsonl moretwo995.jsonl` über alle neun
+Prozesse je Variante ergab 1554,6 gegenüber 1379,5 ms warm und einen
+RSS-Median von 167,3 gegenüber 168,7 MiB (+0,8 %). Maxima 174,8
+und 174,1 MiB. Die grosse Streuung bleibt eine Einschränkung.
+
+### Übernahme
+
+Die vereinbarten Grenzwerte sind für den Reader aus R9.9.3 und
+die Schreibstufe 3 im Primärvergleich erfüllt. Auch die neue Datei
+lesen beide Reader vollständig und exakt. Beide Pfade übernehmen.
+`zsh "$D/build" 995` wie R9.9.1 mit je 124 erfolgreichen Tests,
+GDAL-Referenzabnahme und externem Java- und Native-Verbraucher.
+`cmp` bestätigte das mit der Messreihe identische JAR.
+
+### Abschluss
+
+Unabhängiger Review und anschliessender Vereinfachungsreview des
+Baums `5e748eae` ohne offene Befunde. Eine Hashtabelle genügt, die Auswahl bleibt ohne Laufzeitmessung. Der unabhängige Review prüfte 5’008 weitere Frames mit libzstd und rechnete die Primärmessung nach.
+`zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.

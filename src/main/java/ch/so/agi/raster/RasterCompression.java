@@ -181,14 +181,14 @@ public record RasterCompression(Options options, int samples, double estimatedBy
         return bytes;
     }
 
-    // Rounded cost classes from the separate R9.8.4 calibration, in ns per raw byte.
+    // Rounded cost classes from the separate R9.8.4 and R9.9.5 calibrations, in ns per raw byte.
     private static double writeCost(Options o) {
         return switch (o.compression()) {
             case NONE -> 0.03;
             case ZSTD -> switch (o.zstdLevel()) {
                 case 1 -> 0.15;
                 case 2 -> 0.25;
-                default -> 2.0;
+                default -> 1.1;
             };
             case DEFLATE -> 8;
             case LZW -> 4;

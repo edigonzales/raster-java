@@ -13,13 +13,14 @@ import java.util.Arrays;
 /** ZSTD level 3. One reusable workspace per active writer. */
 final class DenseZstdEncoder {
     private static final VarHandle INT = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN);
+    private static final VarHandle LONG = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
     private static final int BLOCK = 128 * 1024;
     private static final int WINDOW = 256 * 1024;
     private static final ZstdFse LL = new ZstdFse(FastZstdEncoder.LL);
     private static final ZstdFse ML = new ZstdFse(FastZstdEncoder.ML);
     private static final ZstdFse OF = new ZstdFse(FastZstdEncoder.OF);
 
-    private final int[] heads, chain;
+    private final int[] heads;
     private final int shift;
     private final byte[] literals;
     private final int[] sequences;
@@ -35,8 +36,7 @@ final class DenseZstdEncoder {
         int size = Math.min(BLOCK, tileBytes);
         int hashBits = Math.min(15, log2(size));
         heads = new int[1 << hashBits];
-        chain = new int[1 << Math.min(16, log2(size))];
-        shift = 32 - hashBits;
+        shift = 64 - hashBits;
         literals = new byte[size];
         sequences = new int[3 * (size / 4)];
     }
@@ -82,28 +82,27 @@ final class DenseZstdEncoder {
         return p + 4;
     }
 
-    private int hash(int value) {
-        return (value * 0x9e3779b1) >>> shift;
+    private int hash(byte[] data, int pos) {
+        // Six bytes distinguish longer matches, especially after predictor 3.
+        long prefix = (long) LONG.get(data, pos) << 16;
+        return (int) ((prefix * 0x9e3779b185ebca87L) >>> shift);
     }
 
-    // Return the longest candidate, preferring recent distances on ties.
-    private int find(byte[] data, int pos, int end, int repeat, int minimum) {
+    // Four-byte matches pay off at recent distances. A new distance
+    // costs extra bits, so leave shorter matches to the literal coder.
+    private int find(byte[] data, int pos, int end, int repeat, int other, int minimum) {
         int value = (int) INT.get(data, pos);
-        int candidate = heads[hash(value)];
+        int match = heads[hash(data, pos)];
         int best = minimum;
         int distance = 0;
-        for (int i = 0; i < 4; i++) {
-            int match = i == 0 ? pos - repeat : candidate;
-            if (i != 0) {
-                if (match < 0 || pos - match > WINDOW) break;
-                candidate = pos - match < chain.length ? chain[match & (chain.length - 1)] : -1;
-            }
-            if (match < 0 || (int) INT.get(data, match) != value) continue;
-            int rest = Arrays.mismatch(data, pos + 4, end, data, match + 4, match + (end - pos));
+        for (int i = 0; i < 3; i++) {
+            int ref = i == 0 ? pos - repeat : i == 1 ? pos - other : match;
+            if (ref < 0 || pos - ref > WINDOW || (int) INT.get(data, ref) != value) continue;
+            int rest = Arrays.mismatch(data, pos + 4, end, data, ref + 4, ref + (end - pos));
             int length = rest < 0 ? end - pos : 4 + rest;
-            if (length > best) {
+            if (length > best && (i < 2 || length >= 6)) {
                 best = length;
-                distance = pos - match;
+                distance = pos - ref;
                 if (best >= 32) break;
             }
         }
@@ -112,9 +111,7 @@ final class DenseZstdEncoder {
     }
 
     private void insert(byte[] data, int p) {
-        int key = hash((int) INT.get(data, p));
-        chain[p & (chain.length - 1)] = heads[key];
-        heads[key] = p;
+        heads[hash(data, p)] = p;
     }
 
     private int block(byte[] data, int start, int end, byte[] output, int out) {
@@ -123,15 +120,15 @@ final class DenseZstdEncoder {
         Arrays.fill(lengths.histogram, 0);
         Arrays.fill(matches.histogram, 0);
         Arrays.fill(offsets.histogram, 0);
-        while (p <= end - 4) {
-            int distance = find(data, p, end, first, 3);
+        while (p <= end - 8) {
+            int distance = find(data, p, end, first, next, 3);
             int length = found;
             insert(data, p);
             if (distance == 0) {
                 p += 1 + ((p - anchor) >>> 7);
                 continue;
             }
-            if (length < 16 && p <= end - 5 && find(data, p + 1, end, first, length + 1) != 0) {
+            if (length < 16 && p <= end - 9 && find(data, p + 1, end, first, next, length + 1) != 0) {
                 p++;
                 continue;
             }
@@ -163,7 +160,9 @@ final class DenseZstdEncoder {
             sequences[count++] = (l << 24) | lit;
             sequences[count++] = (m << 24) | match;
             sequences[count++] = (o << 24) | offset;
-            if (stop <= end - 3) insert(data, stop - 1);
+            // Also index the beginning of a match for shifted runs on later rows.
+            if (p <= end - 10) insert(data, p + 2);
+            if (stop <= end - 7) insert(data, stop - 1);
             anchor = p = stop;
         }
         System.arraycopy(data, anchor, literals, used, end - anchor);

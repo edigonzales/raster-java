@@ -373,7 +373,7 @@ keine Zieldatei an.
   kann in den Stichproben fehlen.
 - Die ausgewogene Bewertung addiert pro Tile 2048 und pro geschätztem
   nicht ausgespartem Rohbyte ein Sechzehntel der Summe fester
-  Schreib- und Lesekosten. Die [Kalibrierung](implementation-log.md#r984--automatische-kompression-20122026)
+  Schreib- und Lesekosten. Die [Kalibrierung](implementation-log.md#r995--suchkosten-und-profile-20122026)
   erfolgte separat. Bei Gleichstand gilt die Reihenfolge der Prüfung.
   Gleiche Eingangsdaten und Codec-Versionen ergeben so dieselbe Wahl
   unabhängig von der aktuellen Systemlast.
@@ -405,7 +405,7 @@ erfordert weiterhin `--cog` bzw. passende Layout-Optionen.
 | `read` | Sequentielles Lesen. Geschätzte Bytes plus doppelte Lesekosten und 4096 je Kachel. |
 | `cloud` | Zugriff auf 64 × 64 Pixel. Pro berührter Kachel mittlere geschätzte Bytes plus ein Sechzehntel der mittleren Lesekosten und 16’384 pro Abruf. |
 
-Die [Kostengewichte](implementation-log.md#r984--automatische-kompression-20122026)
+Die [Kostengewichte](implementation-log.md#r995--suchkosten-und-profile-20122026)
 gelten je unkomprimiertem, nicht ausgespartem Rohbyte.
 `cloud` modelliert pro Achse mit mehr als einer Kachel im Mittel
 1 + 63 / Kachelseite berührte Kacheln. Bei nur einer Kachel gilt 1.
@@ -455,7 +455,7 @@ Blöcken desselben Frames nach Wiederholungen. Je Block von höchstens
 128 KiB kann sie Huffman- und FSE-Tabellen aus den Daten bilden oder
 bereits übertragene Tabellen wiederverwenden. Für Suchdaten, Literale
 und Sequenzen benötigt jeder aktive Encoder zusätzlich zu den
-Tile-Puffern höchstens 896 KiB, dazu kommen die kleinen Codetabellen.
+Tile-Puffern höchstens 640 KiB, dazu kommen die kleinen Codetabellen.
 Der Speicher wird über die Tiles hinweg wiederverwendet.
 
 ZSTD erlaubt nur 1, 2 und 3. Bei anderen Kompressionsarten verlangt der
