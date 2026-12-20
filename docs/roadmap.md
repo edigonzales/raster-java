@@ -1,8 +1,9 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R9 ist auf JVM und Native Image unter macOS ARM64 mit lokalen
-Maven-Snapshots abgenommen. Java-API und CLI unterstützen Rasterformeln
-und JPEG/YCbCr für RGB-Orthofotos. R10 ist die nächste Etappe.
+**Stand** — R9.1 ist auf der JVM unter macOS ARM64 mit lokalem
+Maven-Snapshot abgenommen. Die letzte Native-Abnahme gilt für R9.
+Java-API und CLI unterstützen Rasterformeln sowie den parallelen
+JPEG-Export von RGB-Orthofotos. R10 ist die nächste Etappe.
 R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
@@ -51,6 +52,7 @@ den Katalog. Aircompressor 2.0.3 liest ZSTD und schreibt die Standardstufe.
 | [R7.5](#r75--float32-und-zstd-lesen) | Float32-Predictor beschleunigen, kleine ZSTD-Blöcke direkt dekodieren und Arbeitspuffer wiederverwenden. |
 | [R8](#r8--rasterrechner) | Pixelweise Formeln in Java und CLI. |
 | [R9](#r9--jpeg-und-ycbcr) | JPEG für RGB-Orthofotos lesen und schreiben. |
+| [R9.1](#r91--jpeg-export-auf-der-jvm) | JPEG-Export beschleunigen und mit GDAL vergleichen. |
 | R10 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
 | R11 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
@@ -75,6 +77,16 @@ ausdrücklichen Auftrag.
 
 Interne Masken, LERC, PackBits und ASCII Grid bleiben mögliche spätere
 Erweiterungen ohne Etappenzuteilung.
+
+## R9.1 – JPEG-Export auf der JVM
+
+- Farbkonvertierung, Vorwärtstransformation, Huffman-Kodierung und
+  verlustfreie Zwischenstufen der JPEG-COGs beschleunigen. Die vorhandene
+  parallele Tile-Verarbeitung für den Export über Java und CLI öffnen.
+- Bei gleicher [SWISSIMAGE-Eingabe](implementation-log.md#eingabe-und-messverfahren)
+  mit R9 und GDAL vergleichen. Zeit, Spitzen-RSS, Speicher für die
+  Zwischenstufen, Dateigrösse und Farbfehler messen. Serielle und
+  parallele Ausgaben samt Overviews vergleichen. Nur JVM-Abnahme.
 
 ## R7.5 – Float32 und ZSTD lesen
 

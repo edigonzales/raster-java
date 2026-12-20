@@ -122,11 +122,43 @@ class JpegTest {
         var target = dir.resolve("target.tif");
         Files.writeString(target, "keep");
         try (var reader = RasterReader.open(file)) {
-            assertThrows(IOException.class, () -> RasterWriter.write(target, reader, options(85)));
+            assertThrows(IOException.class, () -> RasterWriter.write(target, reader, options(85), 3));
         }
         assertEquals("keep", Files.readString(target));
         try (var files = Files.list(dir)) {
             assertTrue(files.noneMatch(p -> p.getFileName().toString().startsWith(".raster-")));
+        }
+    }
+
+    @Test
+    void preservesHighFrequenciesAndExtremeDcChangesWithParallelTiles() throws Exception {
+        var input = dir.resolve("pattern.tif");
+        var serial = dir.resolve("serial.tif");
+        var parallel = dir.resolve("parallel.tif");
+        // A checkerboard reaches scan position 63. Adjacent black and white
+        // blocks force the largest DC difference at quality 100.
+        var samples = new RasterSamples(SampleType.UInt8, 65 * 39 * 3);
+        for (int y = 0; y < 39; y++) {
+            for (int x = 0; x < 65; x++) {
+                int pixel = x < 16 ? x / 8 : (x + y) % 2;
+                int offset = (65 * y + x) * 3;
+                Arrays.fill(samples.bytes(), offset, offset + 3, (byte) (255 * pixel));
+            }
+        }
+        RasterWriter.write(input, color(3, OptionalDouble.empty()), RasterWriter.Options.DEFAULT,
+                (x, y, w, h) -> samples);
+        try (var reader = RasterReader.open(input)) {
+            assertThrows(IllegalArgumentException.class, () -> RasterWriter.write(parallel, reader, options(85), 0));
+            assertThrows(IOException.class, () -> RasterWriter.write(input, reader, options(85), 4));
+            for (int quality : new int[]{1, 65, 100}) {
+                RasterWriter.write(serial, reader, options(quality));
+                RasterWriter.write(parallel, reader, options(quality), 4);
+                assertEquals(-1, Files.mismatch(serial, parallel));
+            }
+        }
+        try (var reader = RasterReader.open(parallel)) {
+            var actual = reader.readBands(0, 0, 65, 39);
+            for (int i = 0; i < samples.size(); i++) assertEquals(samples.value(i), actual.value(i), 2);
         }
     }
 

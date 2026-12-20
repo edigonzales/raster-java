@@ -1233,12 +1233,16 @@ def verify_jpeg(root, producers):
                 reject(producer, "JPEG quality", "translate", path, out, "--compression", "jpeg",
                        "--jpeg-quality", 0, "--replace")
                 reject(producer, "--jpeg-quality", "translate", path, out, "--jpeg-quality", 70)
+                reject(producer, "Worker count", "translate", path, out, "--threads", 0, "--replace")
                 sizes = []
-                for quality in [35, 95]:
+                for quality in [35, 65, 95]:
                     run(producer, "translate", path, out, "--compression", "jpeg", "--jpeg-quality", quality,
-                        "--replace")
+                        "--replace", "--threads", 3, "--tile", "32,32")
+                    with gdal.Open(str(out)) as encoded:
+                        # GDAL recognises the quality from the stored quantization tables.
+                        assert encoded.GetMetadataItem("JPEG_QUALITY", "IMAGE_STRUCTURE") == str(quality)
                     sizes.append(out.stat().st_size)
-                assert sizes[0] < sizes[1], sizes
+                assert sizes[0] < sizes[1] < sizes[2], sizes
     print("JPEG: RGB/YCbCr, GDAL tables 0-3 over HTTP, quality, COG colour and edges at every level")
 
 

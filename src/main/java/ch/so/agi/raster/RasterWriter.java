@@ -157,8 +157,25 @@ public final class RasterWriter {
      * @throws IOException for source, encoding or atomic publication failures
      */
     public static void write(Path target, RasterSource source, Options options) throws IOException {
+        write(target, source, options, 1);
+    }
+
+    /**
+     * Reads and encodes independent tiles concurrently, publishing them in row order.
+     * Each worker needs a tile, its input buffers and its own encoder. The caller
+     * keeps all readers open and stable until the write completes.
+     * @param target output file in an existing directory
+     * @param source reader or derived view supporting independent window reads
+     * @param options output encoding and replacement policy
+     * @param workers positive maximum parallelism, capped at available processors
+     * @throws IllegalArgumentException for invalid parallelism, output settings or raster layout
+     * @throws IOException for source, encoding or atomic publication failures
+     */
+    public static void write(Path target, RasterSource source, Options options, int workers) throws IOException {
+        if (workers < 1) throw new IllegalArgumentException("Worker count must be positive");
         var inputs = source.readers().stream().map(RasterReader::localSource).filter(Objects::nonNull).toList();
-        write(target, source.metadata(), options, source::readBands, inputs, 1, null);
+        write(target, source.metadata(), options, source::readBands, inputs,
+                Math.min(workers, Runtime.getRuntime().availableProcessors()), null);
     }
 
     /**
@@ -384,13 +401,13 @@ public final class RasterWriter {
         return samples;
     }
 
-    /** Compressed temporary TIFF levels, following Hop CogOutput and OverviewPyramid. */
+    /** Temporary TIFF levels, following Hop CogOutput and OverviewPyramid. */
     private static long writeOverviews(FileChannel output, TiffLayout finalLayout, List<TiffLayout.Shape> shapes,
             RasterMetadata metadata, Options options, Tiles source, Encoders encoders, Path parent)
             throws IOException {
         // Build the pyramid losslessly. Encode each JPEG level only once, in final COG order.
         boolean jpeg = options.compression == TiffCompression.JPEG;
-        var temporary = jpeg ? new Options(Container.BIGTIFF, false, TiffCompression.DEFLATE, 1,
+        var temporary = jpeg ? new Options(Container.BIGTIFF, false, TiffCompression.NONE, 1,
                 options.tileWidth, options.tileHeight, options.overview, false) : options;
         try (var stores = new OverviewStores();
                 var lossless = jpeg ? new Encoders(encoders.workers, encoders.tileBytes,

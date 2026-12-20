@@ -245,7 +245,7 @@ final class JpegDecoder {
             int index = Jpeg.ZIGZAG[k++];
             if (code != 240) block[index] = amplitude(code & 15) * quant[index];
         }
-        Jpeg.transform(block, scratch, true);
+        Jpeg.inverse(block, scratch);
         for (int i = 0; i < 64; i++) plane[offset + i / 8 * stride + i % 8] = clamp(128 + block[i]);
     }
 

@@ -176,8 +176,14 @@ Für ein RGB-Orthofoto mit drei UInt8-Bändern ohne NoData und ohne
 Alphakanal kannst du ein JPEG-komprimiertes COG schreiben.
 
 ```sh
-./bin/raster translate ortho.tif ortho-cog.tif --cog --compression jpeg --jpeg-quality 85
+./bin/raster translate ortho.tif ortho-cog.tif --cog --compression jpeg --jpeg-quality 85 --threads 4
 ```
+
+Mit `--threads 4` liest und komprimiert `translate` bis zu vier Tiles
+gleichzeitig. Die Anzahl ist auf die verfügbaren Prozessoren begrenzt.
+Ohne diese Option arbeitet `translate` seriell. Jeder zusätzliche Worker
+braucht eigene Puffer. JPEG-COGs benötigen im Zielverzeichnis Platz für
+unkomprimierte Übersichtsbilder.
 
 Der Writer speichert die Helligkeit in voller Auflösung und die beiden
 Farbkomponenten je 2×2-Pixel-Gruppe (YCbCr 4:2:0). **JPEG ist auch bei

@@ -23,7 +23,7 @@ final class RasterCli {
               raster stats <file-or-url> --window <column>,<row>,<width>,<height> [--band <index>] [--overview <index>]
               raster crs <EPSG-code> [--catalog <file>]
               raster compare-crs <file> --wkt <file> [--catalog <file>]
-              raster translate <file-or-url> <output> [--cog] [--replace] [--format auto|classic|bigtiff]
+              raster translate <file-or-url> <output> [--threads <count>] [--cog] [--replace] [--format auto|classic|bigtiff]
                 [--compression none|deflate|lzw|zstd|jpeg] [--predictor 1|2|3] [--tile <width>,<height>]
                 [--zstd-level 1|2|3] [--jpeg-quality 1..100] [--overview nearest|average]
               raster sample-world <file-or-url> --xy <x>,<y> [--band <index>] [--wkt <file>]
@@ -114,7 +114,7 @@ final class RasterCli {
                 require(args.length >= 3);
                 var options = writeOptions(args, 3);
                 try (var reader = open(args[1])) {
-                    RasterWriter.write(Path.of(args[2]), reader, options);
+                    RasterWriter.write(Path.of(args[2]), reader, options.writer(), options.workers());
                 }
                 yield "written=" + args[2];
             }
@@ -160,7 +160,7 @@ final class RasterCli {
     private static String clip(String[] args) throws IOException {
         require(args.length >= 5);
         String[] parts = parts(args[4], 4);
-        var options = writeOptions(args, 5);
+        var options = writeOptions(args, 5).writer();
         try (var reader = open(args[1])) {
             var result = switch (args[3]) {
                 case "--window" -> RasterOperations.clip(reader, new RasterGrid.Window(
@@ -199,7 +199,7 @@ final class RasterCli {
                 require(!inputs.containsKey(name));
                 inputs.put(name, open(args[i].substring(split + 1)));
             }
-            RasterOperations.calc(args[2], inputs).write(Path.of(args[1]), writeOptions(args, i));
+            RasterOperations.calc(args[2], inputs).write(Path.of(args[1]), writeOptions(args, i).writer());
         }
         return "written=" + args[1];
     }
@@ -209,21 +209,8 @@ final class RasterCli {
         while (end < args.length && !args[end].startsWith("--")) end++;
         require(end > 2);
         var inputs = Arrays.stream(args, 2, end).map(Path::of).toList();
-        int workers = RasterOperations.DEFAULT_WORKERS;
-        OptionalDouble noData = OptionalDouble.empty();
-        var writer = new java.util.ArrayList<String>();
-        var seen = new HashSet<String>();
-        for (int i = end; i < args.length; i++) {
-            String flag = args[i];
-            if (flag.equals("--nodata") || flag.equals("--threads")) {
-                require(seen.add(flag) && ++i < args.length);
-                if (flag.equals("--threads")) workers = Integer.parseInt(args[i]);
-                else noData = noData(args[i]);
-            } else {
-                writer.add(flag);
-            }
-        }
-        RasterOperations.mosaic(inputs, Path.of(args[1]), writeOptions(writer.toArray(String[]::new), 0), noData, workers);
+        var options = writeOptions(args, end);
+        RasterOperations.mosaic(inputs, Path.of(args[1]), options.writer(), options.noData(), options.workers());
         return "written=" + args[1];
     }
 
@@ -241,7 +228,7 @@ final class RasterCli {
             noData = noData(args[options + 1]);
             options += 2;
         }
-        var writer = writeOptions(args, options);
+        var writer = writeOptions(args, options).writer();
         var output = Path.of(args[3]);
         try (var reader = open(args[1]); var grid = open(args[2])) {
             RasterWriter.checkAlias(output, grid.localSource());
@@ -257,7 +244,12 @@ final class RasterCli {
         return parts;
     }
 
-    private static RasterWriter.Options writeOptions(String[] args, int start) {
+    private record WriteOptions(RasterWriter.Options writer, int workers, OptionalDouble noData) {}
+
+    private static WriteOptions writeOptions(String[] args, int start) {
+        boolean mosaic = args[0].equals("mosaic");
+        int workers = mosaic ? RasterOperations.DEFAULT_WORKERS : 1;
+        OptionalDouble noData = OptionalDouble.empty();
         var options = RasterWriter.Options.DEFAULT;
         var container = options.container();
         var compression = options.compression();
@@ -281,6 +273,14 @@ final class RasterCli {
             require(++i < args.length);
             String value = args[i];
             switch (flag) {
+                case "--threads" -> {
+                    require(mosaic || args[0].equals("translate"));
+                    workers = Integer.parseInt(value);
+                }
+                case "--nodata" -> {
+                    require(mosaic);
+                    noData = noData(value);
+                }
                 case "--format" -> container = RasterWriter.Container.valueOf(value.toUpperCase(Locale.ROOT));
                 case "--compression" -> compression = TiffCompression.valueOf(value.toUpperCase(Locale.ROOT));
                 case "--jpeg-quality" -> jpegQuality = Integer.parseInt(value);
@@ -303,9 +303,10 @@ final class RasterCli {
         if (compression != TiffCompression.JPEG && seen.contains("--jpeg-quality")) {
             throw new IllegalArgumentException("--jpeg-quality requires --compression jpeg");
         }
-        return new RasterWriter.Options(container, cog, compression, predictor, width, height, overview, replace,
+        var writer = new RasterWriter.Options(container, cog, compression, predictor, width, height, overview, replace,
                 compression == TiffCompression.ZSTD ? zstdLevel : 0,
                 compression == TiffCompression.JPEG ? jpegQuality : 0);
+        return new WriteOptions(writer, workers, noData);
     }
 
     private static CrsCatalog catalogue(String[] args, int start) throws IOException {

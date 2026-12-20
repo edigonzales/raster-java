@@ -199,6 +199,14 @@ die Tiles zeilenweise an. Für COGs mit Overviews liest der Writer vorher die
 gleichen Werte in 2×2-Tile-Gruppen für die erste Overview. Die Quelle muss
 in beiden Durchläufen dieselben Werte liefern.
 
+Für einen Reader oder eine berechnete Sicht kann
+`RasterWriter.write(target, source, options, workers)` mehrere Tiles
+gleichzeitig lesen und kodieren. Die positive Anzahl ist auf die
+verfügbaren Prozessoren begrenzt. Pro Worker fallen Ein- und Ausgabepuffer
+sowie ein Encoder an. Alle Quellen bis zur Rückkehr offen und unverändert
+halten. Der Writer schreibt die Tiles in Zeilenfolge. Ohne Worker-Angabe
+und bei der Callback-Variante mit `RasterMetadata` bleibt der Export seriell.
+
 Standard sind gekacheltes TIFF, automatische Containerwahl, DEFLATE,
 Predictor 1 und 256×256 Pixel pro Tile. Der Writer speichert Little
 Endian mit pixelweisen Bandblöcken und füllt Rand-Tiles mit Nullen
@@ -240,7 +248,7 @@ die für die gewählte Publikation erforderliche Operation unterstützen.
 try (var rgb = RasterReader.open(Path.of("ortho.tif"))) {
     var options = new RasterWriter.Options(RasterWriter.Container.AUTO, true,
             TiffCompression.JPEG, 1, 256, 256, RasterWriter.Overview.NEAREST, false, 0, 85);
-    RasterWriter.write(Path.of("ortho-cog.tif"), rgb, options);
+    RasterWriter.write(Path.of("ortho-cog.tif"), rgb, options, 4);
 }
 ```
 
@@ -260,8 +268,11 @@ try (var rgb = RasterReader.open(Path.of("ortho.tif"))) {
   Die Konstruktoren mit acht und neun Argumenten wählen bei JPEG Qualität
   85, das zehnte Argument `jpegQuality` erlaubt 1 bis 100 und verlangt bei
   anderen Codecs 0. Auch Qualität 100 ist verlustbehaftet. JPEG-COGs
-  berechnen alle Nearest-Overviews aus verlustfreien Zwischenstufen mit
-  DEFLATE. Jede Stufe wird genau einmal mit JPEG kodiert.
+  berechnen alle Nearest-Overviews aus unkomprimierten Zwischenstufen.
+  Pro temporärem Tile fallen drei Bytes je Pixel einschliesslich
+  Randauffüllung plus TIFF-Verwaltung an. Jede Stufe wird genau einmal
+  mit JPEG kodiert. Gegenüber R9 ändern die ganzzahlige Rundung und
+  die korrigierte Helligkeitstabelle die erzeugten JPEG-Daten.
 
 ### ZSTD-Stufen
 

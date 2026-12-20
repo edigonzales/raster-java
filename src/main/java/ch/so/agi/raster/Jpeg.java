@@ -2,7 +2,7 @@ package ch.so.agi.raster;
 
 import java.io.IOException;
 
-/** Shared baseline DCT and canonical Huffman coding, ITU-T T.81 (1992), annexes A, C and F. */
+/** Inverse DCT and shared canonical Huffman coding, ITU-T T.81 (1992), annexes A, C and F. */
 final class Jpeg {
     private Jpeg() {}
 
@@ -13,30 +13,28 @@ final class Jpeg {
         58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
     };
 
-    private static final double[] FORWARD = new double[64];
     private static final double[] INVERSE = new double[64];
 
     static {
         for (int u = 0; u < 8; u++) {
             for (int x = 0; x < 8; x++) {
                 double scale = u == 0 ? Math.sqrt(0.125) : 0.5;
-                FORWARD[u * 8 + x] = INVERSE[x * 8 + u] = scale * Math.cos((2 * x + 1) * u * Math.PI / 16);
+                INVERSE[x * 8 + u] = scale * Math.cos((2 * x + 1) * u * Math.PI / 16);
             }
         }
     }
 
-    static void transform(double[] block, double[] scratch, boolean inverse) {
-        double[] matrix = inverse ? INVERSE : FORWARD;
-        pass(matrix, block, scratch);
-        pass(matrix, scratch, block);
+    static void inverse(double[] block, double[] scratch) {
+        pass(block, scratch);
+        pass(scratch, block);
     }
 
     // Transform each row and transpose, so the second pass covers the other axis.
-    private static void pass(double[] m, double[] in, double[] out) {
+    private static void pass(double[] in, double[] out) {
         for (int row = 0; row < 64; row += 8) {
             for (int i = 0; i < 64; i += 8) {
                 double sum = 0;
-                for (int j = 0; j < 8; j++) sum += m[i + j] * in[row + j];
+                for (int j = 0; j < 8; j++) sum += INVERSE[i + j] * in[row + j];
                 out[i + row / 8] = sum;
             }
         }

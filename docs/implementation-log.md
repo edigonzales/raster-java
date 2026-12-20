@@ -3673,3 +3673,213 @@ Messprogramme ausserhalb des Projekts, temporäre Raster entfernt.
 `python3 /tmp/r7-mosaic/docs.py`, `git diff --check` und
 `git diff --cached --check` bestanden. Reines Performance-Experiment
 mit den bestehenden R9-Binaries, kein Neubau oder Produktänderung.
+
+## R9.1 – JPEG-Export auf der JVM (20.12.2026)
+
+`codex/r91-jpeg-jvm` ab `a393aeb` mit sauberem Index und Arbeitsbaum.
+Installierte R9-Distribution vor dem Build in ein temporäres
+Messverzeichnis kopiert. Nur JVM gemäss Auftrag, keine Native-Abnahme
+oder Änderungen an Verbraucherprojekten.
+
+### Profil und Quellen
+
+- R9 mit `java -Xmx32m -XX:StartFlightRecording=filename=tif.jfr,settings=profile -cp 'old/lib/*' ch.so.agi.raster.RasterCli translate rgb.tif old-tif.tif --compression jpeg`
+  und entsprechend mit `--cog`. Bei `jfr print --events jdk.ExecutionSample --stack-depth 1`
+  entfielen im ersten Lauf 113 Stichproben auf `JpegEncoder.put` und
+  48 auf die Matrixmultiplikation `Jpeg.pass`. Stichproben liefern
+  Hinweise auf häufig ausgeführten Code, keine exakten Zeitanteile.
+- `otool -arch arm64 -L` auf GDAL und libtiff aus QGIS zeigt die Bindung
+  an libjpeg. `strings` identifiziert libjpeg-turbo 3.2.0.
+  [ARM64-Neon](https://libjpeg-turbo.org/About/SIMDCoverage) beschleunigt
+  u. a. Farbkonvertierung, Unterabtastung, ganzzahlige DCT und
+  Quantisierung. Den Effekt mit
+  [JSIMD_FORCENONE=1](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/main/simd/README.md)
+  separat gemessen.
+- [GDAL GTiff](https://gdal.org/en/stable/drivers/raster/gtiff.html)
+  und [libtiff](https://github.com/OSGeo/gdal/blob/master/frmts/gtiff/libtiff/tif_jpeg.c)
+  unterscheiden optimierte Huffman-Tabellen pro Tile (Modus 1) und
+  gemeinsame Standardtabellen (Modus 3). Der
+  [Vergleich der Helligkeitstabelle](https://github.com/libjpeg-turbo/libjpeg-turbo/blob/main/src/jcparam.c)
+  erklärt den R9-Befund bei Q65. Basiswert bei Index 35 von 58 auf 56
+  korrigiert.
+- Aus der [1BRC-Lösung von Würthinger und Mitautoren](https://github.com/gunnarmorling/1brc/blob/main/src/main/java/dev/morling/onebrc/CalculateAverage_thomaswue.java)
+  sind unabhängige Arbeitspakete und die Suche per Bitmaske nützlich.
+  Im JPEG-Encoder repräsentiert ein `long` die Positionen der nach
+  Quantisierung verbleibenden AC-Koeffizienten. `numberOfTrailingZeros`
+  überspringt ganze Nullfolgen. Kein fremder Quellcode übernommen,
+  keine neuen Bibliotheken, kein zusätzlicher Unsafe-Zugriff.
+
+### Umsetzung
+
+- RGB-Differenzen zum Grünkanal in Festkomma umrechnen. Beim Mitteln
+  von 2×2-Farbgruppen die Rundung bei Gleichstand abwechseln. DCT-II
+  aus symmetrischen Summen und Differenzen der acht Eingaben berechnen.
+  Gewichte aus der Kosinusdefinition mit 13 Nachkommabits. Nach den
+  Zeilen bleiben zwei Nachkommabits, nach den Spalten übernimmt die
+  Quantisierung den Faktor acht. Der Decoder behält seine bisherige
+  inverse Transformation.
+- Huffman-Code und Zusatzbits gemeinsam anhängen, in Gruppen von
+  32 Bit ausgeben und nach jedem 0xff ein Nullbyte einfügen.
+  Vorversuche mit `javac` gegen die installierten R9-JARs und
+  `java -Xmx32m … Warm` auf der ganzen Kachel. Die Variante mit
+  direktem Maskenaufbau in Array-Reihenfolge und RGB-Differenzen
+  erreichte rund 0,82 s warm. Ein zusätzlicher Worttest auf 0xff
+  entfiel. Alle drei Varianten produzierten bytegleiche Q85-Dateien.
+- Der bestehende Writer für Mosaike begrenzt die gleichzeitig aktiven
+  Tiles und schreibt ihre Daten in Reihenfolge. Er steht nun auch
+  `RasterWriter.write(target, source, options, workers)` und
+  `translate --threads N` zur Verfügung. Standard bleibt ein Worker.
+  Der gemeinsame CLI-Parser verarbeitet Worker und Mosaik-NoData
+  zusammen mit den Schreiboptionen. Callbacks bleiben seriell.
+- JPEG-COGs legen die verlustfreien Zwischenstufen unkomprimiert an.
+  Das vermeidet DEFLATE und zweimaliges Dekomprimieren der meisten
+  Stufen. Die fertige Datei enthält weiterhin nur JPEG-Bilder.
+
+### Vergleich auf SWISSIMAGE
+
+Gleiche [Kachel, Hardware, JVM, GDAL und Befehle wie beim R9-Vergleich](#eingabe-und-messverfahren).
+Download und SHA-256 erneut bestätigt. Identische unkomprimierte Eingabe,
+256×256, YCbCr 4:2:0, Q85. `python3 bench.py prep`, `gdalpython check91.py`,
+`python3 bench.py timed`, erneuter GDAL-Abgleich. Warmer Dateicache,
+ein Vorlauf je Fall und sieben neue CLI-Prozesse je Variante in
+rotierender Reihenfolge ohne parallele Builds, Tests oder Benchmarks.
+Median und Spannweite der Wandzeit, Durchsatz im Hauptbild, Median
+und Maximum des Spitzen-RSS laut `/usr/bin/time -l`. «Klein» setzt
+`-Xmx32m` bzw. `GDAL_CACHEMAX=16`, sonst Standardheap und -cache.
+M3 verwendet `-co JPEGTABLESMODE=3`.
+
+| Export | Median s | Min.–Max. s | MPixel/s | RSS MiB | Datei MiB |
+|---|---:|---:|---:|---:|---:|
+| TIFF R9 | 2,338 | 2,328–2,377 | 42,8 | 306,6/308,1 | 26,51 |
+| TIFF R9.1 ×1 | 1,027 | 1,010–1,049 | 97,4 | 309,1/311,0 | 26,57 |
+| TIFF R9.1 ×4 | 0,514 | 0,499–0,522 | 194,6 | 307,6/311,0 | 26,57 |
+| TIFF GDAL | 0,779 | 0,770–0,790 | 128,3 | 346,7/346,9 | 26,19 |
+| TIFF GDAL ×4 | 0,277 | 0,262–0,287 | 360,7 | 352,5/352,9 | 26,19 |
+| TIFF R9 klein | 2,334 | 2,321–2,372 | 42,8 | 96,8/98,8 | 26,51 |
+| TIFF R9.1 ×1 klein | 0,974 | 0,962–0,997 | 102,6 | 100,9/103,7 | 26,57 |
+| TIFF R9.1 ×4 klein | 0,504 | 0,490–0,666 | 198,4 | 100,1/104,0 | 26,57 |
+| TIFF GDAL klein | 0,755 | 0,751–0,776 | 132,5 | 58,6/58,8 | 26,19 |
+| TIFF GDAL M3 | 0,430 | 0,429–0,467 | 232,5 | 346,5/346,7 | 26,57 |
+| TIFF GDAL M3 ohne SIMD | 0,669 | 0,666–0,712 | 149,4 | 346,7/346,8 | 26,57 |
+| COG R9 | 6,024 | 5,998–6,143 | 16,6 | 311,5/312,4 | 38,25 |
+| COG R9.1 ×1 | 1,697 | 1,688–1,707 | 58,9 | 299,1/299,8 | 38,34 |
+| COG R9.1 ×4 | 0,988 | 0,974–0,997 | 101,2 | 303,3/304,3 | 38,34 |
+| COG GDAL | 1,630 | 1,624–1,704 | 61,3 | 471,9/485,5 | 37,79 |
+| COG GDAL ×4 | 0,679 | 0,646–0,702 | 147,2 | 535,5/543,8 | 37,79 |
+
+Ein Worker beschleunigt den Export gegenüber R9 um den Faktor 2,28
+beim GeoTIFF und 3,55 beim COG. Gegenüber GDAL im Standardmodus
+braucht R9.1 seriell 32 % bzw. 4 % mehr Zeit. Für den Vergleich mit
+gleichen Tabellen ist GDAL M3 massgeblich. Hier braucht die JVM mit
+einem Worker noch das 2,39-Fache der Zeit. Mit deaktiviertem SIMD
+steigt die GDAL-Zeit von 0,430 auf 0,669 s bei bytegleicher Ausgabe.
+Vier Java-Worker sind schneller als GDAL mit einem Thread im Standardmodus, bleiben beim GeoTIFF
+aber hinter dem schnelleren M3 zurück. Der Speicherbedarf der JVM
+sinkt bei begrenztem Heap deutlich, liegt dann aber über dem von
+GDAL mit kleinem Blockcache. Die beiden Grenzen betreffen
+unterschiedliche Speicherbereiche.
+
+Die beiden GDAL-×4-Zeilen stammen aus einer ergänzenden Reihe mit
+`python3 four.py` und `GDAL_NUM_THREADS=4` (ein Vorlauf, sieben
+Messungen je Format, abwechselnd). `CPL_DEBUG=GTiff` meldet hier
+bis zu vier Threads und das Warten auf Kompressionsjobs, passend zum
+[GDAL-Writer](https://github.com/OSGeo/gdal/blob/master/frmts/gtiff/gtiffdataset_write.cpp).
+Bei vier angeforderten Threads benötigt R9.1 das 1,85-Fache der
+GDAL-Zeit beim GeoTIFF und das 1,45-Fache beim COG. Die GDAL-Dateien
+im Vorlauf waren mit denen des Ein-Thread-Laufs bytegleich.
+`gdalpython compare.py` bestätigte die Pixel aller Stufen auch nach
+der Messung.
+
+In einem separaten Lauf erfasste `python3 space.py` alle 5 ms die
+Summe der logischen Längen der temporären Overview-Dateien im
+Zielverzeichnis. Maximum 79,2 MiB für R9, 101,1 MiB für R9.1 mit
+einem und vier Workern, jeweils zusätzlich zur entstehenden Ausgabe.
+Nach Abschluss blieben keine temporären TIFFs zurück. Die beiden
+kleinsten COG-Stufen sind wie bei R9 pro Achse ein Pixel grösser
+als bei GDAL.
+
+### Warme API
+
+[API-Messung aus R9](#wiederholter-export-im-selben-prozess)
+mit denselben Befehlen und Grenzen wiederholt. Drei Vorläufe,
+danach fünf GeoTIFF-Exporte je Prozess. `Parallel.java` verwendet
+die neue Überladung mit vier Workern. RSS umfasst den gesamten
+Prozess, bei GDAL inklusive Python. Heap ist der grösste im GC-Log
+beobachtete belegte Wert. `cmp` bestätigte die jeweils letzte Ausgabe
+gegen die zugehörige CLI.
+
+| API | Median s | Min.–Max. s | MPixel/s | Peak RSS MiB | Heap MiB |
+|---|---:|---:|---:|---:|---:|
+| R9 | 2,220 | 2,212–2,235 | 45,0 | 99,4 | 26,9 |
+| R9.1 ×1 | 0,824 | 0,822–0,825 | 121,4 | 108,7 | 27,1 |
+| R9.1 ×4 | 0,363 | 0,353–0,395 | 275,8 | 105,7 | 27,3 |
+| GDAL | 0,717 | 0,711–0,735 | 139,6 | 85,6 | – |
+
+### Qualität und Dateigrösse
+
+`gdalpython quality91.py` verwendete dieselben
+[Fehlermasse und dieselbe dekodierte JPEG-95-Referenz](#zusätzlicher-verlust-gegenüber-dem-dekodierten-orthofoto)
+wie beim R9-Vergleich. Hauptbild, 300 Millionen RGB-Kanalwerte.
+Q65 und Q95 einmalig für Grösse und Qualität gemessen. Mittlere
+Abweichung und PSNR beziehen sich auf die Eingabe, die letzten
+beiden Spalten auf den direkten Vergleich der Exporte.
+
+| Q | Bytes R9.1 / GDAL | MAE R9.1 / GDAL | PSNR dB R9.1 / GDAL | MAE direkt | Max. direkt |
+|---|---:|---:|---:|---:|---:|
+| 65 | 15’970’784 / 15’619’333 | 5,102 / 5,102 | 31,692 / 31,692 | 0,00466 | 11 |
+| 85 | 27’860’499 / 27’457’948 | 3,778 / 3,778 | 34,370 / 34,370 | 0,00302 | 12 |
+| 95 | 53’882’806 / 52’463’515 | 0,678 / 0,678 | 46,361 / 46,361 | 0,00119 | 6 |
+
+Quantisierungstabellen für alle drei Stufen identisch. Bei Q85
+SSIM 0,92910 bei beiden, P99 je 13, Maximum je 62 gegenüber der
+Eingabe. Raster Java schreibt 1,47 % mehr Bytes als GDAL im
+Standardmodus und 189 Bytes mehr als im Modus 3. R9.1 erzeugt
+etwas grössere Dateien als R9, nähert sich aber bei Q95 dem besseren
+PSNR von GDAL an. Die Werte gelten für diese Kachel und Plattform.
+
+### Prüfung
+
+- `./gradlew test --tests '*JpegTest' --tests '*Mosaic*' installDist`,
+  danach `./gradlew clean check` und
+  `./gradlew installDist javadoc dependencies --configuration runtimeClasspath`
+  mit GraalVM JDK 25.0.4.1.1, lokalem CRS-Java-Snapshot und
+  Aircompressor 2.0.3. Bestehender Unsafe-Hinweis von Aircompressor.
+  100 JVM-Tests bestanden, darunter starke Helligkeitssprünge,
+  Schachbrett, Rand-Tiles, parallele COGs, ungültige Workerzahl,
+  Eingabeschutz und Erhalt der Zieldatei bei Lesefehlern.
+- Nach Vereinfachung des CLI-Parsers Build und vollständige
+  [GDAL-Referenzabnahme](entwicklung.md#referenzabnahme) mit
+  `gdalpython src/test/reference/verify.py`, Java-21-JAR und installierter
+  JVM-CLI wiederholt. JPEG-Fälle mit HTTP, Classic TIFF, BigTIFF, COG,
+  Tabellenmodi, Farbtoleranzen und jedem Overview. GDAL erkennt die
+  angeforderten Stufen 35, 65 und 95. Kein Linux-CI-Lauf.
+- Auf SWISSIMAGE vor und nach den Messungen Grid, CRS, RGB,
+  Sample-Typ, NoData, Masken, Tile-Grösse, Sampling und COG-Struktur
+  geprüft. Alle Overviews gelesen. Ausgaben mit einem und vier Workern
+  bytegleich, identische dekodierte Hauptbilder bei TIFF und COG
+  je Encoder. `javac` und `java` mit dem installierten Klassenpfad auf
+  Java 21 sowie der README-Befehl mit `--threads 4` lieferten dieselbe
+  COG-Datei.
+- `gdalpython edges.py` prüfte parallele COGs mit 1×65, 65×1 und
+  319×257 Pixeln einschliesslich Zufallsfarben und harter Kontraste.
+  Gegen GDAL-Exporte der direkt reduzierten Stufen bei Q65 höchstens
+  20 und bei Q100 höchstens drei Kanalstufen Unterschied. Q1 ist
+  ein Sonderfall. GDAL warnte beim Schreiben und erzeugte SOF1 mit
+  16-Bit-Quantisierungstabellen, Raster Java bleibt bei SOF0 mit
+  8-Bit-Tabellen. Daher bis zu 210 Stufen Abweichung. Für denselben
+  Baseline-Modus bestätigte `gdalpython base.py` mit
+  `cjpeg -quality 1 -baseline` und gleicher Randauffüllung alle
+  245’949 Kanalwerte des 319×257-Hauptbilds exakt.
+
+### Abschluss
+
+Unabhängiger Review von `b19a05a8` ohne relevante Befunde. Zusätzlich
+BigTIFF-COGs aus getrennten LZW-Bändern mit vier Ausgabecodecs
+geprüft. Anschliessender Vereinfachungsreview des gleichen Prüfbaums
+ohne Beanstandungen. Die Writer-Überladung benutzt die vorhandenen
+Encoder und den geordneten Schreibpfad, der CLI-Parser vermeidet eine
+zweite Optionsliste. Beim Abschluss die Rundung des GeoTIFF-Zeitfaktors
+bei vier Workern auf Basis der ungerundeten Mediane berichtigt.
+UTF-8, lokale Links, Anker, Skill-Verweise und Frontmatter mit
+`python3 /tmp/r7-mosaic/docs.py` sowie beide Diff-Prüfungen bestanden.
+R9.1 auf der JVM unter macOS ARM64 abgenommen.
