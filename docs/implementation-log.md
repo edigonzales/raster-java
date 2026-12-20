@@ -4698,7 +4698,7 @@ Anschliessender Vereinfachungsreview am selben Stand ohne Befund.
 Die bestehende Rasterquelle genügt für die verkettete Verarbeitung,
 nur der konkrete Index braucht eine eigene Persistenz. UTF-8, Links und
 Anker, Skills, Frontmatter und beide Diff-Prüfungen bestanden.
-Lokal auf macOS ARM64 abgenommen, Linux-CI ausstehend.
+Lokal auf macOS ARM64 abgenommen.
 
 ## R9.4 – Masken und Sparse TIFF (20.12.2026)
 
@@ -4783,7 +4783,7 @@ Callback ist nur bei selbst berechneten Masken erforderlich. Redaktionellen
 Hinweis zur Integer-Ausnahme auch in der kurzen align-Javadoc nachgezogen,
 `./gradlew javadoc` und `zsh "$D/docs"` für UTF-8, Links, Anker,
 Skill-Verweise, Frontmatter und Whitespace bestanden. macOS ARM64
-lokal abgenommen. Linux-CI ausstehend.
+lokal abgenommen.
 
 ## R9.6 – Nachbarschaftsoperationen (20.12.2026)
 
@@ -4872,7 +4872,7 @@ beiden CLIs bestätigt. Anschliessender Vereinfachungsreview auf
 demselben Stand bestanden. Ein Rechenweg deckt einfache, gewichtete
 und separierbare Summen ab. `zsh "$D/docs"` prüfte UTF-8, Links und
 Anker, Skill-Verweise, Frontmatter und Whitespace. Abnahme lokal
-auf macOS ARM64. Linux-CI ausstehend.
+auf macOS ARM64.
 
 ## R9.8.1 – ZSTD und Export profilieren (20.12.2026)
 
@@ -4998,7 +4998,6 @@ Unabhängiger Review und anschliessender Vereinfachungsreview von
 `94daba5f` ohne offene Befunde. Temporäre Aufrufer für Profiling und Messung genügen.
 `zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
 Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
-Linux-CI ausstehend.
 
 ## R9.8.2 – Wiederkehrende Suchabstände (20.12.2026)
 
@@ -5087,7 +5086,6 @@ Unabhängiger Review und anschliessender Vereinfachungsreview von
 `3377d615` ohne offene Befunde. Die vorhandene Stichprobe und ein zusätzlicher ganzzahliger Zeilenabstand genügen.
 `zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
 Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
-Linux-CI ausstehend.
 
 ## R9.8.3 – Literalkosten und Tabellenwiederverwendung (20.12.2026)
 
@@ -5234,7 +5232,6 @@ Unabhängiger Review und anschliessender Vereinfachungsreview von
 `a9a23917` ohne offene Befunde. Die Periodenprüfung verwendet die vorhandene Hashtabelle.
 `zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
 Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
-Linux-CI ausstehend.
 
 ## R9.8.4 – Automatische Kompression (20.12.2026)
 
@@ -5378,7 +5375,6 @@ Unabhängiger Review und anschliessender Vereinfachungsreview von
 `7178058b` ohne offene Befunde. Die Rangliste verwendet dieselben Encoder und Maskenfunktionen wie der Writer.
 `zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
 Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
-Linux-CI ausstehend.
 
 ## R9.8.5 – Kompressionsprofile (20.12.2026)
 
@@ -5529,4 +5525,31 @@ am Baum `1fed1ed3` ohne offene Befunde. Alle fünf Profile verwenden
 dieselben Stichproben und Encoder. Die CLI übernimmt die Rangliste
 der Java-API. `zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
 Frontmatter und Whitespace. R9.3, R9.4, R9.6 und alle fünf Schritte von
-R9.8 sind lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+R9.8 sind lokal auf macOS ARM64 abgenommen.
+
+## Linux-CI und Snapshot für R9.3, R9.4, R9.6 und R9.8 (20.12.2026)
+
+Nach dem Fast-Forward von `b33806c` auf `27c205c` prüfte
+[GitHub Actions](https://github.com/edigonzales/raster-java/actions/runs/50639132596)
+den gemeinsamen Stand aller acht Commits auf `main`.
+
+Im [Linux-Job](https://github.com/edigonzales/raster-java/actions/runs/50639132596/job/156255096268)
+auf Ubuntu 24.04 x86_64 mit GraalVM 25 liefen
+`./gradlew clean check`, `./gradlew installDist`, `./gradlew nativeCompile`
+und `./gradlew nativeTest` erfolgreich durch. Alle 117 Native-Tests bestanden. Die CI
+prüfte die Laufzeitabhängigkeiten und die native Verlinkung.
+Der GDAL-Vergleich mit `src/test/reference/verify.py` bestand für das
+JAR auf Java 21, die installierte JVM-CLI und die Native-CLI.
+
+Der [Publikationsjob](https://github.com/edigonzales/raster-java/actions/runs/50639132596/job/156258041138)
+veröffentlichte `ch.so.agi:raster-java:0.1.0-SNAPSHOT` auf SOGEO
+mit der Version `0.1.0-20261220.145304-6`. Er prüfte die Maven-Metadaten
+und lud alle sechs Artefakte erneut herunter. Bibliotheks-JAR,
+Quellcode-JAR, Javadoc-JAR, Distributions-ZIP, POM und Gradle-Modulmetadaten
+stimmten bytegenau mit den im Job erzeugten Dateien überein.
+
+### Abschluss der Dokumentationsänderung
+
+Unabhängiger Review und anschliessender Vereinfachungsreview am
+Baum `11bd09e3` ohne offene Befunde. `python3 /tmp/r7-mosaic/docs.py`,
+`git diff --check` und `git diff --cached --check` bestanden.

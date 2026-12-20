@@ -7,7 +7,8 @@ Die Leistungsvergleiche mit GDAL für diese Etappen liefen auf der JVM.
 R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
-Die Veröffentlichung der neuen Stände von CRS Java und Raster Java steht aus.
+Die [Linux-CI mit Snapshot-Publikation](implementation-log.md#linux-ci-und-snapshot-für-r93-r94-r96-und-r98-20122026)
+bestätigte den gemeinsamen Stand `27c205c` auf x86_64.
 R5.1 und R5.2 basieren auf dem Audit von `6f6418d`.
 
 ## Ziel und Grenzen
