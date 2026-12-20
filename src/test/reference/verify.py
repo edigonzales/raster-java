@@ -1301,6 +1301,54 @@ def verify_jpeg(root, producers):
     print("JPEG: RGB/YCbCr, GDAL tables 0-3 over HTTP, quality, COG colour and edges at every level")
 
 
+def verify_focal(root, cli_paths):
+    grid = (2607000, 1, 0, 1229000, 0, -1)
+    path = root / "focal-source.tif"
+    width, height = 271, 33
+    cells = [float(i % 91) if i % 13 else -9999 for i in range(width * height)]
+    mask = bytes(255 if i % 19 else 0 for i in range(len(cells)))
+    with gdal.config_option("GDAL_TIFF_INTERNAL_MASK", "YES"):
+        operation_grid(path, width, height, grid, values=cells, no_data=-9999).Close()
+        with gdal.Open(str(path), gdal.GA_Update) as d:
+            d.CreateMaskBand(gdal.GMF_PER_DATASET)
+            d.GetRasterBand(1).GetMaskBand().WriteRaster(0, 0, width, height, mask)
+
+    def neighbours(x, y, radius):
+        for j in range(max(0, y-radius), min(height, y+radius+1)):
+            for i in range(max(0, x-radius), min(width, x+radius+1)):
+                yield j*width+i, (x-i)**2 + (y-j)**2
+
+    def fill(p):
+        if mask[p] and cells[p] != -9999:
+            return cells[p]
+        pairs = [(cells[q], 1/d2) for q, d2 in neighbours(p % width, p // width, 2)
+                 if mask[q] and cells[q] != -9999 and 0 < d2 <= 4]
+        return math.fsum(v*w for v, w in pairs) / math.fsum(w for _, w in pairs)
+
+    filled = [fill(p) for p in range(len(cells))]
+    expected = []
+    for y in range(height):
+        for x in range(width):
+            row = y*width
+            values = [filled[q] for q, _ in neighbours(x, y, 1)]
+            diff = (filled[row+x+1] if x+1 < width else 0) - (filled[row+x-1] if x else 0)
+            expected.append(math.fsum(values)/len(values) + diff)
+    with serve_ranges(root) as (port, ranges):
+        for i, cli in enumerate(cli_paths):
+            target = root / f"focal-{i}.tif"
+            url = f"http://127.0.0.1:{port}/{path.name}"
+            formula = "focalMean(fillNoData(A,2),1)+convolve(fillNoData(A,2),K)"
+            run(cli, "calc", target, formula, f"A={url}", "--kernel", "K=1,0,-1", "--threads", 4,
+                "--tile", "32,32", "--compression", "zstd", "--predictor", 3, "--cog")
+            with gdal.Open(str(target)) as d:
+                assert d.GetGeoTransform() == grid and d.GetSpatialRef().IsSame(crs(2056))
+                assert math.isnan(d.GetRasterBand(1).GetNoDataValue())
+                actual = struct.unpack(f"={len(cells)}d", d.ReadRaster())
+                assert max(abs(a-b) for a,b in zip(actual, expected)) < 1e-12 and all(map(math.isfinite, actual))
+            reject(cli, "odd kernel", "calc", target, formula, f"A={path}", "--kernel", "K=1,2", "--replace")
+    print("Focal: nested HTTP, masks, IDW, convolution, parallel ZSTD COG checked analytically")
+
+
 def verify_calc(root, producers):
     grid = (2607000, 1, 0, 1229000, 0, -1)
     dom, dtm = root / "dom.tif", root / "dtm.tif"
@@ -1601,6 +1649,7 @@ def main():
         verify_mosaic(root, producers)
         verify_operations(root, cli_paths, args.java21, classpath)
         verify_calc(root, producers)
+        verify_focal(root, cli_paths)
         verify_jpeg(root, producers)
 
 

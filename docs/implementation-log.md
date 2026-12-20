@@ -4784,3 +4784,92 @@ Hinweis zur Integer-Ausnahme auch in der kurzen align-Javadoc nachgezogen,
 `./gradlew javadoc` und `zsh "$D/docs"` für UTF-8, Links, Anker,
 Skill-Verweise, Frontmatter und Whitespace bestanden. macOS ARM64
 lokal abgenommen. Linux-CI ausstehend.
+
+## R9.6 – Nachbarschaftsoperationen (20.12.2026)
+
+`git switch -c codex/r96-focal` ab `edf7ae9` bei sauberem Stand.
+Der bestehende Rasterrechner verarbeitet pro Quelle ein gemeinsames
+erweitertes Fenster und verwirft Zwischenergebnisse nach der Nutzung.
+Maximal eine zusätzliche 256er Arbeitsfläche pro Richtung begrenzt
+den kumulierten Rand. Kein TIFF-spezifischer Aufruf für Filter.
+`RasterOperations.calc` hat eine weitere Überladung für benannte Kerne.
+Bestehende Verbraucher benötigen keine Migration.
+
+### Abnahme und Vergleich
+
+Umgebung wie R9.3. `./gradlew test installDist javadoc`,
+`./gradlew test --tests '*RasterFormulaTest'`, `gdalpython "$D/check96"`
+und `zsh "$D/build" 96` bestanden. Wie R9.4 alle Gradle-Aufrufe für
+Dependencies, clean check, installDist, javadoc, nativeCompile und
+nativeTest. Keine neuen Dependencies, je 110 erfolgreiche Tests.
+`gdalpython -u src/test/reference/verify.py` mit Java-21-JAR und beiden
+CLIs bestand. Für den parallelen ZSTD-COG aus der HTTP-Quelle mit Maske,
+NoData, IDW, Mittelwert und Faltung wichen alle 8’943 Pixel um weniger
+als 1e−12 von der unabhängigen Berechnung ab. Externes `HeightRaster`
+mit `javac --release 21` und `native-image --no-fallback` inklusive
+CRS, ZSTD und paralleler Filterkette lieferte laut `cmp` identische
+Ausgaben. `zsh "$D/example96"` prüfte README-Beispiele und mit beiden
+CLIs einen 2048²-Ausschnitt bei vier Workern, auf der JVM mit 32 MiB.
+
+`gdal.Translate` erzeugte aus dem mit allen 16 swissALTI3D-Kacheln
+abgeglichenen R9.3-Mosaik das Float32-Fenster ab (2048,2048) mit
+2048² gültigen Werten, DEFLATE, Predictor 3, Tiles 256².
+Für den Vergleich fiel die Wahl auf das Minimum. Beim Mittelwert
+zeigte GDAL abweichende Randwerte. GDAL 3.13.3 `raster neighbors`
+mit `kernel=equal`, `size=3`, `method=min` und Float64 mit NaN
+ergab dieselben Werte einschliesslich Rändern. Auf R9.4 dient ein
+spezialisierter externer serieller Tiles-Aufrufer als Vergleich,
+der für diese lückenlosen Daten direkt das Float32-Minimum bildet.
+R9.6 wertet die allgemeine Formel `focalMin(A,1)` aus.
+
+`zsh "$D/perf96"` startete `python3 compare96.py trial96 R94b R96 gd16`.
+Datei öffnen, berechnen und Ausgabe schliessen bzw. publizieren,
+Float64, Tiles 256² unkomprimiert, JVM-Heap 32 MiB, GDAL-Cache 16 MiB
+mit einem Python-Aufruf je Export und ohne explizite Parallelisierung.
+Wie R9.4 je Vorlauf mit GDAL-Vollvergleich, drei Prozesse mit je
+sechs Läufen, kalter erster API-Aufruf und letzte drei warme Aufrufe,
+warmer Dateicache, separate Allokationsmessung und Bytevergleich.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R94b | 1 | 362.1 (358–373) | 299.0 (298–303) | 14.0 | 76.3/76.4 | 57.7 | 33555324 |
+| R96 | 1 | 391.3 (386–400) | 318.9 (317–323) | 13.2 | 77.1/77.6 | 122.1 | 33555324 |
+| gd16 | 1 | 123.5 (122–134) | 114.5 (114–117) | 36.6 | 92.3/92.4 | – | 33555322 |
+| R96 | 4 | 202.0 (197–217) | 121.8 (120–153) | 34.4 | 97.9/99.2 | 126.3 | 33555324 |
+
+Mit vier Workern liegt das warme Minimum knapp hinter GDAL.
+Die seriell ausgewertete Formel braucht rund 7 % länger als der
+spezialisierte Aufrufer. Die zusätzlichen Arrays erhöhen das
+Allokationsvolumen. Der grosse Unterschied zum maximalen RSS
+erklärt sich durch die begrenzte Lebensdauer je Fenster.
+
+### Korrektur nach Review
+
+Unabhängiger Review von `6b802e60` mit reproduziertem Verlust des
+Restwerts bei mehrstufiger Auslöschung in Summe, Mittel und Faltung.
+Vereinfachungsreview am gleichen Stand. Die drei Fälle verwenden jetzt
+die gleiche kompensierte Summe und bei starker Auslöschung eine exakte
+Berechnung. Der separate Summenpfad und das Array mit Einsen entfallen.
+`zsh "$D/build" 96b` wiederholte die Produktprüfung erfolgreich mit
+je 111 Tests. `zsh "$D/recheck96"` bestätigte die Beispiele, die
+externen Filterausgaben und die Korrektur auch mit beiden CLIs.
+Drei Zeilen mit Restwert je 1 ergaben im mittleren 5 × 3-Fenster
+Summe 3 und Mittel 0,2 sowie mit horizontalem Kern je 1.
+`zsh "$D/perf96b"` wiederholte die Messreihe.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R94b | 1 | 358.9 (356–412) | 301.5 (299–303) | 13.9 | 76.5/76.6 | 57.7 | 33555324 |
+| R96b | 1 | 394.7 (386–419) | 320.2 (317–325) | 13.1 | 76.7/77.5 | 122.6 | 33555324 |
+| gd16 | 1 | 124.0 (122–126) | 113.7 (112–115) | 36.9 | 92.3/92.4 | – | 33555322 |
+| R96b | 4 | 197.7 (198–198) | 123.5 (121–131) | 34.0 | 94.1/98.2 | 126.2 | 33555324 |
+
+### Abschluss
+
+Erneuter unabhängiger Review von `d981b2fd` ohne offene Befunde.
+Auslöschung, Gewichtung, Alignment und gemittelte Overviews mit
+beiden CLIs bestätigt. Anschliessender Vereinfachungsreview auf
+demselben Stand bestanden. Ein Rechenweg deckt einfache, gewichtete
+und separierbare Summen ab. `zsh "$D/docs"` prüfte UTF-8, Links und
+Anker, Skill-Verweise, Frontmatter und Whitespace. Abnahme lokal
+auf macOS ARM64. Linux-CI ausstehend.

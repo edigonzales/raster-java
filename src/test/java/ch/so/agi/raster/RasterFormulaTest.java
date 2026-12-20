@@ -86,4 +86,94 @@ class RasterFormulaTest {
             assertThrows(IOException.class, () -> result.readBands(0, 0, 1, 1));
         }
     }
+
+    @Test
+    void focalStatisticsAndInterpolationRespectMaskedCentres() throws Exception {
+        var path = dir.resolve("masked");
+        var data = RasterMetadata.numeric(3, 3, SampleType.Float64, OptionalDouble.of(99),
+                List.of(RasterMetadata.BandMetadata.EMPTY));
+        RasterWriter.write(path, data, RasterWriter.Options.DEFAULT, (x, y, w, h) -> {
+            var samples = new RasterSamples(SampleType.Float64, 9);
+            System.arraycopy(new double[]{1, 2, 3, 4, 99, 6, 7, 8, 200}, 0, samples.doubles(), 0, 9);
+            return samples;
+        }, (x, y, w, h) -> new byte[]{-1, -1, -1, -1, -1, -1, -1, -1, 0});
+        try (var reader = RasterReader.open(path)) {
+            var args = Map.of("A", reader);
+            var expected = Map.of("focalMin", 1., "focalMax", 4., "focalSum", 7., "focalMean", 7. / 3,
+                    "focalRange", 3., "focalMedian", 2., "focalCount", 3., "focalStdDev", Math.sqrt(14.) / 3,
+                    "erode", 1., "dilate", 4.);
+            for (var op : expected.entrySet()) {
+                var result = RasterOperations.calc(op.getKey() + "(A,1)", args).readBands(0, 0, 3, 3).doubles();
+                assertEquals(op.getValue(), result[0], 1e-14, op.getKey());
+                assertTrue(Double.isNaN(result[4]) && Double.isNaN(result[8]));
+            }
+            var fill = RasterOperations.calc("fillNoData(A,2)", args);
+            assertEquals((20 + 5.5) / 5.5, fill.readBands(1, 1, 1, 1).value(0), 1e-14);
+            assertEquals((14 + 2.5) / 2.5, fill.readBands(2, 2, 1, 1).value(0), 1e-14);
+            assertEquals(3, fill.readBands(2, 0, 1, 1).value(0));
+            assertTrue(Double.isNaN(RasterOperations.calc("fillNoData(A/0,1)", args).readBands(0, 0, 1, 1).value(0)));
+            var g = RasterOperations.calc("gaussian(A,1,1)", args);
+            double u = Math.exp(-0.5);
+            assertEquals((1 + 6 * u) / (1 + 2 * u), g.readBands(0, 0, 1, 1).value(0), 1e-14);
+            double[][] kernel = {{1, 0, -1}};
+            var c = RasterOperations.calc("convolve(A,K)", args, Map.of("K", kernel));
+            kernel[0][0] = 13;
+            assertArrayEquals(new double[]{2, 2, -2}, c.readBands(0, 0, 3, 1).doubles());
+            for (String expr : List.of("focalMin(A,0)", "gaussian(A,1,0)", "fillNoData(A,-1)", "erode(A,1.1)",
+                    "focalSum(dilate(A,255),2)", "convolve(A,X)", "focalMean(A,A)")) {
+                assertThrows(IllegalArgumentException.class, () -> RasterOperations.calc(expr, args), expr);
+            }
+            for (double[][] bad : List.of(new double[][]{{1, 2}}, new double[][]{{1}, {2, 3}, {4}},
+                    new double[][]{{Double.NaN}})) {
+                assertThrows(IllegalArgumentException.class, () ->
+                        RasterOperations.calc("convolve(A,K)", args, Map.of("K", bad)));
+            }
+        }
+    }
+
+    @Test
+    void nestedFocalWindowsCrossTileEdgesAndUseIndependentScratch() throws Exception {
+        Path source = dir.resolve("ramp");
+        var data = RasterMetadata.numeric(521, 37, SampleType.Float64, OptionalDouble.empty(),
+                List.of(RasterMetadata.BandMetadata.EMPTY));
+        RasterWriter.write(source, data, RasterWriter.Options.DEFAULT, (x, y, w, h) -> {
+            var tile = new RasterSamples(SampleType.Float64, w * h);
+            for (int i = 0; i < w * h; i++) tile.doubles()[i] = x + i % w + 3 * (y + i / w);
+            return tile;
+        });
+        try (var reader = RasterReader.open(source)) {
+            var view = RasterOperations.calc("focalMean(erode(A,2)+dilate(A,1),3)-focalMedian(A,1)",
+                    Map.of("A", reader));
+            for (int x : new int[]{6, 31, 255, 256, 257, 512}) {
+                assertEquals(x + 26, view.readBands(x, 10, 1, 1).value(0));
+            }
+            var expected = view.readBands(0, 0, 521, 37).doubles();
+            var output = dir.resolve("parallel.tif");
+            var options = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.DEFLATE,
+                    3, 32, 16, RasterWriter.Overview.NEAREST, false);
+            RasterWriter.write(output, view, options, 4);
+            try (var copy = RasterReader.open(output)) {
+                assertArrayEquals(expected, copy.readBands(0, 0, 521, 37).doubles());
+            }
+        }
+    }
+
+    @Test
+    void cancellationInFocalCompensationPreservesSmallRemainders() throws Exception {
+        Path path = dir.resolve("cancellation");
+        var data = RasterMetadata.numeric(5, 1, SampleType.Float64, OptionalDouble.empty(),
+                List.of(RasterMetadata.BandMetadata.EMPTY));
+        RasterWriter.write(path, data, RasterWriter.Options.DEFAULT, (x, y, w, h) -> {
+            var tile = new RasterSamples(SampleType.Float64, 5);
+            System.arraycopy(new double[]{1e40, 1e20, 1, -1e20, -1e40}, 0, tile.doubles(), 0, 5);
+            return tile;
+        });
+        try (var r = RasterReader.open(path)) {
+            var inputs = Map.of("A", r);
+            assertEquals(1, RasterOperations.calc("focalSum(A,2)", inputs).readBands(2, 0, 1, 1).value(0));
+            assertEquals(0.2, RasterOperations.calc("focalMean(A,2)", inputs).readBands(2, 0, 1, 1).value(0));
+            var kernel = Map.of("K", new double[][]{{1, 1, 1, 1, 1}});
+            assertEquals(1, RasterOperations.calc("convolve(A,K)", inputs, kernel).readBands(2, 0, 1, 1).value(0));
+        }
+    }
 }

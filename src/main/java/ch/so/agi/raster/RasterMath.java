@@ -23,50 +23,65 @@ final class RasterMath {
         return mean(values, null, null, count);
     }
 
-    /** Mean of one to four finite values with two finite, positive weight factors per sample. */
+    /** Finite inputs with optional positive weights, separable for bilinear interpolation. */
     static double mean(double[] values, double[] horizontal, double[] vertical, int count) {
         if (count == 1) return values[0];
-        boolean weighted = horizontal != null;
-        double firstWeight = weighted ? horizontal[0] * vertical[0] : 1;
-        double sum = values[0] * firstWeight;
-        double weightCorrection = weighted ? Math.fma(horizontal[0], vertical[0], -firstWeight) : 0;
-        double correction = weighted
-                ? Math.fma(values[0], weightCorrection, Math.fma(values[0], firstWeight, -sum)) : 0;
-        double totalWeight = firstWeight;
+        return accumulate(values, horizontal, vertical, count, true);
+    }
+
+    /** Unnormalised sum, also for signed convolution kernels. */
+    static double sum(double[] values, double[] weights, int count) {
+        return accumulate(values, weights, null, count, false);
+    }
+
+    private static double accumulate(double[] values, double[] horizontal, double[] vertical, int count,
+            boolean normalize) {
+        double sum = 0, correction = 0, residuals = 0;
+        double totalWeight = 0, weightCorrection = 0;
         double min = values[0], max = values[0];
-        boolean underflow = weighted && (firstWeight < Double.MIN_NORMAL
-                || (values[0] != 0 && Math.abs(sum) < Double.MIN_NORMAL));
-        for (int i = 1; i < count; i++) {
-            double value = values[i], weight = weighted ? horizontal[i] * vertical[i] : 1;
+        boolean underflow = false;
+        for (int i = 0; i < count; i++) {
+            double value = values[i];
+            double x = horizontal == null ? 1 : horizontal[i];
+            double y = vertical == null ? 1 : vertical[i];
+            double weight = x * y;
             double term = value * weight;
-            underflow |= weighted && (weight < Double.MIN_NORMAL || (value != 0 && Math.abs(term) < Double.MIN_NORMAL));
             double next = sum + term;
-            correction += Math.abs(sum) >= Math.abs(term) ? (sum - next) + term : (term - next) + sum;
-            double nextWeight = totalWeight + weight;
-            if (weighted) {
-                double remainder = Math.fma(horizontal[i], vertical[i], -weight);
-                correction += Math.fma(value, remainder, Math.fma(value, weight, -term));
-                weightCorrection += (totalWeight >= weight ? (totalWeight - nextWeight) + weight
-                        : (weight - nextWeight) + totalWeight) + remainder;
+            double residual = Math.abs(sum) >= Math.abs(term) ? (sum - next) + term : (term - next) + sum;
+            correction += residual;
+            residuals += Math.abs(residual);
+            if (horizontal != null) {
+                underflow |= x != 0 && y != 0 && (Math.abs(weight) < Double.MIN_NORMAL
+                        || (value != 0 && Math.abs(term) < Double.MIN_NORMAL));
+                double remainder = Math.fma(x, y, -weight);
+                double productError = Math.fma(value, remainder, Math.fma(value, weight, -term));
+                correction += productError;
+                residuals += Math.abs(productError);
+                if (normalize) {
+                    double nextWeight = totalWeight + weight;
+                    weightCorrection += (totalWeight >= weight ? (totalWeight - nextWeight) + weight
+                            : (weight - nextWeight) + totalWeight) + remainder;
+                    totalWeight = nextWeight;
+                }
             }
             sum = next;
-            totalWeight = nextWeight;
             min = Math.min(min, value);
             max = Math.max(max, value);
         }
-        double normalization = totalWeight + weightCorrection;
-        double mean = (sum + correction) / normalization;
-        if (!Double.isFinite(mean) || !Double.isFinite(normalization) || underflow) {
-            // Preserve the mean when an intermediate overflows or loses subnormal contributions.
+        double divisor = horizontal == null ? count : totalWeight + weightCorrection;
+        double result = normalize ? (sum + correction) / divisor : sum + correction;
+        // Severe cancellation can expose rounding even in the compensation term.
+        boolean cancelled = residuals != 0 && Math.abs(sum + correction) <= residuals * count;
+        if (!Double.isFinite(result) || !Double.isFinite(divisor) || underflow || cancelled) {
             BigDecimal exact = BigDecimal.ZERO, weightSum = BigDecimal.ZERO;
             for (int i = 0; i < count; i++) {
-                BigDecimal weight = weighted
-                        ? new BigDecimal(horizontal[i]).multiply(new BigDecimal(vertical[i])) : BigDecimal.ONE;
+                BigDecimal weight = horizontal == null ? BigDecimal.ONE : new BigDecimal(horizontal[i]);
+                if (vertical != null) weight = weight.multiply(new BigDecimal(vertical[i]));
                 exact = exact.add(new BigDecimal(values[i]).multiply(weight));
-                weightSum = weightSum.add(weight);
+                if (normalize) weightSum = weightSum.add(weight);
             }
-            mean = exact.divide(weightSum, MathContext.DECIMAL128).doubleValue();
+            result = normalize ? exact.divide(weightSum, MathContext.DECIMAL128).doubleValue() : exact.doubleValue();
         }
-        return Math.clamp(mean, min, max);
+        return normalize ? Math.clamp(result, min, max) : result;
     }
 }

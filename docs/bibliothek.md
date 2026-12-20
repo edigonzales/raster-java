@@ -460,7 +460,7 @@ try (var dom = RasterReader.open(Path.of("dom.tif"));
 - Berechnet werden Rohwerte in Float64. NoData, NaN und unendliche
   Zwischenwerte propagieren als NaN, auch bei Vergleichen und Logik.
   `nodata()` erzeugt NaN. `if(isNoData(A), B, A)` füllt Lücken aus B.
-  `if` wertet pro Pixel nur den gewählten Zweig aus. Eine ungültige
+  `if` wertet skalar nur den gewählten Zweig aus. Eine ungültige
   Bedingung ergibt NaN. Lesefehler brechen die Operation ab.
 - Abmessungen, Ursprung, Schritte und Pixelkonvention müssen übereinstimmen.
   Für mehrere georeferenzierte Quellen gilt die CRS-Prüfung wie bei
@@ -470,7 +470,58 @@ try (var dom = RasterReader.open(Path.of("dom.tif"));
   Das neue Band übernimmt keine Bandeigenschaften, Höhenreferenz oder Z-Abbildung.
   Halte sämtliche Reader bis zum Ende offen und unverändert. Jedes parallel
   lesbare Fenster benötigt die Bänder jeder Quelle und ein Ergebnisarray.
+  Bei Filtern kommen die unten beschriebenen Arbeitsarrays hinzu.
   Der Writer schützt alle lokalen Eingaben auch bei verketteten Operationen.
+
+## Nachbarschaftsfilter
+
+Die Funktionen sind Teil von `RasterOperations.calc`. Ihr erstes Argument
+darf selbst ein Ausdruck sein. Radius und Sigma sind Konstanten in Pixeln.
+
+```java
+try (var dem = RasterReader.open(Path.of("heights.tif"))) {
+    var smooth = RasterOperations.calc("gaussian(fillNoData(A,2),2,1.0)", Map.of("A", dem));
+    var dx = RasterOperations.calc("convolve(A,K)", Map.of("A", smooth),
+            Map.of("K", new double[][]{{0.5, 0, -0.5}}));
+    RasterWriter.write(Path.of("dx.tif"), dx, RasterWriter.Options.DEFAULT, 4);
+}
+```
+
+| Formel | Bedeutung |
+|---|---|
+| `focalMin(A,r)`, `focalMax(A,r)`, `focalRange(A,r)` | Minimum, Maximum und Differenz der Extreme |
+| `focalSum(A,r)`, `focalCount(A,r)`, `focalMean(A,r)` | Summe, Anzahl und Mittel der gültigen Werte |
+| `focalMedian(A,r)`, `focalStdDev(A,r)` | Median mit Mittel der beiden mittleren Werte bei gerader Anzahl und Standardabweichung der Grundgesamtheit |
+| `erode(A,r)`, `dilate(A,r)` | Grauwert-Erosion und -Dilatation über Minimum und Maximum |
+| `gaussian(A,r,sigma)` | Gaussgewicht exp(−d² / (2 σ²)), normiert über die vorhandenen gültigen Nachbarn, σ positiv und endlich |
+| `convolve(A,K)` | Faltung mit dem um beide Achsen gespiegelten Kern, ohne Normierung |
+| `fillNoData(A,r)` | Ein Durchgang, nur ungültige Zentren, Kreis mit d ≤ r, Gewichte 1/d² |
+
+Fenster sind mit Ausnahme der Lückenfüllung und eigener Kerne quadratisch
+mit Seitenlänge 2r+1. Sie enden am Rasterrand und umfassen das Zentrum.
+Gesperrte Zellen, NoData und nicht endliche Werte tragen nichts bei. Ein
+ungültiges Zentrum bleibt auch bei `focalCount` ungültig. Nur
+`fillNoData` ersetzt es, wenn ursprüngliche gültige Nachbarn vorhanden
+sind. Neu berechnete Werte dienen erst bei einem weiteren expliziten
+Filter als Eingabe. Die Entfernungen beziehen sich auf Pixelkoordinaten
+auch bei unterschiedlich grossen Schritten der Achsen.
+
+Ein Kern besteht aus einer ungeraden Anzahl gleich langer Zeilen mit
+ungerader Spaltenzahl und endlichen Koeffizienten. Die API kopiert ihn
+beim Aufbau. In der CLI steht je Kern ein `--kernel K=...` unmittelbar
+nach den Quellen, vor den Schreiboptionen. Kommas trennen Werte und
+Schrägstriche trennen Zeilen. Alle angegebenen Kerne müssen vorkommen.
+
+Positive ganzzahlige Radien summieren sich entlang jeder Verschachtelung
+auf höchstens 256. Für die Faltung zählt die grössere halbe Ausdehnung
+ohne Zentrum. Damit benötigt eine Arbeitsfläche von höchstens 256 × 256
+Pixeln je Richtung höchstens eine weitere solche Fläche als Rand.
+Jeder Worker hält je Quelle ein erweitertes Fenster, temporäre
+Float64-Arrays für die aktiven Filter und das Ausgabefenster. Mehr
+gleichzeitige Zweige, Bänder, Worker und grössere Radien erhöhen den
+Speicherbedarf. Die Kosten pro Pixel wachsen mit der Fensterfläche,
+beim Median zusätzlich mit dem Sortieraufwand. Filterzweige werden
+fensterweise vor den skalaren Ausdrücken berechnet.
 
 ## Mosaik
 

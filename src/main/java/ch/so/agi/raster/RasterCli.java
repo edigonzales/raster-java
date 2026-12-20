@@ -30,7 +30,7 @@ final class RasterCli {
               raster sample-world <file-or-url> --xy <x>,<y> [--band <index>] [--wkt <file>]
               raster clip <file-or-url> <output> --window <col>,<row>,<width>,<height> [writer options]
               raster clip <file-or-url> <output> --bounds <west>,<south>,<east>,<north> [writer options]
-              raster calc <output> <formula> <name>=<file-or-url>... [writer options]
+              raster calc <output> <formula> <name>=<file-or-url>... [--kernel K=a,b,c/d,e,f/g,h,i] [--threads <count>] [writer options]
               raster mosaic <output> <file>... [--nodata <value>] [--threads <count>] [writer options]
               raster align <file-or-url> <grid-file-or-url> <output> <nearest|bilinear|max>
                 [--nodata <value>] [writer options]
@@ -228,7 +228,19 @@ final class RasterCli {
                 require(!inputs.containsKey(name));
                 inputs.put(name, open(args[i].substring(split + 1)));
             }
-            writeOptions(args, i).write(Path.of(args[1]), RasterOperations.calc(args[2], inputs));
+            var kernels = new TreeMap<String, double[][]>();
+            while (i < args.length && args[i].equals("--kernel")) {
+                require(++i < args.length);
+                String[] pair = args[i++].split("=", 2);
+                require(pair.length == 2 && !kernels.containsKey(pair[0]));
+                String[] rows = pair[1].split("/", -1);
+                double[][] kernel = new double[rows.length][];
+                for (int row = 0; row < rows.length; row++) {
+                    kernel[row] = Arrays.stream(rows[row].split(",", -1)).mapToDouble(Double::parseDouble).toArray();
+                }
+                kernels.put(pair[0], kernel);
+            }
+            writeOptions(args, i).write(Path.of(args[1]), RasterOperations.calc(args[2], inputs, kernels));
         }
         return "written=" + args[1];
     }
@@ -321,7 +333,7 @@ final class RasterCli {
             switch (flag) {
                 case "--mask" -> mask = value;
                 case "--threads" -> {
-                    require(mosaic || args[0].equals("translate"));
+                    require(mosaic || args[0].equals("translate") || args[0].equals("calc"));
                     workers = Integer.parseInt(value);
                 }
                 case "--nodata" -> {

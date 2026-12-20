@@ -31,7 +31,7 @@ public final class RasterOperations {
         MAX
     }
 
-    private static final int READ_SIDE = 256;
+    static final int READ_SIDE = 256;
     static final int DEFAULT_WORKERS = 4;
 
     private RasterOperations() {}
@@ -135,7 +135,12 @@ public final class RasterOperations {
      * {@code if(isNoData(A), B, A)} to substitute values. The first referenced
      * input supplies horizontal georeferencing. No units or height datum are inferred.
      * Keep all readers open and stable. Concurrent reads allocate independent input
-     * windows and one output array per request.
+     * windows and output arrays. The functions focalMin, focalMax, focalRange, focalCount,
+     * focalSum, focalMean, focalMedian, focalStdDev (population), erode, dilate and
+     * fillNoData take an expression and an integer pixel radius. Gaussian smoothing
+     * uses {@code gaussian(A,r,sigma)} with positive sigma in pixels. Neighbourhoods
+     * use independent scratch arrays per worker. See {@link #calc(String, Map, Map)}
+     * for edges, missing values, kernels and the cumulative radius limit.
      * @param expression case-sensitive formula, up to 128 operands and operators combined
      * @param inputs named readers or views, all referenced in the expression
      * @return lazy single-band Float64 view with NaN NoData
@@ -143,7 +148,27 @@ public final class RasterOperations {
      * @throws IOException if loading CRS definitions or constructing GeoKeys fails
      */
     public static Result calc(String expression, Map<String, ? extends RasterSource> inputs) throws IOException {
-        var formula = new RasterFormula(expression, inputs);
+        return calc(expression, inputs, Map.of());
+    }
+
+    /**
+     * Evaluates a formula with named kernels for {@code convolve(A,K)}. Each kernel
+     * is copied, has odd dimensions and finite coefficients, and is flipped on both axes.
+     * Neighbourhoods ignore invalid neighbours and stop at grid edges. Only
+     * {@code fillNoData(A,r)} replaces invalid centres, once, using inverse squared
+     * pixel distance within a circle. The combined radius along any expression
+     * path is at most 256. Concurrent calls own their expanded windows. Keep
+     * all sources open and unchanged, as for {@link #calc(String, Map)}.
+     * @param expression raster formula
+     * @param inputs raster names and open sources
+     * @param kernels named row-major kernels, all referenced
+     * @return lazy single-band Float64 view with NaN NoData
+     * @throws IllegalArgumentException for invalid formulas, kernels, grids, bands or CRS
+     * @throws IOException for CRS resolution errors
+     */
+    public static Result calc(String expression, Map<String, ? extends RasterSource> inputs,
+            Map<String, double[][]> kernels) throws IOException {
+        var formula = new RasterFormula(expression, inputs, kernels);
         var sources = formula.sources();
         var first = sources.getFirst().metadata();
         var catalog = CrsCatalog.load();

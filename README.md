@@ -321,6 +321,17 @@ beginnen bei 0. Ohne Index gilt Band 0. Das Ergebnis hat ein Float64-Band
 mit NaN für ungültige Werte. Die [Formelsprache](docs/bibliothek.md#rasterrechner)
 ist in Java und CLI identisch.
 
+Für [Nachbarschaftsfilter](docs/bibliothek.md#nachbarschaftsfilter)
+liest `calc` über die Kachelgrenzen hinaus. `--threads` begrenzt die
+parallele Ausgabe, standardmässig arbeitet `calc` seriell. Ränder werden
+abgeschnitten und ungültige Zentren bleiben erhalten. `fillNoData`
+füllt erreichbare Lücken in einem Durchgang.
+
+```sh
+./bin/raster calc smooth.tif 'focalMean(fillNoData(A,2),1)' A=heights.tif --threads 4
+./bin/raster calc dx.tif 'convolve(A,K)' A=heights.tif --kernel K=0.5,0,-0.5
+```
+
 ### Gemeinsame Schreiboptionen
 
 Diese Optionen gelten für `translate`, `clip`, `align`, `calc` und `mosaic`.

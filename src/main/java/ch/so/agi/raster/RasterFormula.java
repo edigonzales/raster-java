@@ -1,6 +1,8 @@
 package ch.so.agi.raster;
 
 import java.io.IOException;
+import ch.so.agi.raster.Focal.Kind;
+import static ch.so.agi.raster.RasterOperations.READ_SIDE;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -16,12 +18,28 @@ final class RasterFormula implements RasterWriter.Tiles {
     }
 
     private final List<RasterSource> sources = new ArrayList<>();
+    // The parser emits filters in postorder. Siblings share one expanded read per source.
+    private record Stage(Node input, Focal filter, int firstChild) {}
+    private final List<Stage> stages = new ArrayList<>();
+    private final int[] margins;
+    private final int halo;
     private final Node root;
 
-    RasterFormula(String expression, Map<String, ? extends RasterSource> inputs) {
-        var parser = new Parser(expression, inputs);
+    RasterFormula(String expression, Map<String, ? extends RasterSource> inputs, Map<String, double[][]> kernels) {
+        var parser = new Parser(expression, inputs, kernels);
         root = parser.expression(1, 0);
         if (!parser.token.isEmpty()) throw parser.error("Unexpected token");
+        if (parser.usedKernels.size() != kernels.size()) throw parser.error("Unused kernel");
+        margins = new int[stages.size()];
+        int max = 0;
+        for (int i = stages.size() - 1; i >= 0; i--) {
+            Stage stage = stages.get(i);
+            int margin = margins[i] + stage.filter.radius;
+            if (margin > READ_SIDE) throw parser.error("Combined radius exceeds " + READ_SIDE);
+            max = Math.max(max, margin);
+            for (int j = i - 1; j >= stage.firstChild; j = stages.get(j).firstChild - 1) margins[j] = margin;
+        }
+        halo = max;
         if (sources.isEmpty() || parser.used.size() != inputs.size()) {
             throw new IllegalArgumentException("Formula must reference at least one raster and use every input");
         }
@@ -34,12 +52,60 @@ final class RasterFormula implements RasterWriter.Tiles {
     @Override
     public RasterSamples read(int x, int y, int width, int height) throws IOException {
         int count = new RasterGrid.Window(x, y, width, height).sampleCount(1);
-        var windows = new RasterSamples[sources.size()];
-        for (int i = 0; i < windows.length; i++) windows[i] = sources.get(i).readBands(x, y, width, height);
         var result = new RasterSamples(SampleType.Float64, count);
-        double[] values = result.doubles();
-        for (int i = 0; i < count; i++) values[i] = root.value(windows, i);
+        if (stages.isEmpty()) {
+            var windows = inputs(x, y, width, height);
+            double[] values = result.doubles();
+            for (int i = 0; i < count; i++) values[i] = root.value(windows, i);
+            return result;
+        }
+        for (int row = 0; row < height;) {
+            int h = Math.min(READ_SIDE, height - row);
+            for (int col = 0; col < width;) {
+                int w = Math.min(READ_SIDE, width - col);
+                evaluate(x + col, y + row, w, h, result.doubles(), row * width + col, width);
+                col += w;
+            }
+            row += h;
+        }
         return result;
+    }
+
+    private RasterSamples[] inputs(int x, int y, int width, int height) throws IOException {
+        var windows = new RasterSamples[sources.size() + stages.size()];
+        for (int i = 0; i < sources.size(); i++) windows[i] = sources.get(i).readBands(x, y, width, height);
+        return windows;
+    }
+
+    private void evaluate(int x, int y, int w, int h, double[] target, int offset, int stride) throws IOException {
+        var data = sources.getFirst().metadata();
+        int left = Math.min(halo, x), top = Math.min(halo, y);
+        int width = left + w + Math.min(halo, data.width() - x - w);
+        int height = top + h + Math.min(halo, data.height() - y - h);
+        var windows = inputs(x - left, y - top, width, height);
+        var values = new double[width * height];
+        for (int i = 0; i < stages.size(); i++) {
+            Stage stage = stages.get(i);
+            int margin = margins[i], r = margin + stage.filter.radius;
+            for (int row = Math.max(0, top - r); row < Math.min(height, top + h + r); row++) {
+                for (int col = Math.max(0, left - r); col < Math.min(width, left + w + r); col++) {
+                    int p = row * width + col;
+                    values[p] = stage.input.value(windows, p);
+                }
+            }
+            // Source slots grow from the front, filter results from the back.
+            for (int j = stage.firstChild; j < i; j++) windows[windows.length - 1 - j] = null;
+            var filtered = new RasterSamples(SampleType.Float64, values.length);
+            stage.filter.apply(values, filtered.doubles(), width, height,
+                    Math.max(0, left - margin), Math.max(0, top - margin),
+                    Math.min(width, left + w + margin), Math.min(height, top + h + margin));
+            windows[windows.length - 1 - i] = filtered;
+        }
+        for (int j = 0; j < h; j++) {
+            for (int i = 0; i < w; i++) {
+                target[offset + j * stride + i] = root.value(windows, (top + j) * width + left + i);
+            }
+        }
     }
 
     private static final Pattern TOKEN = Pattern.compile(
@@ -48,12 +114,15 @@ final class RasterFormula implements RasterWriter.Tiles {
     private final class Parser {
         final Map<String, ? extends RasterSource> inputs;
         final java.util.Set<String> used = new java.util.HashSet<>();
+        final Map<String, double[][]> kernels;
+        final java.util.Set<String> usedKernels = new java.util.HashSet<>();
         final Matcher matcher;
         String token;
         int position;
         int nodes;
 
-        Parser(String expression, Map<String, ? extends RasterSource> inputs) {
+        Parser(String expression, Map<String, ? extends RasterSource> inputs, Map<String, double[][]> kernels) {
+            this.kernels = kernels;
             this.inputs = inputs;
             matcher = TOKEN.matcher(expression);
             advance();
@@ -164,7 +233,45 @@ final class RasterFormula implements RasterWriter.Tiles {
                 expect(")");
                 return (w, p) -> Double.NaN;
             }
+            int first = stages.size();
             Node a = expression(1, depth);
+            Kind kind = switch (name) {
+                case "focalMin", "erode" -> Kind.MIN;
+                case "focalMax", "dilate" -> Kind.MAX;
+                case "focalRange" -> Kind.RANGE;
+                case "focalSum" -> Kind.SUM;
+                case "focalMean" -> Kind.MEAN;
+                case "focalMedian" -> Kind.MEDIAN;
+                case "focalCount" -> Kind.COUNT;
+                case "focalStdDev" -> Kind.STDDEV;
+                case "gaussian" -> Kind.GAUSSIAN;
+                case "convolve" -> Kind.CONVOLVE;
+                case "fillNoData" -> Kind.FILL;
+                default -> null;
+            };
+            if (kind != null) {
+                expect(",");
+                Focal filter;
+                if (kind == Kind.CONVOLVE) {
+                    String key = advance();
+                    var coefficients = kernels.get(key);
+                    if (coefficients == null || !key.matches("[A-Za-z_][A-Za-z_0-9]*")) throw error("Unknown kernel");
+                    usedKernels.add(key);
+                    filter = new Focal(coefficients);
+                } else {
+                    int radius = Integer.parseInt(advance());
+                    double sigma = 0;
+                    if (kind == Kind.GAUSSIAN) {
+                        expect(",");
+                        sigma = Double.parseDouble(advance());
+                    }
+                    filter = new Focal(kind, radius, sigma);
+                }
+                expect(")");
+                stages.add(new Stage(a, filter, first));
+                int slot = stages.size();
+                return (w, p) -> w[w.length - slot].doubles()[p];
+            }
             Node result;
             if (name.equals("if")) {
                 expect(",");
