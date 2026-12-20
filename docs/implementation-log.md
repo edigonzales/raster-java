@@ -6160,7 +6160,7 @@ Lokaler Biblios-Build gemäss README mit Version `0.0.1-20261007.115442-55`,
 erfolgreich. Eine lokale Python-Prüfung bestätigte UTF-8, Markdown-Verweise,
 Skill-Frontmatter, interne Sprungziele und 18 bytegleiche Bilder.
 Unabhängiger Review und Vereinfachungsprüfung ohne Befunde. Keine Änderungen
-an Beispielen oder Produktcode. Live-Prüfung steht bis zur Veröffentlichung aus.
+an Beispielen oder Produktcode. Die [Live-Prüfung](#linux-ci-snapshot-und-github-pages-für-das-handbuch-20122026) folgte nach dem Merge.
 
 ## Integration des Handbuchs mit R9.9.6 (20.12.2026)
 
@@ -6192,3 +6192,29 @@ Unabhängiger Review und anschliessender Vereinfachungsreview am Baum
 Gradle-Aufgabe genügen. `python3 "$D/pages/docs.py"` und
 `git diff --cached --check` bestätigten UTF-8, Markdown-Links einschliesslich
 AsciiDoc-Ankern, Skill-Verweise, Frontmatter und Whitespace.
+
+## Linux-CI, Snapshot und GitHub Pages für das Handbuch (20.12.2026)
+
+`git push origin main:main` veröffentlichte den Merge-Commit `e70d7da`.
+Beide GitHub-Workflows für diesen Commit waren erfolgreich.
+
+- [Raster Java CI Nr. 22](https://github.com/edigonzales/raster-java/actions/runs/50653953051)
+  bestätigte unter Linux x86_64 die JVM- und Native-Tests, die
+  Laufzeitabhängigkeiten und den Vergleich des JARs unter Java 21
+  sowie beider CLIs mit GDAL.
+- Der [Snapshot-Job](https://github.com/edigonzales/raster-java/actions/runs/50653953051/job/156305209778)
+  publizierte `ch.so.agi:raster-java:0.1.0-SNAPSHOT` als
+  `0.1.0-20261220.171302-8` bei SOGEO. Die CI verglich alle sechs
+  Artefakte bytegenau mit dem Build. Eine zusätzliche Python-Prüfung
+  über die [Maven-Metadaten](https://jars.sogeo.services/snapshots/ch/so/agi/raster-java/0.1.0-SNAPSHOT/maven-metadata.xml)
+  bestätigte die Dateien. Alle 38 Java-Quellen im Sources-JAR stimmten
+  mit dem Merge-Commit überein.
+- [Raster Java handbook Nr. 1](https://github.com/edigonzales/raster-java/actions/runs/50653953063)
+  baute das Handbuch mit Thoth Biblios und veröffentlichte es auf
+  [GitHub Pages](https://edigonzales.github.io/raster-java/raster/main/).
+  Die Python-Prüfung der Live-Seite fand alle 35 internen Sprungziele.
+  Alle 18 Bilder stimmten bytegenau mit dem Repository überein.
+
+Der unabhängige Review und der anschliessende Vereinfachungsreview
+des Nachtrags am Baum `0fe373cf` ergaben keine offenen Befunde.
+`python3 "$D/pages/docs.py"` und `git diff --cached --check` bestanden.
