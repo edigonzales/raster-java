@@ -489,6 +489,43 @@ COG die Berechnung einer Overview-Kachel in den Speicher passen. Die
 Dateigrösse darf den RAM übersteigen. Für die Ausgabe und temporäre
 Overview-Dateien muss genügend Platz im Zielverzeichnis vorhanden sein.
 
+### Virtuelle Mosaike
+
+`RasterMosaic.open(inputs)` prüft eine Liste lokaler Pfade in aufsteigender
+Priorität. Für eigene Lückenwerte gibt es `open(inputs, outputNoData)`.
+Es gelten die Regeln des physischen Mosaiks. Erst beim Lesen eines Fensters
+müssen sich dortige Lücken und gültige Werte darstellen lassen.
+
+```java
+try (var mosaic = RasterMosaic.open(inputs)) {
+    mosaic.writeIndex(Path.of("gebiet.ridx"), false);
+}
+try (var mosaic = RasterMosaic.open(Path.of("gebiet.ridx"))) {
+    var cut = RasterOperations.clip(mosaic, new RasterGrid.Window(0, 0, 16, 16));
+    RasterWriter.write(Path.of("ausschnitt.tif"), cut, RasterWriter.Options.DEFAULT, 4);
+}
+```
+
+Das Öffnen des Index liest Metadaten, relative Pfade, Fensterausdehnungen
+und die räumliche Reihenfolge. Die Elternknoten des gepackten R-Baums
+entstehen daraus im Speicher. Index und Dateiliste benötigen Speicher
+pro Quelle. Parallele Aufrufe lesen je eine Datei zur Zeit. Der Pool
+behält höchstens einen unbenutzten Reader je verfügbarem Prozessor.
+Schliesse das Mosaik nach allen Zugriffen, auch über abgeleitete Sichten.
+Das Schliessen einer berechneten Sicht schliesst keine ihrer Quellen.
+
+Verwende nur vertrauenswürdige lokale Indizes. Verweise auf Dateien und Verzeichnisse werden beim Erstellen über reale Pfade aufgelöst. Die Pfade können auch
+ausserhalb des Indexverzeichnisses liegen. Grösse und Änderungszeit
+werden bei jedem Zugriff auf die jeweilige Quelle geprüft. Ein Austausch
+mit identischer Grösse und Zeit kann unbemerkt bleiben. Halte alle
+Dateien stabil und erstelle den Index nach Änderungen neu. Das Format
+RIDX Version 1 verwendet pro Pfad und Textfeld höchstens 65’535 Bytes
+Modified UTF-8. Schreibfehler lassen das Ziel unverändert.
+
+`RasterSource` erlaubt jetzt auch `RasterMosaic`. Ergänze erschöpfende
+Typ-Switches entsprechend. Die beiden `sample`-Methoden akzeptieren
+`RasterSource` und benötigen beim Wechsel vom alten JAR eine Neukompilierung.
+
 ## Koordinatenreferenzsysteme
 
 Der optionale `CrsCatalog` enthält EPSG:2056, 21781, 4326, 3857, 25832,

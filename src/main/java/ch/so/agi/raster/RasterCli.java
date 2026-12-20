@@ -18,6 +18,7 @@ import java.util.TreeMap;
 final class RasterCli {
     private static final String USAGE = """
             Usage:
+              raster index <directory> <output.ridx> [--replace]
               raster info <file-or-url> [--overview <index>]
               raster sample <file-or-url> --col <column> --row <row> [--band <index>] [--overview <index>]
               raster stats <file-or-url> --window <column>,<row>,<width>,<height> [--band <index>] [--overview <index>]
@@ -62,9 +63,31 @@ final class RasterCli {
                     .orElse("epsg=unknown");
         }
         return switch (args[0]) {
+            case "index" -> {
+                require(args.length == 3 || args.length == 4 && args[3].equals("--replace"));
+                require(args[2].toLowerCase(Locale.ROOT).endsWith(".ridx"));
+                var root = Path.of(args[1]);
+                require(Files.isDirectory(root));
+                try (var stream = Files.walk(root)) {
+                    var files = stream.filter(Files::isRegularFile).filter(p -> {
+                        var name = p.toString().toLowerCase(Locale.ROOT);
+                        return name.endsWith(".tif") || name.endsWith(".tiff");
+                    }).sorted(java.util.Comparator.comparing(Path::toString)).toList();
+                    try (var mosaic = RasterMosaic.open(files)) {
+                        mosaic.writeIndex(Path.of(args[2]), args.length == 4);
+                    }
+                } catch (java.io.UncheckedIOException e) {
+                    throw e.getCause();
+                }
+                yield "written=" + args[2];
+            }
             case "info" -> {
                 var selection = selection(args, 2, false);
-                try (var reader = open(args[1])) {
+                try (var source = open(args[1])) {
+                    if (!(source instanceof RasterReader reader)) {
+                        require(selection.overview < 0);
+                        yield info(source.metadata(), null);
+                    }
                     if (selection.overview >= 0) {
                         yield info(reader.overviewMetadata(selection.overview), reader.overviewStorage(selection.overview));
                     }
@@ -127,10 +150,11 @@ final class RasterCli {
         };
     }
 
-    private static RasterReader open(String location) throws IOException {
+    private static RasterSource open(String location) throws IOException {
         if (location.regionMatches(true, 0, "http://", 0, 7) || location.regionMatches(true, 0, "https://", 0, 8)) {
             return RasterReader.open(URI.create(location));
         }
+        if (location.toLowerCase(Locale.ROOT).endsWith(".ridx")) return RasterMosaic.open(Path.of(location));
         return RasterReader.open(Path.of(location));
     }
 
@@ -178,7 +202,7 @@ final class RasterCli {
 
     private static String calc(String[] args) throws IOException {
         require(args.length >= 4);
-        var inputs = new TreeMap<String, RasterReader>();
+        var inputs = new TreeMap<String, RasterSource>();
         try (java.io.Closeable readers = () -> {
             IOException failure = null;
             for (var reader : inputs.values()) {
@@ -231,7 +255,7 @@ final class RasterCli {
         var writer = writeOptions(args, options).writer();
         var output = Path.of(args[3]);
         try (var reader = open(args[1]); var grid = open(args[2])) {
-            RasterWriter.checkAlias(output, grid.localSource());
+            for (var input : grid.inputs()) RasterWriter.checkAlias(output, input);
             RasterOperations.align(reader, RasterGrid.from(grid.metadata()), method, CrsCatalog.load(), noData)
                     .write(output, writer);
             return "written=" + args[3];
@@ -322,9 +346,12 @@ final class RasterCli {
     }
 
     private record Selection(int overview, int band) {
-        RasterSamples read(RasterReader reader, int col, int row, int width, int height) throws IOException {
-            return overview < 0 ? reader.readBand(band, col, row, width, height)
-                    : reader.readOverviewBand(overview, band, col, row, width, height);
+        RasterSamples read(RasterSource source, int col, int row, int width, int height) throws IOException {
+            if (overview < 0) return source.readBand(band, col, row, width, height);
+            if (source instanceof RasterReader reader) {
+                return reader.readOverviewBand(overview, band, col, row, width, height);
+            }
+            throw new IllegalArgumentException("Virtual mosaic has no overviews");
         }
     }
 
@@ -350,15 +377,19 @@ final class RasterCli {
         info.append("size=").append(metadata.width()).append(',').append(metadata.height()).append('\n');
         info.append("bands=").append(metadata.bandCount()).append('\n');
         info.append("sampleType=").append(metadata.sampleType()).append('\n');
-        info.append("byteOrder=").append(storage.byteOrder()).append('\n');
-        info.append("container=").append(storage.bigTiff() ? "BigTIFF" : "Classic TIFF").append('\n');
-        info.append("compression=").append(storage.compression()).append('\n');
-        info.append("predictor=").append(storage.predictor()).append('\n');
-        info.append("planarConfiguration=").append(storage.planarConfiguration()).append('\n');
+        if (storage == null) {
+            info.append("container=Virtual mosaic\n");
+        } else {
+            info.append("byteOrder=").append(storage.byteOrder()).append('\n');
+            info.append("container=").append(storage.bigTiff() ? "BigTIFF" : "Classic TIFF").append('\n');
+            info.append("compression=").append(storage.compression()).append('\n');
+            info.append("predictor=").append(storage.predictor()).append('\n');
+            info.append("planarConfiguration=").append(storage.planarConfiguration()).append('\n');
+            info.append("layout=").append(storage.tiled() ? "tiles" : "strips").append('\n');
+            info.append("block=").append(storage.blockWidth()).append(',').append(storage.blockHeight()).append('\n');
+        }
         info.append("photometricInterpretation=").append(metadata.photometricInterpretation()).append('\n');
         info.append("alpha=").append(metadata.alpha()).append('\n');
-        info.append("layout=").append(storage.tiled() ? "tiles" : "strips").append('\n');
-        info.append("block=").append(storage.blockWidth()).append(',').append(storage.blockHeight()).append('\n');
         info.append("epsg=").append(code(metadata.horizontalEpsg())).append('\n');
         info.append("baseEpsg=").append(code(metadata.geoKeys().baseEpsg())).append('\n');
         info.append("verticalEpsg=").append(code(metadata.geoKeys().verticalEpsg())).append('\n');

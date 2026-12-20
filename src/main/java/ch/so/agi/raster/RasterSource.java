@@ -8,10 +8,31 @@ import java.util.List;
  * concurrently. The caller keeps the original readers open and their contents
  * stable until all reads and writes have completed.
  */
-public abstract sealed class RasterSource permits RasterReader, RasterOperations.Result {
+public abstract sealed class RasterSource implements java.io.Closeable permits RasterReader, RasterMosaic, RasterOperations.Result {
     RasterSource() {}
 
-    abstract List<RasterReader> readers();
+    List<RasterSource> readers() { return List.of(this); }
+    abstract List<LocalTiffSource.Identity> inputs();
+    abstract void checkOpen() throws IOException;
+
+    /** Reads one raw band into fresh storage.
+     * @param band zero-based band
+     * @param column left edge
+     * @param row top edge
+     * @param width window width
+     * @param height window height
+     * @return one band in row order
+     * @throws IOException for source errors
+     */
+    public RasterSamples readBand(int band, int column, int row, int width, int height) throws IOException {
+        int bands = metadata().bandCount();
+        if (band < 0 || band >= bands) throw new IllegalArgumentException("Band index outside raster");
+        var all = readBands(column, row, width, height);
+        if (bands == 1) return all;
+        var values = new RasterSamples(all.type(), all.size() / bands);
+        for (int i = 0; i < values.size(); i++) all.copy(i * bands + band, values, i, 1);
+        return values;
+    }
 
     /** {@return immutable full-resolution metadata, available even after close} */
     public abstract RasterMetadata metadata();

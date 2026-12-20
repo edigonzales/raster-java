@@ -176,7 +176,7 @@ public final class RasterWriter {
      */
     public static void write(Path target, RasterSource source, Options options, int workers) throws IOException {
         if (workers < 1) throw new IllegalArgumentException("Worker count must be positive");
-        var inputs = source.readers().stream().map(RasterReader::localSource).filter(Objects::nonNull).toList();
+        var inputs = source.inputs();
         write(target, source.metadata(), options, tiles(source), inputs,
                 Math.min(workers, Runtime.getRuntime().availableProcessors()), null);
     }
@@ -205,6 +205,7 @@ public final class RasterWriter {
     }
 
     private static TileReader tiles(RasterSource source) {
+        if (source instanceof RasterMosaic mosaic) return mosaic::read;
         if (source instanceof RasterReader reader) {
             return (x, y, w, h, work) -> reader.readBands(x, y, w, h, null, work);
         }

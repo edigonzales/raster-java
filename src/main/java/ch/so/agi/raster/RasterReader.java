@@ -76,8 +76,8 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
     }
 
     @Override
-    List<RasterReader> readers() {
-        return List.of(this);
+    List<LocalTiffSource.Identity> inputs() {
+        return localSource() == null ? List.of() : List.of(localSource());
     }
 
     void checkOpen() throws IOException {

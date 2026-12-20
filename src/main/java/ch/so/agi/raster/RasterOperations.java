@@ -8,13 +8,8 @@ import ch.so.agi.raster.RasterGrid.Bounds;
 import ch.so.agi.raster.RasterGrid.Window;
 import ch.so.agi.crs.CrsCatalog;
 import ch.so.agi.crs.GeoKeys;
-import java.io.Closeable;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
@@ -44,23 +39,33 @@ public final class RasterOperations {
     /** A read-only result backed by the caller's open source readers. */
     public static final class Result extends RasterSource {
         private final RasterMetadata metadata;
-        private final List<RasterReader> readers;
+        private final List<RasterSource> readers;
         private final RasterWriter.Tiles tiles;
 
         private Result(RasterMetadata metadata, RasterSource source, RasterWriter.Tiles tiles) {
             this(metadata, source.readers(), tiles);
         }
 
-        private Result(RasterMetadata metadata, List<RasterReader> readers, RasterWriter.Tiles tiles) {
+        private Result(RasterMetadata metadata, List<RasterSource> readers, RasterWriter.Tiles tiles) {
             this.metadata = metadata;
             this.readers = readers;
             this.tiles = tiles;
         }
 
         @Override
-        List<RasterReader> readers() {
+        List<RasterSource> readers() {
             return readers;
         }
+
+        @Override List<LocalTiffSource.Identity> inputs() {
+            return readers.stream().flatMap(s -> s.inputs().stream()).distinct().toList();
+        }
+
+        @Override void checkOpen() throws IOException {
+            for (var reader : readers) reader.checkOpen();
+        }
+
+        @Override public void close() { /* The caller owns the sources. */ }
 
         @Override
         public RasterMetadata metadata() {
@@ -70,7 +75,7 @@ public final class RasterOperations {
         @Override
         public RasterSamples readBands(int column, int row, int width, int height) throws IOException {
             new Window(column, row, width, height).checkInside(metadata.width(), metadata.height());
-            for (var reader : readers) reader.checkOpen();
+            checkOpen();
             return tiles.read(column, row, width, height);
         }
 
@@ -173,7 +178,7 @@ public final class RasterOperations {
      * @throws IllegalArgumentException for an invalid grid or band
      * @throws IOException if reading the sample fails
      */
-    public static OptionalDouble sample(RasterReader source, int band, double x, double y) throws IOException {
+    public static OptionalDouble sample(RasterSource source, int band, double x, double y) throws IOException {
         var metadata = source.metadata();
         if (band < 0 || band >= metadata.bandCount()) {
             throw new IllegalArgumentException("Band index outside the raster: " + band);
@@ -198,7 +203,7 @@ public final class RasterOperations {
      * @throws IllegalArgumentException for incompatible or unresolved required CRS, invalid grid or band
      * @throws IOException if reading the sample fails
      */
-    public static OptionalDouble sample(RasterReader source, int band, double x, double y,
+    public static OptionalDouble sample(RasterSource source, int band, double x, double y,
             CrsCatalog catalog, String coordinateWkt) throws IOException {
         requireCompatible(catalog.compare(source.metadata().geoKeys(), coordinateWkt));
         return sample(source, band, x, y);
@@ -329,204 +334,13 @@ public final class RasterOperations {
      */
     public static void mosaic(List<Path> inputs, Path target, RasterWriter.Options options,
             OptionalDouble outputNoData, int workers) throws IOException {
-        if (inputs.isEmpty() || workers < 1) {
-            throw new IllegalArgumentException("Mosaic requires input files and positive worker count");
-        }
-        var catalog = CrsCatalog.load();
-        var files = new ArrayList<LocalTiffSource.Identity>();
-        record Extent(int width, int height, double west, double north) {}
-        var extents = new ArrayList<Extent>();
-        RasterMetadata first = null;
-        double west = Double.POSITIVE_INFINITY, north = Double.NEGATIVE_INFINITY;
-        for (Path path : inputs) {
-            RasterWriter.checkInterrupted();
-            try (var reader = RasterReader.open(path)) {
-                var data = reader.metadata();
-                var grid = RasterGrid.from(data);
-                if (first == null) first = data;
-                requireCompatible(catalog.compare(first.geoKeys(), data.geoKeys()));
-                var base = first.geoReference().orElseThrow();
-                var ref = grid.reference();
-                if (base.stepX() != ref.stepX() || base.stepY() != ref.stepY()
-                        || base.scaleZ() != ref.scaleZ() || base.offsetZ() != ref.offsetZ()
-                        || first.rasterType() != data.rasterType() || !sameKeys(first.geoKeys(), data.geoKeys())
-                        || first.sampleType() != data.sampleType() || !first.bands().equals(data.bands())
-                        || first.photometricInterpretation() != data.photometricInterpretation()
-                        || first.alpha() != data.alpha()) {
-                    throw new IllegalArgumentException("Incompatible mosaic grid, GeoKeys or bands: " + path);
-                }
-                if (data.photometricInterpretation() == 2
-                        && !data.noData().equals(sentinel(first, first.sampleType(), outputNoData))) {
-                    throw new IllegalArgumentException("RGB mosaic requires unchanged NoData");
-                }
-                west = Math.min(west, ref.west());
-                north = Math.max(north, ref.north());
-                files.add(reader.localSource());
-                extents.add(new Extent(grid.width(), grid.height(), ref.west(), ref.north()));
-            }
-        }
-        var ref = first.geoReference().orElseThrow();
-        int width = 0, height = 0;
-        var windows = new ArrayList<Window>();
-        for (var extent : extents) {
-            long x = offset(extent.west(), west, ref.stepX());
-            long y = offset(extent.north(), north, ref.stepY());
-            if (x > Integer.MAX_VALUE || y > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException("Mosaic exceeds supported grid dimensions");
-            }
-            var window = new Window((int) x, (int) y, extent.width(), extent.height());
-            width = Math.max(width, window.right());
-            height = Math.max(height, window.bottom());
-            windows.add(window);
-        }
-        var union = new RasterMetadata.GeoReference(west, north, Math.fma(width, ref.stepX(), west),
-                Math.fma(height, ref.stepY(), north), ref.stepX(), ref.stepY(), ref.scaleZ(), ref.offsetZ());
-        var output = first.withGrid(width, height, Optional.of(union), first.sampleType(),
-                sentinel(first, first.sampleType(), outputNoData));
-        RasterGrid.from(output);
-        var mosaic = new Mosaic(files, windows, output);
-        RasterWriter.write(target, output, options, mosaic, files,
+        if (workers < 1) throw new IllegalArgumentException("Mosaic requires a positive worker count");
+        var mosaic = RasterMosaic.open(inputs, outputNoData);
+        RasterWriter.write(target, mosaic.metadata(), options, mosaic::read, mosaic.inputs(),
                 Math.min(workers, Runtime.getRuntime().availableProcessors()), mosaic);
     }
 
-    private static boolean sameKeys(GeoKeys a, GeoKeys b) {
-        return Arrays.equals(a.sortedDirectoryValues(), b.sortedDirectoryValues())
-                && Arrays.equals(a.parameterValues(), b.parameterValues()) && a.asciiValues().equals(b.asciiValues());
-    }
-
-    // Workers borrow one reader at a time. Keep only returned readers and
-    // recycle the oldest one on a miss. The writer joins workers before close.
-    private static final class Mosaic implements RasterWriter.TileReader, Closeable {
-        private final List<LocalTiffSource.Identity> files;
-        private final List<Window> windows;
-        private final RasterMetadata output;
-        private final RasterReader.SharedBlocks cache = new RasterReader.SharedBlocks();
-        private final ArrayDeque<RasterReader> idle = new ArrayDeque<>();
-
-        Mosaic(List<LocalTiffSource.Identity> files, List<Window> windows, RasterMetadata output) {
-            this.files = files;
-            this.windows = windows;
-            this.output = output;
-        }
-
-        private RasterReader acquire(LocalTiffSource.Identity file) throws IOException {
-            RasterReader old;
-            synchronized (idle) {
-                for (var it = idle.iterator(); it.hasNext();) {
-                    var reader = it.next();
-                    if (file.equals(reader.localSource())) {
-                        it.remove();
-                        return reader;
-                    }
-                }
-                old = idle.poll();
-            }
-            if (old != null) old.close();
-            var reader = RasterReader.open(file.path());
-            if (!file.equals(reader.localSource())) {
-                reader.close();
-                throw new IOException("Mosaic input changed: " + file.path());
-            }
-            return reader;
-        }
-
-        @Override public void close() throws IOException {
-            IOException failure = null;
-            for (var reader : idle) {
-                try {
-                    reader.close();
-                } catch (IOException e) {
-                    if (failure == null) failure = e;
-                    else failure.addSuppressed(e);
-                }
-            }
-            idle.clear();
-            if (failure != null) throw failure;
-        }
-
-        private int nextSource(Window tile, int index) {
-            for (; index < windows.size(); index++) {
-                var area = windows.get(index);
-                if (area.column() < tile.right() && area.right() > tile.column()
-                        && area.row() < tile.bottom() && area.bottom() > tile.row()) return index;
-            }
-            return index;
-        }
-
-        @Override public RasterSamples read(int x, int y, int width, int height, RasterReader.ReadBuffers work)
-                throws IOException {
-            var tile = new Window(x, y, width, height);
-            RasterSamples result = null;
-            BitSet filled = null;
-            int bands = output.bandCount();
-            boolean rgb = output.photometricInterpretation() == 2;
-            for (int i = nextSource(tile, 0); i < windows.size(); i = nextSource(tile, i + 1)) {
-                var area = windows.get(i);
-                int left = Math.max(area.column(), x), top = Math.max(area.row(), y);
-                int right = Math.min(area.right(), tile.right()), bottom = Math.min(area.bottom(), tile.bottom());
-                var file = files.get(i);
-                var reader = acquire(file);
-                try {
-                    if (file.fileKey() != null && !file.fileKey().equals(
-                            Files.readAttributes(file.path(), BasicFileAttributes.class).fileKey())) {
-                        throw new IOException("Mosaic input changed: " + file.path());
-                    }
-                    var data = reader.metadata();
-                    var pixels = reader.readBands(left - area.column(), top - area.row(),
-                            right - left, bottom - top, cache, work);
-                    if (result == null) {
-                        if (right - left == width && bottom - top == height
-                                && nextSource(tile, i + 1) == windows.size()) {
-                            normalize(pixels, data);
-                            return pixels;
-                        }
-                        result = samples(output, tile);
-                        filled = new BitSet(result.size());
-                    }
-                    int rowSize = (right - left) * bands;
-                    for (int row = top; row < bottom; row++) {
-                        int in = (row - top) * rowSize;
-                        int out = ((row - y) * width + left - x) * bands;
-                        if (rgb || (!data.sampleType().floatingPoint() && data.noData().isEmpty())) {
-                            pixels.copy(in, result, out, rowSize);
-                            filled.set(out, out + rowSize);
-                        } else {
-                            for (int j = 0; j < rowSize; j++) {
-                                double value = pixels.value(in + j);
-                                if (data.isValidSample(value)) {
-                                    result.putValue(out + j, value);
-                                    filled.set(out + j);
-                                }
-                            }
-                        }
-                    }
-                } finally {
-                    synchronized (idle) {
-                        idle.add(reader);
-                    }
-                }
-            }
-            if (result == null) result = samples(output, tile);
-            for (int i = 0; i < result.size(); i++) {
-                if (filled == null || !filled.get(i)) missing(result, output, i);
-                else if (!rgb && output.noData().isPresent()) checkCollision(output, result.value(i));
-            }
-            return result;
-        }
-
-        private void normalize(RasterSamples samples, RasterMetadata data) throws IOException {
-            if (data.photometricInterpretation() == 2) return;
-            boolean same = output.noData().equals(data.noData());
-            if (same && !data.sampleType().floatingPoint()) return;
-            for (int i = 0; i < samples.size(); i++) {
-                double value = samples.value(i);
-                if (!data.isValidSample(value)) missing(samples, output, i);
-                else if (!same) checkCollision(output, value);
-            }
-        }
-    }
-
-    private static OptionalDouble sentinel(RasterMetadata input, SampleType type, OptionalDouble outputNoData)
+    static OptionalDouble sentinel(RasterMetadata input, SampleType type, OptionalDouble outputNoData)
             throws IOException {
         OptionalDouble sentinel = outputNoData.isPresent() ? outputNoData : input.noData();
         if (sentinel.isEmpty() && type.floatingPoint()) sentinel = OptionalDouble.of(Double.NaN);
@@ -537,7 +351,7 @@ public final class RasterOperations {
         return sentinel;
     }
 
-    private static long offset(double coordinate, double origin, double step) {
+    static long offset(double coordinate, double origin, double step) {
         double rounded = Math.rint(RasterGrid.position(coordinate, origin, step));
         double expected = Math.fma(rounded, step, origin);
         double tolerance = 4 * Math.max(Math.max(Math.ulp(coordinate), Math.ulp(origin)),
@@ -549,7 +363,7 @@ public final class RasterOperations {
         return (long) rounded;
     }
 
-    private static void requireCompatible(CrsCatalog.Comparison comparison) {
+    static void requireCompatible(CrsCatalog.Comparison comparison) {
         if (comparison.horizontal() != MATCH) {
             throw new IllegalArgumentException("Horizontal CRS compatibility is required");
         }
@@ -561,18 +375,18 @@ public final class RasterOperations {
         }
     }
 
-    private static RasterSamples samples(RasterMetadata metadata, Window window) {
+    static RasterSamples samples(RasterMetadata metadata, Window window) {
         return new RasterSamples(metadata.sampleType(), window.sampleCount(metadata.bandCount()));
     }
 
-    private static void missing(RasterSamples samples, RasterMetadata metadata, int index) throws IOException {
+    static void missing(RasterSamples samples, RasterMetadata metadata, int index) throws IOException {
         if (metadata.noData().isEmpty()) {
             throw new IOException("Invalid output pixel needs an explicit NoData value");
         }
         samples.putValue(index, metadata.noData().getAsDouble());
     }
 
-    private static void checkCollision(RasterMetadata metadata, double value) throws IOException {
+    static void checkCollision(RasterMetadata metadata, double value) throws IOException {
         if (metadata.isNoData(value)) throw new IOException("Valid output sample collides with NoData");
     }
 

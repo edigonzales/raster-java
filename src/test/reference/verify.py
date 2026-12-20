@@ -1128,6 +1128,10 @@ def verify_mosaic(root, producers):
     first = operation_grid(left, 19, 18, grid, values=[1 + 2**-30] * 342, no_data=-1, point=True)
     second = operation_grid(right, 22, 16, (2600008, 0.5, 0, 1199998, 0, -0.5),
                             values=[-2, 7] * 176, no_data=-2, point=True)
+    directory = root / "index-inputs"
+    directory.mkdir()
+    shutil.copyfile(left, directory / "1.tif")
+    shutil.copyfile(right, directory / "2.tiff")
     reference = gdal.BuildVRT("", [first, second], VRTNodata=-42)
     raw = reference.ReadRaster()
     for i, producer in enumerate(producers):
@@ -1138,6 +1142,13 @@ def verify_mosaic(root, producers):
             run(producer, "mosaic", output, left, right, "--cog", "--tile", "16,16", "--threads", 3, "--nodata", -42)
             reject(producer, "worker", "mosaic", output, left, "--threads", 0)
             reject(producer, "same file", "mosaic", right, left, right, "--replace")
+            index = root / f"virtual-{i}.ridx"
+            run(producer, "index", directory, index)
+            virtual = root / f"virtual-{i}.tif"
+            run(producer, "translate", index, virtual, "--tile", "16,16", "--threads", 3)
+            check_operation(virtual, first, grid, 38, 20,
+                            gdal.BuildVRT("", [first, second], VRTNodata=-1).ReadRaster(), gdal.GDT_Float64, -1)
+            reject(producer, "same file", "clip", index, index, "--window", "0,0,1,1", "--replace")
         check_operation(output, first, grid, 38, 20, raw, gdal.GDT_Float64, -42)
         with gdal.Open(str(output)) as result:
             main = result.GetRasterBand(1)

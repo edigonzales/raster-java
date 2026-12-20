@@ -1,9 +1,9 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R9.2 ist auf der JVM unter macOS ARM64 mit lokalem
-Maven-Snapshot abgenommen. Die letzte Native-Abnahme gilt für R9.
+**Stand** — R9.3 ist auf der JVM unter macOS ARM64 mit lokalem
+Maven-Snapshot abgenommen. Die letzte Native-Abnahme gilt für R9.3.
 Java-API und CLI verwenden beim parallelen Export und beim Mosaik
-Arbeitspuffer je Worker wieder. R10 ist die nächste Etappe.
+Arbeitspuffer je Worker wieder. R9.4 ist die nächste Etappe.
 R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
@@ -54,12 +54,58 @@ den Katalog. Aircompressor 2.0.3 liest ZSTD und schreibt die Standardstufe.
 | [R9](#r9--jpeg-und-ycbcr) | JPEG für RGB-Orthofotos lesen und schreiben. |
 | [R9.1](#r91--jpeg-export-auf-der-jvm) | JPEG-Export beschleunigen und mit GDAL vergleichen. |
 | [R9.2](#r92--paralleler-export-und-speicher) | Puffer je Worker wiederverwenden, fertige Tiles begrenzt vorhalten und JVM-Speicherprofile vergleichen. |
+| [R9.3](#r93--virtuelle-mosaike) | Räumlicher Index und virtuelle lokale Mosaike. |
+| [R9.4](#r94--masken-und-sparse-tiff) | Interne Gültigkeitsmasken und implizite Leerblöcke. |
+| [R9.6](#r96--nachbarschaftsoperationen) | Fensterstatistik, Faltung und Interpolation. |
+| [R9.8.1](#r98--adaptive-kompression) | ZSTD-Encoder und Export profilieren. |
+| R9.8.2 | Match-Suche mit Rasterdaten optimieren. |
+| R9.8.3 | Entropiekodierung und Tabellenkosten optimieren. |
+| R9.8.4 | Reproduzierbare automatische Kompressionsauswahl. |
+| R9.8.5 | Optimierungsprofile für Java und CLI. |
 | R10 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
 | R11 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
 Umfang und Abnahme von R10 und R11 werden vor dem jeweiligen Auftrag
 konkretisiert. Änderungen an den Verbraucherprojekten benötigen einen
 ausdrücklichen Auftrag.
+
+## R9.3 – Virtuelle Mosaike
+
+- Lokale Dateien als schliessbare Rasterquelle anbieten, optional mit
+  versioniertem Index. Die räumliche Suche auch für physische Mosaike nutzen.
+- Priorität, Lücken und Metadaten erhalten. Geänderte Dateien erkennen,
+  Eingaben schützen, Leser und Speicher für parallele Fenster begrenzen.
+- Gegen GDAL-VRT, die 16 swissALTI3D-Kacheln und synthetische Bestände
+  mit 100, 1’000 und 10’000 Dateien prüfen.
+
+## R9.4 – Masken und Sparse TIFF
+
+- Interne 1-Bit-Masken einschliesslich Overviews separat erhalten. In
+  Operationen sowohl Masken als auch NoData berücksichtigen.
+- Implizite Leerblöcke lesen und nur auf ausdrücklichen Wunsch schreiben.
+  Mit GDAL, HTTP, BigTIFF, kleinen Heaps und defekten Eingaben prüfen.
+
+## R9.6 – Nachbarschaftsoperationen
+
+- Acht Fensterstatistiken, Gaussfilter, freie Faltung, Erosion, Dilatation
+  und distanzgewichtete Lückenfüllung in Java und im Rasterrechner.
+- Überlappende Fenster parallel berechnen. Nur die Lückenfüllung ersetzt
+  ungültige Zentren. Ränder, Masken und verschachtelte Ausdrücke prüfen.
+
+## R9.8 – Adaptive Kompression
+
+1. ZSTD und vollständigen Export mit unterschiedlichen Rastern profilieren.
+2. Match-Suche, wiederholte Abstände und rastertypische Bytefolgen prüfen.
+3. Entropiekodierung, Tabellenwiederverwendung und Kodierungskosten prüfen.
+4. Verlustfreie Verfahren, Predictor und Tile-Grössen anhand fester
+   Stichproben und separat ermittelter Kosten vergleichen.
+5. Profile für Geschwindigkeit, Grösse, ausgewogene Kosten, Lesen und
+   Cloud-Zugriffe als API und CLI bereitstellen. JPEG bleibt explizit.
+
+Für R9.3 bis R9.8 gelten die JVM- und Native-Produktprüfungen.
+Leistungsvergleiche laufen auf der JVM gegen Vorgänger und GDAL.
+Die [R9.2-Messungen](implementation-log.md#r92--paralleler-export-und-speicher-20122026)
+liefern die Ausgangswerte für den Mosaikvergleich.
 
 ## R8 – Rasterrechner
 

@@ -249,6 +249,22 @@ Prozessoren. Du kannst auch mehr anfordern. Der Speicherbedarf hängt von
 Kachelgrösse, Bandzahl, parallelen Aufgaben und Anzahl der Dateien ab.
 Die [Java-API](docs/bibliothek.md#mosaik) beschreibt Grenzen und Farbwerte.
 
+### Virtuelles Mosaik
+
+```sh
+./bin/raster index ./swissalti3d schweiz.ridx
+./bin/raster info schweiz.ridx
+./bin/raster sample-world schweiz.ridx --xy 2607500,1228500
+./bin/raster clip schweiz.ridx solothurn.tif --bounds 2606000,1227000,2610000,1231000
+```
+
+`index` erfasst lokale `.tif` und `.tiff` rekursiv in lexikografischer
+Pfadreihenfolge. Aktualisiere den Index nach Änderungen mit `--replace`.
+Der [Index](docs/bibliothek.md#virtuelle-mosaike) verweist auf die
+Quelldateien und enthält keine Pixel. Öffne nur vertrauenswürdige Indizes.
+Verwende sie wie ein Raster für Abfragen, Statistik, Clip, Alignment,
+Formeln und Export in Originalauflösung.
+
 ### Optionales Speicherprofil für die JVM
 
 Für wiederholte Mosaike in derselben HotSpot-JVM kannst du Serial GC

@@ -125,4 +125,81 @@ class MosaicTest {
             assertFalse(paths.anyMatch(path -> path.getFileName().toString().startsWith(".raster-")));
         }
     }
+
+    @Test
+    void virtualIndexIsLazyOrderedAndProtectsAllSources() throws Exception {
+        var first = write("base", 0, 100, 2056, OptionalDouble.of(0), 1, 2, 3, 4);
+        var second = write("cover", 1, 100, 2056, OptionalDouble.of(0), 0, 5);
+        var far = write("far", 100, 100, 2056, OptionalDouble.of(0), 7, 8);
+        var files = new java.util.ArrayList<Path>();
+        for (int i = 0; i < 300; i++) files.add(far);
+        files.add(first);
+        files.add(second);
+        var idx = dir.resolve("test.ridx");
+        var expected = new int[]{1, 2, 3, 5, 0, 0};
+        try (var m = RasterMosaic.open(files)) {
+            assertArrayEquals(expected, m.readBands(0, 0, 3, 1).ints());
+            m.writeIndex(idx, false);
+            assertThrows(IOException.class, () -> m.writeIndex(first, true));
+        }
+        Files.delete(far);
+        var source = RasterMosaic.open(idx);
+        var clip = RasterOperations.clip(source, new RasterGrid.Window(0, 0, 3, 1));
+        try (source) {
+            assertArrayEquals(expected, clip.readBands(0, 0, 3, 1).ints());
+            assertEquals(5, RasterOperations.sample(source, 1, 1.5, 99.5).orElseThrow());
+            assertThrows(IOException.class, () -> source.readBands(100, 0, 1, 1));
+            assertThrows(IOException.class, () -> clip.write(idx, TILED));
+            assertThrows(IOException.class, () -> clip.write(second, TILED));
+            Files.writeString(first, "changed");
+            assertThrows(IOException.class, () -> source.readBands(0, 0, 1, 1));
+        }
+        assertThrows(IOException.class, () -> clip.readBands(0, 0, 1, 1));
+        var bytes = Files.readAllBytes(idx);
+        bytes[bytes.length - 1] ^= 1;
+        Files.write(idx, bytes);
+        assertThrows(IOException.class, () -> RasterMosaic.open(idx));
+        Files.write(idx, new byte[0]);
+        assertThrows(IOException.class, () -> RasterMosaic.open(idx));
+    }
+
+    @Test
+    void resolvesIndexAndInputSymlinksBeforeRelativizing() throws Exception {
+        var original = write("original", 0, 10, 2056, OptionalDouble.empty(), 1, 2);
+        var parent = Files.createDirectories(dir.resolve("deep/real"));
+        var other = write("deep/original", 0, 10, 2056, OptionalDouble.empty(), 2, 1);
+        long size = Math.max(Files.size(original), Files.size(other));
+        for (var file : List.of(original, other)) {
+            Files.write(file, new byte[(int) (size - Files.size(file))], java.nio.file.StandardOpenOption.APPEND);
+        }
+        Files.setLastModifiedTime(other, Files.getLastModifiedTime(original));
+        var link = Files.createSymbolicLink(dir.resolve("link"), parent);
+
+        var index = link.resolve("test.ridx");
+        try (var mosaic = RasterMosaic.open(List.of(original))) {
+            mosaic.writeIndex(index, false);
+        }
+        var alias = Files.createSymbolicLink(dir.resolve("alias.ridx"), index);
+        for (var path : List.of(index, alias)) {
+            try (var mosaic = RasterMosaic.open(path)) {
+                assertEquals(1, mosaic.readBands(0, 0, 1, 1).value(0));
+                assertThrows(IOException.class, () -> RasterWriter.write(original, mosaic, TILED));
+            }
+        }
+    }
+
+    @Test
+    void interruptedChannelDoesNotPoisonPool() throws Exception {
+        var file = write("source", 0, 10, 2056, OptionalDouble.empty(), 1, 2);
+        try (var mosaic = RasterMosaic.open(List.of(file))) {
+            assertEquals(1, mosaic.readBands(0, 0, 1, 1).value(0));
+            try {
+                Thread.currentThread().interrupt();
+                assertThrows(IOException.class, () -> mosaic.readBands(0, 0, 1, 1));
+            } finally {
+                Thread.interrupted();
+            }
+            assertEquals(1, mosaic.readBands(0, 0, 1, 1).value(0));
+        }
+    }
 }

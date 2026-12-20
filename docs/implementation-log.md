@@ -4529,3 +4529,173 @@ und Frontmatter sowie `git diff --check` und `git diff --cached --check`
 bestanden. JVM-Abnahme auf macOS ARM64 mit lokalem Snapshot.
 Kein Native-Build oder Native-Vergleich gemäss Auftrag. Linux, AOT
 und ein kalter Dateicache wurden nicht untersucht.
+
+## R9.3 – Virtuelle Mosaike (20.12.2026)
+
+`git switch -c codex/r93-mosaic-index` ab `b33806c` auf sauberem
+`main`. Die Roadmap enthält die beauftragten Schritte bis R9.8.5.
+Physische und virtuelle Mosaike teilen sich Überlagerung, Reader-Pool
+und räumliche Suche. Der Index speichert die Reihenfolge der Blätter
+des gepackten R-Baums und die ursprüngliche Quellenpriorität.
+Quelldateien und Index sind auch über verkettete Sichten geschützt.
+`RasterSource` ist schliessbar. Bei den verallgemeinerten `sample`-Aufrufen
+sind Neukompilierung und bei Typ-Switches die neue Variante zu beachten.
+
+### Prüfungen und Messverfahren
+
+Arbeitsverzeichnis für temporäre Aufrufer und Messdaten war
+`D=/tmp/r93-raster-b33806c`. Apple M5, macOS 27.0.1 ARM64, 24 GiB,
+GraalVM 25.0.4.1.1, Temurin 21.0.10 und GDAL 3.13.3 aus QGIS.
+`source /tmp/r7-mosaic/env` setzte den lokalen Maven-Spiegel.
+`./gradlew installDist` vor dem Umbau sicherte den Vorgänger.
+`./gradlew test installDist javadoc` und erster JVM- und Native-Build
+bestanden. Der Referenzlauf meldete die Grossschreibung in der
+CLI-Fehlermeldung für null Worker. Nach Korrektur `./gradlew installDist`
+und `verify_mosaic` mit der JVM-CLI bestanden.
+
+- `xargs -P4 -n1 curl -fsSL --retry 2 -O </tmp/r74/urls` und
+  `gdalpython prep.py` für dieselben 16 swissALTI3D-Originale wie R9.2.
+  Nach Normalisierung der Hex-Schreibweise alle STAC-Prüfsummen bestätigt.
+  Synthetisch 100, 1’000 und 10’000 einzelne 16 × 16 UInt16-Dateien
+  auf einem gemeinsamen Raster, Werte gleich der jeweiligen Dateinummer.
+- `zsh "$D/examples"` mit beiden CLIs prüfte Indexaufbau und Ersatz,
+  Info, Sample, Statistik, Clip, Alignment und Berechnung. Der Ausschnitt
+  mit 64 Millionen Werten stimmte mit dem GDAL-VRT überein.
+- `zsh "$D/start93"` startete `Scale` und `python3 compare.py full93 R92 R93 R93-64 R93-prof gd16 gd32`.
+  Je ein Indexaufbau inkl. Schreiben pro Worker-Variante mit 32 MiB
+  Heap. Bei 100, 1’000 und 10’000 Dateien lagen die Indexgrössen bei
+  5’330, 52’230 und 530’230 Bytes, die Aufbauzeiten einschliesslich
+  erster API-Initialisierung bei 49–57, 107–162 und 414–926 ms.
+  Der parallele Export aus dem wieder geöffneten Index stimmte mit
+  dem VRT bei 1, 4 und 8 Workern für alle Höhenwerte überein.
+
+### Physisches Mosaik mit räumlicher Suche
+
+`python3 stats.py full93.jsonl`. Messung wie bei R9.2 mit ZSTD 1,
+Predictor 3, 256² ohne Overviews, GDAL mit Aufbau und Entfernen des VRT.
+R92 und R93 mit 32 MiB Heap, -64 mit 64 MiB und -prof mit 32 MiB,
+Serial GC und zwei Compiler-Threads. gd16 und gd32 mit entsprechendem
+GDAL-Cache in MiB. Kein paralleler Test oder Build. Warmer Dateicache.
+Je ein geprüfter Vorlauf, dann drei Prozesse mit je sechs Aufrufen.
+Erster Aufruf kalt und letzte drei warm, Median und Spannweite in ms
+ohne Prozessstart. RSS aus wait4 als Median/Maximum in MiB einschliesslich
+JVM bzw. Python. Allokationen in MiB pro Durchlauf als Median der letzten
+drei Aufrufe eines separaten Prozesses mit ThreadMXBean und GC-Log.
+`zsh validate` für alle Rohwerte, Masken, CRS, Grid, NoData und Einheit
+je Variante, alle weiteren Dateien per `cmp` verglichen. R92 und R93
+bytegleich.
+
+| Variante | Worker | Kalt | Warm | MPixel/s | RSS | Allokationen | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R92 | 1 | 1357.4 (1337–1387) | 1093.3 (1068–1115) | 58.5 | 123.2/202.0 | 118.6 | 113871030 |
+| R93 | 1 | 1319.3 (1314–1332) | 1061.0 (1046–1108) | 60.3 | 202.7/203.4 | 118.9 | 113871030 |
+| R93-64 | 1 | 1353.7 (1320–1370) | 1087.0 (1064–1110) | 58.9 | 180.6/181.7 | 118.9 | 113871030 |
+| R93-prof | 1 | 1379.6 (1344–1440) | 1102.0 (1059–1115) | 58.1 | 121.4/121.6 | 118.8 | 113871030 |
+| gd16 | 1 | 1073.7 (1069–1103) | 1054.8 (1031–1199) | 60.7 | 90.3/90.5 | – | 109478390 |
+| gd32 | 1 | 1064.6 (1063–1095) | 1065.6 (1044–1081) | 60.1 | 110.3/110.6 | – | 109478390 |
+| R92 | 4 | 678.4 (667–699) | 400.8 (390–435) | 159.7 | 181.9/187.5 | 136.7 | 113871030 |
+| R93 | 4 | 653.6 (642–690) | 397.7 (388–433) | 160.9 | 138.0/182.5 | 137.4 | 113871030 |
+| R93-64 | 4 | 700.2 (679–713) | 409.9 (385–433) | 156.1 | 208.9/209.9 | 136.7 | 113871030 |
+| R93-prof | 4 | 757.7 (749–761) | 402.5 (391–428) | 159.0 | 103.5/104.2 | 137.5 | 113871030 |
+| gd16 | 4 | 590.5 (576–605) | 578.1 (560–610) | 110.7 | 124.2/124.4 | – | 109478390 |
+| gd32 | 4 | 365.0 (360–399) | 357.7 (356–398) | 178.9 | 139.9/151.0 | – | 109478390 |
+| R92 | 8 | 686.1 (675–708) | 342.4 (336–371) | 186.9 | 175.4/177.5 | 161.6 | 113871030 |
+| R93 | 8 | 691.2 (691–700) | 334.2 (326–359) | 191.5 | 138.6/172.0 | 162.0 | 113871030 |
+| R93-64 | 8 | 698.0 (683–2190) | 425.4 (340–1132) | 150.4 | 217.7/220.9 | 161.4 | 113871030 |
+| R93-prof | 8 | 863.6 (780–943) | 344.4 (325–370) | 185.8 | 107.7/110.0 | 162.0 | 113871030 |
+| gd16 | 8 | 564.6 (554–622) | 542.1 (521–557) | 118.1 | 136.7/139.3 | – | 109478390 |
+| gd32 | 8 | 313.5 (310–315) | 289.0 (284–299) | 221.5 | 163.1/164.9 | – | 109478390 |
+
+Bei 16 Quellen überlappen die Zeiten von R9.2 und R9.3.
+Der 64-MiB-Lauf mit acht Workern streute stark. Für grosse Bestände
+ist die gezielte räumliche Suche entscheidend. Der Index vermeidet
+das Öffnen aller TIFFs bei wiederholten Ausschnittabfragen.
+
+### Wiederholte Fensterzugriffe
+
+`zsh "$D/query"` mit `Queries` und `many.py`. Je drei JVMs à sechs
+Aufrufe wie oben, 32 MiB Heap. Öffnen des Index und erste 1×1-Abfrage
+jeweils warm in ms separat. Anschliessend 1’000 verteilte 16×16-Fenster
+inklusive Worker-Start, Prüfung jedes Wertes und Pool-Schluss. Maximaler
+Prozess-RSS in MiB. Separates JFR mit `jdk.FileRead#threshold=0ms`
+bei 10’000 Quellen und acht Workern bestätigte Leseereignisse für
+genau die 1’000 abgefragten TIFF-Dateien.
+
+| Quellen | Worker | Öffnen | Pixel | Kalt ms | Warm ms | Fenster/s | RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 1 | 0.41 | 0.03 | 66.0 (65.5–67.5) | 28.3 (27.1–30.7) | 35361 | 89.5 |
+| 100 | 4 | 0.45 | 0.04 | 49.7 (44.2–52.4) | 24.7 (20.1–31.8) | 40445 | 95.3 |
+| 100 | 8 | 0.58 | 0.05 | 48.4 (47.7–48.7) | 36.1 (34.5–40.1) | 27736 | 102.9 |
+| 1000 | 1 | 1.13 | 0.04 | 81.2 (77.8–83.3) | 35.6 (34.6–39.1) | 28094 | 89.8 |
+| 1000 | 4 | 1.30 | 0.04 | 54.2 (49.6–55.0) | 26.6 (25.1–32.5) | 37614 | 98.5 |
+| 1000 | 8 | 1.38 | 0.06 | 50.0 (47.6–50.7) | 34.0 (32.4–36.7) | 29394 | 92.5 |
+| 10000 | 1 | 8.29 | 0.06 | 72.1 (70.2–76.9) | 34.5 (32.7–38.0) | 28984 | 100.2 |
+| 10000 | 4 | 10.04 | 0.06 | 54.3 (51.6–54.3) | 27.3 (22.7–30.6) | 36686 | 105.7 |
+| 10000 | 8 | 11.35 | 0.14 | 52.5 (50.3–56.9) | 37.1 (28.4–42.2) | 26976 | 105.9 |
+
+`zsh "$D/build" 93b` mit `./gradlew dependencies --configuration runtimeClasspath`
+(CRS Java 0.1.0-SNAPSHOT und Aircompressor 2.0.3), `./gradlew clean check`,
+`./gradlew installDist javadoc`, `./gradlew nativeCompile` und
+`./gradlew nativeTest` bestanden. 103 Tests je Produkt, bekannte Unsafe-Warnung.
+Referenzabnahme mit `gdalpython -u src/test/reference/verify.py` und
+den Argumenten aus der Entwicklungsanleitung für Java 21, JAR und beide
+CLIs bestanden. Externer `HeightRaster` mit `javac --release 21` und
+`native-image --no-fallback -cp ".:lib/*" HeightRaster demo` bestätigte
+EPSG:2056, ZSTD, Index und verkettete Sichten, Ausgaben bytegleich.
+Installiertes JAR bytegleich zum vermessenen Stand.
+
+### Korrekturen nach unabhängigem Review
+
+Am Baum `db8dd7fc` fand der Reviewer zwei reproduzierbare Fehler.
+Ein Symlink im Indexverzeichnis konnte die relative Pfadauflösung auf
+eine gleich grosse und gleich datierte andere Datei umlenken und damit
+den Quellschutz umgehen. Vor dem Relativieren werden nun echte Pfade
+ermittelt, beim Öffnen wird ein Indexsymlink aufgelöst. Ausserdem
+konnte ein Interrupt einen geschlossenen Kanal im Pool hinterlassen.
+Nur erfolgreich gelesene Reader gehen zurück in den Pool.
+`./gradlew test --tests '*MosaicTest'` mit beiden Regressionen bestand
+nach Angleichung der unterschiedlich komprimierten Fixture-Längen durch
+angehängte Füllbytes.
+
+`zsh "$D/build" 93c` wiederholte alle Produktprüfungen einschliesslich
+Referenzlauf und externem Native-Verbraucher erfolgreich. 105 Tests
+auf JVM und Native. `zsh examples`, `zsh scale`, `python3 many2.py`
+sowie `python3 compare.py final93 R93c R93c-64 R93c-prof` mit dem
+korrigierten JAR bestanden. Die Ausgaben bleiben bytegleich mit R9.2.
+10’000 Dateien und vier Worker erreichten warm 34’651 geprüfte Fenster/s
+mit maximal 98,2 MiB RSS. Mosaik nochmals mit derselben Methodik
+gemessen. Wegen der veränderten parallelen Zeiten zusätzlich
+`python3 control.py control93 R92 R93 R93c gd32` mit acht Workern
+und gemischter Reihenfolge. R93 ist hier der erste Reviewstand,
+R93c der korrigierte Stand.
+
+| Variante | Worker | Kalt | Warm | MPixel/s | RSS | Allokationen | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R93c | 1 | 1361.8 (1352–1384) | 1098.8 (1055–1114) | 58.2 | 165.1/165.5 | 118.9 | 113871030 |
+| R93c-64 | 1 | 1342.6 (1309–1399) | 1102.2 (1086–1117) | 58.1 | 137.9/180.8 | 118.9 | 113871030 |
+| R93c-prof | 1 | 1366.4 (1340–1445) | 1091.4 (1085–1205) | 58.6 | 113.6/118.4 | 117.1 | 113871030 |
+| R93c | 4 | 813.5 (745–895) | 546.9 (530–658) | 117.0 | 134.9/143.8 | 137.3 | 113871030 |
+| R93c-64 | 4 | 768.9 (741–770) | 536.3 (527–556) | 119.3 | 167.2/214.5 | 137.0 | 113871030 |
+| R93c-prof | 4 | 814.4 (804–859) | 540.4 (515–572) | 118.4 | 101.1/103.2 | 138.0 | 113871030 |
+| R93c | 8 | 727.4 (691–748) | 464.6 (427–501) | 137.8 | 195.6/207.2 | 164.1 | 113871030 |
+| R93c-64 | 8 | 759.4 (730–894) | 464.8 (439–524) | 137.7 | 215.6/222.8 | 165.1 | 113871030 |
+| R93c-prof | 8 | 864.9 (843–906) | 489.0 (455–504) | 130.9 | 105.4/108.6 | 165.6 | 113871030 |
+| R92 | 8 | 759.1 (749–775) | 474.9 (440–507) | 134.8 | 131.7/195.5 | 165.2 | 113871030 |
+| R93 | 8 | 787.9 (745–895) | 483.8 (460–512) | 132.3 | 194.4/198.2 | 164.3 | 113871030 |
+| R93c | 8 | 743.1 (729–783) | 463.6 (388–523) | 138.0 | 118.9/183.1 | 164.4 | 113871030 |
+| gd32 | 8 | 344.2 (320–347) | 415.3 (391–425) | 154.1 | 160.9/173.6 | – | 109478390 |
+
+Alle Varianten liefen beim zweiten Vergleich langsamer als in der
+ersten Serie. Aus den überlappenden Zeitspannen lässt sich keine
+eindeutige Änderung beim vollständigen Export ableiten.
+
+### Abschluss
+
+Erneuter unabhängiger Review am Baum `877bcb55` ohne offene Befunde.
+Beide Reproduktionen behoben. Zusätzlich 278 überlappende UInt32-Dateien
+gegen GDAL-VRT und den 10’000-Dateien-Index mit beiden CLIs geprüft.
+Anschliessender Vereinfachungsreview am selben Stand ohne Befund.
+Die bestehende Rasterquelle genügt für die verkettete Verarbeitung,
+nur der konkrete Index braucht eine eigene Persistenz. UTF-8, Links und
+Anker, Skills, Frontmatter und beide Diff-Prüfungen bestanden.
+Lokal auf macOS ARM64 abgenommen, Linux-CI ausstehend.
