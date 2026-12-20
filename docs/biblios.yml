@@ -12,7 +12,7 @@ ui:
   show_edit_link: false
   show_source_link: false
   syntax_highlighting: prism
-  sidebar_toc_depth: 4
+  sidebar_toc_depth: 3
   content_toc: off
   content_section_numbers: on
   content_section_number_depth: 3

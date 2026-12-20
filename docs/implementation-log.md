@@ -6243,3 +6243,14 @@ LV95 gegen WKT und lesen zwei Zellen über die Kachelgrenze eines RIDX.
 - Unabhängiger Fachreview und anschliessender Vereinfachungsreview des
   Baums `5162ddb5` ohne offene Befunde. Reine Dokumentationsänderung mit
   Beispielen, keine erneute Native- oder GDAL-Abnahme und keine Publikation.
+
+## Handbuchnavigation (20.12.2026)
+
+Ab `cd952ab` zeigt Biblios links höchstens drei Ebenen.
+Der lokale Biblios-Build mit `--use-local-working-tree` und die HTML-Prüfung
+mit Python bestätigten alle 37 Navigationseinträge, internen Ziele und
+18 Bildpfade. Raster enthält derzeit keine Überschrift der vierten Ebene.
+`python3 build/links.py`, Ruby YAML und `git diff --cached --check` prüften
+UTF-8, Links, Skill-Verweise, Frontmatter und Whitespace. Fachreview und
+anschliessender Vereinfachungsreview zu `e21f9835` ohne Befund.
+Keine betroffenen Beispiele oder Produktänderungen.
