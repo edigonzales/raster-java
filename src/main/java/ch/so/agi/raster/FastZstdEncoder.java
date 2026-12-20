@@ -35,6 +35,7 @@ final class FastZstdEncoder {
     private final int shift;
     private final int skipShift;
     private final byte[] scratch;
+    private Huffman previous;
     private int bits, bitCount, cursor;
 
     FastZstdEncoder(int tileBytes, int level, int rowBytes) {
@@ -58,6 +59,7 @@ final class FastZstdEncoder {
 
     int compress(ByteBuffer raw, byte[] output) {
         byte[] input = raw.array();
+        previous = null;
         put32(output, 0, 0xfd2fb528);
         output[4] = (byte) 0x80; // Four-byte content size, no checksum or dictionary.
         output[5] = 6 << 3; // 64 KiB window.
@@ -90,8 +92,9 @@ final class FastZstdEncoder {
 
     // Long zero runs, small deltas and noisy low bytes are common after
     // floating-point prediction. Repeated words favour the general search.
-    // 0 selects hashing, 1 the zero-run path, larger distances a verified
-    // candidate in the previous row (possibly shifted in a predictor plane).
+    // -1 selects Huffman literals without a match search.
+    // 0 selects hashing, 1 the zero-run path, larger distances a
+    // candidate from an earlier row or another repeated byte sequence.
     private int searchDistance(ByteBuffer raw, int start, int end) {
         if (end - start < 4096) return 0;
         Arrays.fill(positions, (char) 0);
@@ -125,7 +128,25 @@ final class FastZstdEncoder {
         }
         int best = Math.max(same, Math.max(left, right));
         if (best * 7 * 8 >= samples) return rowBytes + (best == same ? 0 : best == left ? 1 : -1);
+        if (runs == 0 && large * 32 < samples && small * 4 > samples * 3) {
+            return periodicDistance(raw, start, end);
+        }
         return runs * 8 >= samples && small * 24 >= samples && large * 8 >= samples && repeated * 4 < large ? 1 : 0;
+    }
+
+    // Small differences often produce many unprofitable short matches.
+    // The TIFF tile width is a multiple of 16 pixels. This stride probes the
+    // same columns on every row, including repetitions many rows apart.
+    private int periodicDistance(ByteBuffer raw, int start, int end) {
+        Arrays.fill(positions, (char) 0);
+        for (int p = start; p <= end - 8; p += 16) {
+            long word = raw.getLong(p);
+            int hash = (int) ((word * 0x9e3779b185ebca87L) >>> (shift + 32));
+            int match = start + positions[hash] - 1;
+            if (match >= start && raw.getLong(match) == word) return p - match;
+            positions[hash] = (char) (p - start + 1);
+        }
+        return -1;
     }
 
     // The candidate must fit in the space for a raw block. Zero selects raw storage.
@@ -134,10 +155,11 @@ final class FastZstdEncoder {
         int hint = searchDistance(raw, start, end);
         boolean runs = hint == 1;
         // Discard all sample positions before looking for backwards matches.
-        if (!runs) Arrays.fill(positions, (char) 0);
+        if (!runs && hint >= 0) Arrays.fill(positions, (char) 0);
         int distance = 0;
         int anchor = start, literals = 0, sequences = scratch.length;
-        for (int pos = runs ? start + 1 : start; pos <= end - 4;) {
+        int pos = runs ? start + 1 : start;
+        while (hint >= 0 && pos <= end - 4) {
             int word = raw.getInt(pos);
             int match;
             if (runs) {
@@ -177,13 +199,20 @@ final class FastZstdEncoder {
             pos = anchor = next;
         }
         int count = (scratch.length - sequences) / SEQUENCE;
-        if (count == 0) return 0;
         System.arraycopy(input, anchor, scratch, literals, end - anchor);
         literals += end - anchor;
 
         int limit = out + (end - start);
-        cursor = Huffman.write(scratch, literals, output, out);
+        Huffman model = Huffman.choose(scratch, literals, previous);
+        cursor = model == null ? 0 : model.write(scratch, literals, output, out, model == previous);
+        if (count == 0) {
+            if (cursor == 0 || cursor >= limit - 1) return 0;
+            output[cursor++] = 0;
+            previous = model;
+            return cursor - out;
+        }
         if (cursor == 0) {
+            model = null;
             // The first match saves at least four bytes, covering the three-byte header.
             put24(output, out, (literals << 4) | 12);
             System.arraycopy(scratch, 0, output, out + 3, literals);
@@ -196,7 +225,10 @@ final class FastZstdEncoder {
         // A repeat code would depend on offsets in previous blocks of this frame.
         output[cursor++] = (byte) (runs ? 0x10 : 0);
         if (runs) output[cursor++] = 2;
-        return writeSequences(output, out, limit, sequences, runs);
+        int length = writeSequences(output, out, limit, sequences, runs);
+        // A raw fallback must not change the decoder's last committed table.
+        if (model != null && length != 0) previous = model;
+        return length;
     }
 
     private int writeSequences(byte[] output, int out, int limit, int sequences, boolean runs) {
@@ -309,6 +341,7 @@ final class FastZstdEncoder {
         private static final int[][] WEIGHTS = transitions(5, 1, 24, 2, 1, 1, 1, 1, 1);
         private static final Huffman NARROW = new Huffman(3, 1, 2, 1, 1, 2, 3, 236, 3, 2, 2, 1, 2);
         private static final Huffman MEDIUM = new Huffman(4, 1, 4, 4, 5, 9, 210, 10, 5, 4, 4);
+        private static final Huffman DELTA = new Huffman(4, 2, 3, 2, 2, 1, 236, 1, 2, 2, 3, 2);
         private static final Huffman WIDE = new Huffman(5, 2, 8, 9, 22, 174, 23, 9, 8, 1);
 
         private final int[] codes = new int[256];
@@ -363,33 +396,48 @@ final class FastZstdEncoder {
             return Arrays.copyOf(header, end);
         }
 
-        static int write(byte[] input, int size, byte[] output, int out) {
-            if (size < 512) return 0;
-            int narrow = 0, medium = 0, wide = 0, samples = 0;
+        static Huffman choose(byte[] input, int size, Huffman previous) {
+            if (size < 512) return null;
+            int delta = 0, narrow = 0, medium = 0, wide = 0, samples = 0;
             for (int i = 0; i < size; i += 113) {
                 int symbol = input[i] & 255;
                 narrow += NARROW.codes[symbol] & 15;
                 medium += MEDIUM.codes[symbol] & 15;
                 wide += WIDE.codes[symbol] & 15;
+                delta += DELTA.codes[symbol] & 15;
                 samples++;
             }
-            Huffman model = narrow < medium ? NARROW : MEDIUM;
-            if (wide < Math.min(narrow, medium)) model = WIDE;
-            if (Math.min(wide, Math.min(narrow, medium)) >= samples * 8) return 0;
+            narrow = NARROW.cost(narrow, samples, size, previous);
+            medium = MEDIUM.cost(medium, samples, size, previous);
+            wide = WIDE.cost(wide, samples, size, previous);
+            delta = DELTA.cost(delta, samples, size, previous);
+            int best = Math.min(delta, Math.min(wide, Math.min(narrow, medium)));
+            if (best >= size) return null;
+            if (best == delta) return DELTA;
+            if (best == wide) return WIDE;
+            return best == medium ? MEDIUM : NARROW;
+        }
 
-            // Four backwards bitstreams. Reserve five bytes for the literals
-            // header and six for the first three compressed stream sizes.
-            System.arraycopy(model.tree, 0, output, out + 5, model.tree.length);
-            int jump = out + 5 + model.tree.length;
+        private int cost(int bits, int samples, int size, Huffman previous) {
+            // Five header bytes, six jump bytes and roughly two bytes of padding.
+            return (int) ((long) bits * size / (8 * samples)) + 13 + (this == previous ? 0 : tree.length);
+        }
+
+        int write(byte[] input, int size, byte[] output, int out, boolean reuse) {
+            int jump = out + 5;
+            if (!reuse) {
+                System.arraycopy(tree, 0, output, jump, tree.length);
+                jump += tree.length;
+            }
             int p = jump + 6;
             int chunk = (size + 3) / 4;
             for (int i = 0; i < 4; i++) {
                 int start = p;
-                p = model.stream(input, i * chunk, Math.min(size, (i + 1) * chunk), output, p, out + size);
+                p = stream(input, i * chunk, Math.min(size, (i + 1) * chunk), output, p, out + size);
                 if (p == 0) return 0;
                 if (i < 3) put16(output, jump + 2 * i, p - start);
             }
-            long header = 14L | ((long) size << 4) | ((long) (p - out - 5) << 22);
+            long header = (reuse ? 15L : 14L) | ((long) size << 4) | ((long) (p - out - 5) << 22);
             put32(output, out, (int) header);
             output[out + 4] = (byte) (header >>> 32);
             return p;

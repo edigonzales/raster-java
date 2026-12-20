@@ -5088,3 +5088,150 @@ Unabhängiger Review und anschliessender Vereinfachungsreview von
 `zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
 Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
 Linux-CI ausstehend.
+
+## R9.8.3 – Literalkosten und Tabellenwiederverwendung (20.12.2026)
+
+`git switch -c codex/r983-entropy` ab `7f036ed` mit sauberem Stand.
+[RFC 8878, Literale](https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1.1.3.1)
+und [Sequenzen](https://www.rfc-editor.org/rfc/rfc8878.html#section-3.1.1.3.2)
+für den Blockaufbau geprüft. Keine Codeübernahme. Die Auswahl rechnet
+die Stichprobe auf die Literalzahl hoch und berücksichtigt Tabellen-
+und Headerkosten. Nur erfolgreich ausgegebene komprimierte Blöcke
+ändern die aktuelle Tabelle. Der nächste Frame startet ohne Tabelle.
+Die vierte feste Tabelle gewichtet kleine Differenzen. Bei vielen
+kleinen Deltas ohne auffällige Wiederholungen kann die Suche entfallen.
+Die Periodenprüfung nimmt dazu eine zweite Stichprobe mit Schritt 61.
+Die Stichproben können das Datenmuster verfehlen. Eine Platzersparnis
+gegenüber Rohblöcken wird vor der Ausgabe geprüft.
+
+### Varianten und Abnahme
+
+`python3 "$D/entropy"` und `zsh "$D/variant" NAME` wie R9.8.2.
+Die Messungen mit 64 MiB Heap und der GDAL-Vollvergleich erfolgten
+jeweils auf denselben sechs Rastern aus R9.8.1.
+
+- `treeless` berücksichtigt die Tabellenkosten. Beim DEM-Ausschnitt sank
+  die Z1-Nutzgrösse von 1’988’091 auf 1’986’011 Bytes.
+- `nohits` erlaubt zusätzlich komprimierte Literale ohne Sequenzen.
+  Bei RGB sank die Z1-Nutzgrösse von 2’992’007 auf 1’912’142 Bytes.
+- `bypass` überspringt bei passenden Differenzen die Suche. Bei RGB
+  sank die warme Z2-Zeit der Kodierung von 18,06 auf 4,20 ms.
+- `delta` mit vierter Tabelle erreichte bei RGB auf beiden Stufen
+  1’874’475 Nutzbytes. Der Produktstand priorisiert erkannte
+  Zeilenwiederholungen vor dem Überspringen der Suche.
+
+`./gradlew test --tests '*RasterWriterTest.fastZstd*' --tests '*RasterWriterTest.huffman*'`
+und `zsh "$D/build" 983` bestanden mit den Gradle-Aufrufen und
+Abhängigkeiten von R9.4. Je 113 JVM- und Native-Tests, Javadoc,
+GDAL-Referenz mit Java-21-JAR und beiden CLIs, externer Java-21-
+und Native-Verbraucher mit CRS und schnellem ZSTD-COG.
+`zsh "$D/bench98" R983 R982` wiederholte die 3456 Frame-Vergleiche,
+GDAL-, CLI- und Laufzeitprüfungen wie R9.8.2. Codec-RSS 92,7 MiB
+Median und 93,4 MiB Maximum.
+
+| Quelle | Z1 ms (Spanne) / Bytes / MiB/s | Z2 ms (Spanne) / Bytes / MiB/s |
+|---|---:|---:|
+| alti | 2.97 (2.8–5.3) / 1985759 / 1348 | 3.18 (3.0–3.3) / 1984822 / 1257 |
+| zones | 0.87 (0.7–1.0) / 1400 / 2296 | 0.72 (0.7–0.7) / 1400 / 2771 |
+| noise | 1.25 (1.0–1.6) / 1048784 / 802 | 1.18 (1.0–1.7) / 1048784 / 846 |
+| ramp | 7.49 (7.3–8.2) / 413943 / 1068 | 7.44 (7.3–8.1) / 412560 / 1076 |
+| color | 4.60 (4.5–4.7) / 1874475 / 652 | 4.51 (4.4–4.7) / 1874475 / 665 |
+| flat | 0.86 (0.8–1.1) / 2208 / 4638 | 0.84 (0.8–0.9) / 2208 / 4744 |
+
+| Export | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R982_color_2 | 2 | 112.3 (103–118) | 14.9 (14–16) | 70.2 | 73.2/74.8 | 1.7 | 2281243 |
+| R982_ramp_2 | 2 | 69.2 (65–72) | 7.9 (7–16) | 133.2 | 72.3/74.5 | 3.9 | 412860 |
+| R983_color_2 | 2 | 68.3 (65–71) | 5.9 (5–9) | 176.6 | 71.7/72.1 | 1.7 | 1874791 |
+| R983_ramp_2 | 2 | 69.8 (67–72) | 9.8 (8–12) | 107.5 | 73.3/73.9 | 3.9 | 412860 |
+| gd16_color_2 | 2 | 3.6 (3–4) | 2.9 (3–3) | 361.5 | 65.3/65.3 | – | 1525189 |
+| gd16_ramp_2 | 2 | 7.5 (7–10) | 6.4 (6–7) | 162.7 | 73.4/74.6 | – | 226291 |
+| R982 | 8 | 700.3 (671–725) | 362.0 (349–382) | 176.8 | 158.5/176.6 | 162.7 | 113827471 |
+| R983 | 8 | 742.6 (672–770) | 358.1 (350–404) | 178.7 | 199.6/209.0 | 163.2 | 113600376 |
+| gd16 | 8 | 585.9 (572–602) | 552.7 (550–572) | 115.8 | 134.7/140.1 | – | 109478390 |
+
+`gdalpython trees` mit den Ergebnissen beider schneller Stufen und
+dem Z1-Mosaik prüfte die Header und die erste Tabelle pro Frame.
+Im Mosaik enthielten 2018 Blöcke eine Tabelle, 1918 übernahmen sie,
+96 waren RLE und 64 hatten rohe Literale. Bei RGB bestanden alle
+48 Blöcke aus Huffman-kodierten Literalen ohne Sequenzen, davon
+31 mit übernommener Tabelle. Die Rampe verwendete rohe Literale.
+
+Der RGB-Export mit Z2 braucht warm 5,9 statt 14,9 ms bei rund 18 %
+kleinerer Datei. Reines RGB-Kodieren mit Z1 ist langsamer als in
+R9.8.2, liefert aber ebenfalls die kleinere Datei. Bei Float64
+überlappen die Zeitbereiche. Das Mosaik spart 227’095 Bytes bei
+ähnlicher warmer Laufzeit, höherem kaltem Median und höherem
+maximalem RSS. Die vierte Tabelle ist statisch, pro Encoder wird
+eine Referenz auf die letzte Tabelle gespeichert.
+
+Zusatzmessung `python3 compare98.py low983 R982-prof R983-prof`
+mit je 32 MiB Heap, `-XX:CICompilerCount=2 -XX:+UseSerialGC`.
+
+| Export | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R982-prof | 8 | 819.2 (769–836) | 378.6 (368–397) | 169.1 | 106.8/108.1 | 164.0 | 113827471 |
+| R983-prof | 8 | 815.6 (796–896) | 371.2 (359–412) | 172.4 | 106.9/110.3 | 163.7 | 113600376 |
+
+Mit dem optionalen JVM-Profil bleibt der Median bei rund 107 MiB.
+Ein unverändertes RSS-Maximum lässt sich nicht zusichern. Übernahme
+wegen der geringeren Ausgabemenge und der RGB-Beschleunigung auf
+Stufe 2 bei gleichbleibender Grösse der Arbeitsarrays.
+
+### Korrektur nach Review
+
+Beim unabhängigen Review auf `0d89eded` wurde eine periodische
+UInt8-Datei mit fünf wiederkehrenden Zeilen von 1’277 auf 52’587
+Bytes vergrössert. Nach Vereinfachungsreview am selben Stand prüft
+die zweite Stichprobe Wörter in Abständen von 16 Bytes. Damit trifft
+sie in allen unterstützten Tile-Breiten dieselben Spalten jeder Zeile.
+`./gradlew test --tests '*RasterWriterTest.smallDeltas*' --tests '*RasterWriterTest.huffman*'`
+zeigte zunächst noch einen Fehlschlag bei 16 Zeilen. Die schnelle
+Hash-Suche konnte trotz erkannter Periode den Treffer überspringen.
+Die Stichprobe liefert daher den Abstand direkt als Suchkandidaten.
+Erneuter gezielter Test erfolgreich.
+
+`zsh "$D/build" 983b` wiederholte die Produktabnahme mit je 114 Tests
+erfolgreich. `zsh "$D/recheck983"` prüfte den externen Aufrufer
+mit Perioden von 5, 6, 8, 10, 12, 16, 21 und 32 Zeilen auf beiden
+Stufen gegen GDAL. Alle Ausgaben waren kleiner als zwei Perioden,
+bei fünf Zeilen 1’268 Bytes. Erneut 3456 Frames, sechs GDAL-Vollvergleiche
+je Stufe, CLI-Vergleich und alle Messungen wie oben. Codec-RSS
+92,1/92,8 MiB. Im Mosaik gleiche Blockverteilung, bei RGB jetzt
+47 bzw. 46 Blöcke ohne Sequenzen.
+
+| Quelle | Z1 ms (Spanne) / Bytes / MiB/s | Z2 ms (Spanne) / Bytes / MiB/s |
+|---|---:|---:|
+| alti | 2.96 (2.7–3.1) / 1985759 / 1354 | 3.20 (3.1–3.4) / 1984822 / 1250 |
+| zones | 0.95 (0.8–1.0) / 1400 / 2112 | 0.72 (0.7–0.7) / 1400 / 2772 |
+| noise | 1.06 (0.9–1.6) / 1048784 / 939 | 0.98 (0.9–1.3) / 1048784 / 1025 |
+| ramp | 7.31 (7.1–8.1) / 413943 / 1094 | 7.29 (7.0–8.3) / 412560 / 1098 |
+| color | 4.91 (4.8–5.2) / 1874480 / 610 | 5.55 (5.3–6.0) / 1889650 / 541 |
+| flat | 0.86 (0.8–1.1) / 2208 / 4646 | 0.82 (0.8–0.9) / 2208 / 4862 |
+
+| Export | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R982_color_2 | 2 | 112.8 (110–116) | 15.0 (14–17) | 70.0 | 72.2/72.9 | 1.7 | 2281243 |
+| R982_ramp_2 | 2 | 68.9 (66–72) | 8.2 (7–13) | 128.5 | 72.4/72.7 | 3.9 | 412860 |
+| R983b_color_2 | 2 | 74.7 (73–75) | 10.9 (9–14) | 96.1 | 74.4/75.0 | 1.7 | 1889966 |
+| R983b_ramp_2 | 2 | 68.7 (64–76) | 8.4 (8–21) | 125.0 | 73.5/73.5 | 3.9 | 412860 |
+| gd16_color_2 | 2 | 3.6 (4–4) | 2.9 (3–3) | 362.2 | 64.2/65.1 | – | 1525189 |
+| gd16_ramp_2 | 2 | 7.2 (7–8) | 6.5 (6–7) | 162.4 | 74.4/76.7 | – | 226291 |
+| R982 | 8 | 713.4 (710–996) | 442.7 (428–479) | 144.6 | 184.4/189.0 | 165.3 | 113827471 |
+| R983b | 8 | 725.4 (712–800) | 444.7 (432–498) | 143.9 | 143.6/197.0 | 165.5 | 113600376 |
+| gd16 | 8 | 564.8 (544–592) | 593.3 (576–616) | 107.9 | 135.6/137.5 | – | 109478390 |
+| R982-prof | 8 | 846.3 (819–884) | 459.7 (433–475) | 139.2 | 107.4/107.6 | 166.2 | 113827471 |
+| R983b-prof | 8 | 880.8 (858–970) | 441.7 (429–482) | 144.9 | 106.9/108.8 | 167.2 | 113600376 |
+
+Auf dem korrigierten Stand sinkt die warme Zeit für RGB mit Stufe 2
+von 15,0 auf 10,9 ms, die Dateigrösse um 17,2 %. Das Mosaik bleibt
+warm innerhalb der Streuung des Vorgängers. Der Spitzen-RSS bleibt
+in beiden Profilen etwas höher.
+
+### Abschluss
+
+Unabhängiger Review und anschliessender Vereinfachungsreview von
+`a9a23917` ohne offene Befunde. Die Periodenprüfung verwendet die vorhandene Hashtabelle.
+`zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
+Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
+Linux-CI ausstehend.

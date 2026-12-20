@@ -357,6 +357,57 @@ class RasterWriterTest {
     }
 
     @Test
+    void smallDeltasRepeatingAfterSeveralRowsStillUseMatches() throws IOException {
+        int side = 256;
+        var meta = RasterMetadata.numeric(side, side, SampleType.UInt8, OptionalDouble.empty(),
+                List.of(NO_BAND_METADATA));
+        var tile = new RasterSamples(SampleType.UInt8, side * side);
+        byte[] bytes = tile.bytes();
+        for (int rows : new int[]{5, 8, 16}) {
+            var random = new Random(3123);
+            int period = rows * side;
+            for (int i = 0; i < bytes.length; i++) {
+                bytes[i] = i < period ? (byte) (1 + random.nextInt(16)) : bytes[i - period];
+            }
+            for (int level : new int[]{1, 2}) {
+                var path = dir.resolve("period-" + rows + "-" + level);
+                var options = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD,
+                        1, side, side, RasterWriter.Overview.NEAREST, false, level);
+                RasterWriter.write(path, meta, options, (x, y, w, h) -> tile);
+                assertTrue(Files.size(path) < 2L * period);
+                try (var reader = RasterReader.open(path)) {
+                    assertArrayEquals(bytes, reader.readBands(0, 0, side, side).bytes());
+                }
+            }
+        }
+    }
+
+    @Test
+    void huffmanReuseIsConfinedToTheCurrentFrame() throws IOException {
+        int side = 512;
+        var data = RasterMetadata.numeric(2 * side, side, SampleType.UInt8, OptionalDouble.empty(),
+                List.of(NO_BAND_METADATA));
+        var tile = new RasterSamples(SampleType.UInt8, side * side);
+        var random = new Random(983);
+        random.nextBytes(tile.bytes());
+        for (int i = 0; i < tile.size(); i++) {
+            if (i / 65536 != 2) tile.bytes()[i] = (byte) (random.nextInt(13) - 6);
+        }
+        for (int level : new int[]{1, 2}) {
+            var output = dir.resolve("literals-" + level);
+            var options = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD,
+                    1, side, side, RasterWriter.Overview.NEAREST, false, level);
+            RasterWriter.write(output, data, options, (x, y, w, h) -> tile);
+            assertTrue(Files.size(output) < 2L * side * side * 3 / 4);
+            try (var reader = RasterReader.open(output)) {
+                for (int x : new int[]{side, 0}) {
+                    assertArrayEquals(tile.bytes(), reader.readBands(x, 0, side, side).bytes());
+                }
+            }
+        }
+    }
+
+    @Test
     void fastZstdFindsRepeatedDiagonalsInFloatingPointPlanes() throws IOException {
         var meta = RasterMetadata.numeric(513, 257, SampleType.Float64, OptionalDouble.empty(),
                 List.of(NO_BAND_METADATA));

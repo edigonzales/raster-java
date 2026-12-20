@@ -1,9 +1,9 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R9.8.2 ist auf der JVM unter macOS ARM64 mit lokalem
-Maven-Snapshot abgenommen. Die letzte Native-Abnahme gilt für R9.8.2.
+**Stand** — R9.8.3 ist auf der JVM unter macOS ARM64 mit lokalem
+Maven-Snapshot abgenommen. Die letzte Native-Abnahme gilt für R9.8.3.
 Java-API und CLI verwenden beim parallelen Export und beim Mosaik
-Arbeitspuffer je Worker wieder. R9.8.3 ist die nächste Etappe.
+Arbeitspuffer je Worker wieder. R9.8.4 ist die nächste Etappe.
 R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.

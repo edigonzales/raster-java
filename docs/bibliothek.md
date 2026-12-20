@@ -345,7 +345,11 @@ Beide Stufen wählen je Block zwischen einer allgemeinen Suche und
 einer Suche nach langen Nullfolgen, wie sie etwa nach Predictor 3
 vorkommen. Wiederholte Bytefolgen in benachbarten Zeilen helfen bei
 der Wahl der Suchdistanz. Die allgemeine Suche prüft auch den zuletzt
-erfolgreichen Abstand. Die übrigen Bytes können sie mit Huffman kodieren.
+erfolgreichen Abstand. Für kleine, unregelmässige Differenzen
+können die Stufen die Bytes direkt mit Huffman kodieren. Die Wahl
+unter vier festen Tabellen berücksichtigt die geschätzte Bitzahl und
+die Kosten der Tabellenbeschreibung. Eine passende Tabelle kann
+innerhalb desselben Frames wiederverwendet werden.
 Die Dateigrösse hängt vom Datenmuster ab. Stufe 2 garantiert keine
 kleinere Datei als Stufe 1.
 
