@@ -3883,3 +3883,381 @@ bei vier Workern auf Basis der ungerundeten Mediane berichtigt.
 UTF-8, lokale Links, Anker, Skill-Verweise und Frontmatter mit
 `python3 /tmp/r7-mosaic/docs.py` sowie beide Diff-Prüfungen bestanden.
 R9.1 auf der JVM unter macOS ARM64 abgenommen.
+
+## Parallelität und Speicher nach R9.1 auf der JVM (20.12.2026)
+
+Performance-Experiment ab `1d8a751` mit sauberem Index und Arbeitsbaum,
+Branch `codex/parallel-memory-jvm`. Keine Produktänderung. Hypothesen
+waren ungleiche Arbeit pro Worker, Allokationen pro Window und Wartezeit
+beim Schreiben in Tile-Reihenfolge. Nur JVM, kein AOT oder Native.
+
+### Aufbau und Daten
+
+- Apple M5, 4 + 6 Kerne, 24 GiB, macOS 27.0.1 ARM64. GraalVM 25
+  und lokaler Maven-Snapshot für `./gradlew test --tests '*RasterReaderTest' --tests '*MosaicTest' --tests '*RasterWriterTest' installDist`.
+  60 Tests bestanden. Externe Aufrufer mit `javac -cp "$LIB/*"` gegen die
+  installierten JARs, Temurin 21.0.10. GDAL 3.13.3 aus QGIS mit Python.
+- In `/tmp/parmem.fHUAD2py` mit `xargs -P4 -n1 curl -fsSL --retry 2 -O </tmp/r74/urls`
+  und `python3 sha.py` dieselben 16 [swissALTI3D-Kacheln](#swissalti3d--vergleich-mit-gdal-19122026)
+  wie bei R7.5 geladen. Alle STAC-Prüfsummen bestätigt, 254’686’007 Bytes.
+  `zsh prep` erzeugte aus den LZW-Originalen die ZSTD-Mosaike wie im
+  [Decoder-Versuch](#daten-und-vergleich). J1 und J3 aus der Java-CLI
+  mit Stufe 1 und 3, G1 aus GDAL mit Stufe 1. Float32, 8000 × 8000,
+  0,5 m, Predictor 3, 256 × 256 Tiles ohne Overviews. J1 nutzt den
+  Stream, J3 und G1 den direkten Array-Decoder.
+- `gdalpython verify.py j1.tif j3.tif g1.tif base.tif gd.tif` bestätigte
+  alle Rohwerte und Masken über ein VRT gegen die Originale, ebenso
+  Grid, EPSG:2056, PixelIsArea, NoData −9999, Meter und Bandattribute.
+  Die beiden letzten Dateien dienen als unkomprimierte Referenzen.
+- Warmer Dateicache. Pro Zeitreihe und Variante ein geprüfter Vorlauf, dann
+  drei neue Prozesse mit je sechs Aufrufen in gemischter Reihenfolge.
+  Erster Aufruf kalt, zwei weitere zum Aufwärmen, letzte drei warm.
+  Median und Min.–Max. aus drei kalten und neun warmen Zeiten in ms
+  mit `System.nanoTime` bzw. `perf_counter_ns` von Öffnen bis Schliessen,
+  einschliesslich Start und Ende der Worker, ohne Prozessstart. MPixel/s
+  warm. RSS aus `os.wait4` als Median/Maximum der Prozessspitzen in MiB
+  über alle sechs Aufrufe, bei GDAL inklusive Python. `-Xmx32m` und
+  `GDAL_CACHEMAX=16` begrenzen unterschiedliche Speicherbereiche.
+  Keine gleichzeitigen Builds, Tests oder Benchmarks.
+
+### Skalierung beim Lesen
+
+`python3 bench.py scale` mit `Run` und `gd.py`. Wie bei R7.5 pro Worker
+ein Reader, zusammen 32 Tile-Zeilen, Grenze vor Worker j bei
+`floor(32*j/Workerzahl)`. Je 1024 Aufrufe `readBands` bzw. `ReadRaster`
+mit beschnittenem Rand, GDAL intern je ein Thread. Vorläufe für jedes
+Window per Positionsschreiben und `cmp -s` vollständig mit den Rohbits
+aus dem VRT verglichen. In jedem Zeitlauf die Summe der ersten
+Rohwerte aller Windows geprüft. Für die Zeittabellen `python3 stats.py table`
+mit der jeweiligen Messreihe verwendet, für die Allokationen
+`python3 summary.py alloc`.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| G1 | 4 | GDAL | 76 | 76–76 | 75 | 73–77 | 851 | 82,1/82,2 |
+| G1 | 4 | JVM | 319 | 255–322 | 84 | 81–91 | 758 | 99,5/100,2 |
+| J1 | 1 | GDAL | 244 | 243–244 | 241 | 241–243 | 265 | 72,9/72,9 |
+| J1 | 1 | JVM | 422 | 399–431 | 241 | 240–248 | 265 | 88,6/89,8 |
+| J1 | 4 | GDAL | 75 | 74–75 | 73 | 71–75 | 878 | 79,3/79,6 |
+| J1 | 4 | JVM | 325 | 275–329 | 95 | 87–107 | 672 | 101,3/103,6 |
+| J1 | 8 | GDAL | 50 | 49–51 | 48 | 46–51 | 1335 | 83,5/83,9 |
+| J1 | 8 | JVM | 376 | 345–399 | 121 | 117–128 | 529 | 103,4/103,8 |
+| J3 | 1 | GDAL | 282 | 281–291 | 280 | 279–287 | 229 | 72,5/73,1 |
+| J3 | 1 | JVM | 492 | 467–494 | 270 | 256–276 | 237 | 95,2/96,4 |
+| J3 | 2 | GDAL | 156 | 152–159 | 150 | 148–151 | 426 | 74,0/74,0 |
+| J3 | 2 | JVM | 438 | 426–483 | 141 | 138–145 | 455 | 129,5/129,8 |
+| J3 | 4 | GDAL | 86 | 85–86 | 84 | 82–94 | 758 | 78,0/82,1 |
+| J3 | 4 | JVM | 431 | 414–443 | 87 | 85–98 | 733 | 101,7/102,6 |
+| J3 | 6 | GDAL | 71 | 70–72 | 68 | 65–73 | 936 | 80,8/80,9 |
+| J3 | 6 | JVM | 379 | 353–385 | 80 | 75–87 | 800 | 100,6/101,1 |
+| J3 | 8 | GDAL | 57 | 56–59 | 56 | 54–64 | 1144 | 85,3/85,7 |
+| J3 | 8 | JVM | 409 | 405–442 | 74 | 71–80 | 868 | 102,6/102,8 |
+| J3 | 10 | GDAL | 57 | 54–59 | 52 | 50–64 | 1236 | 89,7/90,1 |
+| J3 | 10 | JVM | 405 | 383–445 | 88 | 82–93 | 724 | 103,6/104,3 |
+
+Bei J3 fiel die warme JVM-Zeit von 270 auf 74 ms mit acht Workern,
+stieg mit zehn aber auf 88 ms. Bei J1 waren acht Worker bereits
+langsamer als vier. GDAL skalierte in beiden Fällen weiter. Die
+J3-Prozessspitze mit zwei Java-Workern schwankte zwischen 100,8 und
+129,8 MiB. Die Ursache dieser Streuung ist offen.
+
+### Aufgabenverteilung und Puffer
+
+`zsh compile` und `python3 more.py tune`. D verteilt über einen gemeinsamen
+Zähler je acht aufeinanderfolgende Tiles an den nächsten freien Worker.
+P verwendet in einer temporären Reader-Kopie für alle vollen Tiles
+desselben Workers einen einzigen `RasterSamples`-Puffer wieder. Die 63
+Randfenster behalten frische Arrays. S ergänzt `-XX:+UseSerialGC`.
+«Gemeinsam» teilt einen Reader zwischen den vier Java-Workern.
+Das öffentliche `readBands` liefert weiterhin ein frisches Ergebnis.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| J1 | 4 | D | 328 | 251–334 | 100 | 93–104 | 643 | 100,9/101,3 |
+| J1 | 4 | D+P | 342 | 298–364 | 95 | 90–101 | 671 | 101,4/108,6 |
+| J1 | 4 | D+P+S | 341 | 242–348 | 89 | 84–91 | 715 | 97,7/98,4 |
+| J1 | 4 | S | 341 | 256–351 | 102 | 97–107 | 626 | 96,1/102,9 |
+| J1 | 4 | P | 345 | 305–400 | 96 | 86–102 | 669 | 108,9/115,8 |
+| J1 | 8 | D | 341 | 320–402 | 129 | 119–132 | 494 | 100,9/106,8 |
+| J1 | 8 | D+P | 339 | 287–351 | 83 | 75–88 | 773 | 106,0/106,5 |
+| J1 | 8 | D+P+S | 343 | 318–349 | 82 | 75–87 | 778 | 100,0/101,9 |
+| J1 | 8 | S | 342 | 338–372 | 102 | 101–106 | 626 | 98,1/98,6 |
+| J1 | 8 | P | 342 | 324–368 | 83 | 75–94 | 773 | 104,2/105,6 |
+| J3 | 4 | D | 366 | 339–396 | 96 | 93–99 | 670 | 93,8/96,3 |
+| J3 | 4 | D+P | 349 | 344–417 | 91 | 88–94 | 705 | 101,2/101,9 |
+| J3 | 4 | D+P+S | 388 | 321–399 | 88 | 81–95 | 725 | 92,1/98,8 |
+| J3 | 4 | GDAL D | 91 | 88–91 | 93 | 89–94 | 691 | 79,8/81,4 |
+| J3 | 4 | S | 377 | 334–390 | 96 | 95–98 | 670 | 90,8/95,6 |
+| J3 | 4 | P | 410 | 330–470 | 95 | 92–102 | 675 | 97,2/102,7 |
+| J3 | 4 | Gemeinsam | 483 | 372–508 | 103 | 99–116 | 622 | 102,0/108,3 |
+| J3 | 8 | D | 402 | 355–477 | 77 | 76–82 | 828 | 100,4/101,7 |
+| J3 | 8 | D+P | 424 | 390–456 | 63 | 61–65 | 1023 | 102,4/103,2 |
+| J3 | 8 | D+P+S | 361 | 345–462 | 59 | 57–61 | 1085 | 95,5/99,1 |
+| J3 | 8 | GDAL D | 56 | 56–57 | 56 | 55–57 | 1142 | 82,7/83,0 |
+| J3 | 8 | S | 364 | 336–497 | 73 | 70–75 | 878 | 94,8/98,4 |
+| J3 | 8 | P | 362 | 341–377 | 66 | 63–83 | 964 | 98,4/98,4 |
+
+Acht Worker bei J1 profitierten vor allem vom Zielpuffer. D alleine
+brauchte warm 129 ms, P 83 ms, D+P ebenfalls 83 ms. Bei J3 erreichte
+D+P+S mit acht Workern 59 ms statt 74 ms im Produkt und 56 ms bei
+GDAL. Mit vier Workern waren die Abstände zwischen den Java-Varianten
+vielfach innerhalb der Streuung. Beim Teilen eines Readers ist nur
+ein freies ZSTD-Pufferpaar für die nächste Ausleihe verfügbar.
+
+### Paralleler Export
+
+`python3 more.py out` verglich `RasterWriter.write` mit
+`gdal.Translate` für ein unkomprimiertes GeoTIFF, 256 × 256,
+keine Overviews, neuer Pfad pro Ausgabe. Eingabe jeweils dasselbe
+ZSTD-Mosaik. Enthalten sind Lesen, Dekodieren, Schreiben und
+Dateischluss, bei Java auch die atomare Publikation, ohne explizites
+`fsync`. GDAL mit `NUM_THREADS=N` für Öffnen und Schreiben. Alle
+Dateien einschliesslich Vorläufen per `cmp -s` nach Prozessende mit
+der geprüften Referenz des jeweiligen Writers verglichen.
+
+- L erprobt je Worker ein eigenes ZSTD-Pufferpaar und einen
+  wiederverwendbaren Zielpuffer für volle Tiles. Nur im isolierten
+  Versuch mit kurzlebigen Writer-Threads per `ThreadLocal`. Der Encoder
+  verbraucht die Werte synchron vor dem nächsten Auftrag. Eine derartige
+  Wiederverwendung hinter dem öffentlichen `readBands` würde dessen
+  Eigentumsvertrag verletzen.
+- V lässt bis zu 2N ausstehende Tiles bei N Workern zu. Der Writer
+  wartet weiterhin in Ausgabereihenfolge. Der Versuch hält dafür
+  doppelt so viele Encoder mit eigenen Ausgabepuffern. Beim
+  unkomprimierten Export kostet der zusätzliche Tile-Speicher
+  256 KiB pro Worker. Andere Codecs benötigen zusätzlich ihren
+  eigenen Zustand. L+V kombiniert beide Versuche.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| J1 | 1 | GDAL | 299 | 295–304 | 286 | 284–288 | 224 | 84,9/84,9 |
+| J1 | 1 | JVM | 440 | 437–444 | 296 | 294–355 | 216 | 92,5/92,9 |
+| J1 | 4 | L+V | 337 | 334–346 | 114 | 111–129 | 564 | 108,2/109,8 |
+| J1 | 4 | GDAL | 137 | 135–138 | 132 | 129–161 | 484 | 86,7/87,0 |
+| J1 | 4 | JVM | 324 | 318–351 | 143 | 134–156 | 447 | 113,9/118,3 |
+| J1 | 4 | L | 299 | 295–347 | 125 | 118–140 | 511 | 111,8/115,8 |
+| J1 | 4 | V | 331 | 317–366 | 137 | 129–151 | 466 | 109,0/127,7 |
+| J1 | 8 | L+V | 370 | 355–429 | 131 | 127–142 | 490 | 113,6/117,5 |
+| J1 | 8 | GDAL | 115 | 114–118 | 108 | 107–173 | 592 | 93,6/93,8 |
+| J1 | 8 | JVM | 409 | 380–423 | 183 | 175–203 | 350 | 121,2/132,1 |
+| J3 | 1 | GDAL | 332 | 332–337 | 328 | 323–378 | 195 | 84,8/84,9 |
+| J3 | 1 | JVM | 524 | 507–531 | 324 | 315–337 | 198 | 99,1/100,4 |
+| J3 | 4 | L+V | 336 | 333–355 | 111 | 109–114 | 578 | 101,4/102,4 |
+| J3 | 4 | GDAL | 149 | 148–151 | 141 | 140–171 | 453 | 87,1/87,5 |
+| J3 | 4 | JVM | 379 | 364–389 | 146 | 133–161 | 439 | 101,9/112,6 |
+| J3 | 4 | L | 346 | 342–355 | 128 | 119–145 | 498 | 103,3/111,9 |
+| J3 | 4 | V | 365 | 353–424 | 132 | 123–148 | 484 | 103,0/114,0 |
+| J3 | 8 | L+V | 382 | 350–385 | 91 | 85–96 | 706 | 105,0/126,8 |
+| J3 | 8 | GDAL | 123 | 122–147 | 116 | 115–118 | 553 | 93,7/93,9 |
+| J3 | 8 | JVM | 427 | 408–440 | 175 | 165–185 | 367 | 104,0/105,6 |
+
+Mit vier Workern sparte L+V warm 20,7 % (J1) und 24,0 % (J3)
+gegenüber der JVM und 14,1 % bzw. 21,6 % gegenüber GDAL. Gegenüber
+dem JVM-Produkt sank das RSS-Maximum um 8,5 bzw. 10,3 MiB, blieb
+aber über GDAL. Bei J3 mit acht Workern sank die warme Zeit sogar von
+175 auf 91 ms. Dabei stieg das RSS-Maximum von 105,6 auf 126,8 MiB
+und der Median von 104,0 auf 105,0 MiB. J1 war mit vier Workern
+schneller als mit acht.
+
+### Weniger Heap
+
+`python3 memory.py runs` wiederholte das Lesen mit acht Workern. S16
+steht für Serial GC mit 16 MiB Heap. Zusätzlich GDAL mit dynamischer
+Verteilung und `ReadRaster` mit `buf_obj` für volle Tiles. Produkt
+und D+P+S mit 32 MiB sowie GDAL erneut in derselben Reihe gemessen.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| J1 | 8 | D+P+S16 | 484 | 478–515 | 196 | 192–200 | 327 | 84,6/85,1 |
+| J1 | 8 | D+P+S | 354 | 353–371 | 80 | 77–84 | 805 | 98,6/104,6 |
+| J1 | 8 | GDAL | 53 | 51–58 | 52 | 50–53 | 1242 | 85,2/85,8 |
+| J1 | 8 | GDAL D+P | 52 | 52–53 | 50 | 49–51 | 1271 | 81,9/81,9 |
+| J1 | 8 | JVM | 398 | 394–428 | 129 | 121–198 | 495 | 102,9/103,1 |
+| J1 | 8 | S16 | 530 | 524–562 | 261 | 249–294 | 245 | 83,5/84,5 |
+| J3 | 8 | D+P+S16 | 487 | 328–509 | 73 | 69–76 | 881 | 82,2/83,4 |
+| J3 | 8 | D+P+S | 457 | 381–506 | 62 | 57–65 | 1030 | 99,4/99,9 |
+| J3 | 8 | GDAL | 64 | 62–65 | 59 | 57–60 | 1085 | 84,2/84,4 |
+| J3 | 8 | GDAL D+P | 59 | 58–60 | 58 | 57–60 | 1095 | 82,0/85,5 |
+| J3 | 8 | JVM | 415 | 365–497 | 82 | 78–88 | 783 | 102,1/117,6 |
+| J3 | 8 | S16 | 484 | 465–551 | 174 | 173–181 | 368 | 78,1/81,9 |
+
+In der Wiederholung lagen J3 mit D+P+S und GDAL mit Zielpuffer bei
+62 und 58 ms warm. Mit 16 MiB Heap sank das RSS-Maximum des
+Prototyps für J3 von 99,9 auf 83,4 MiB bei 73 ms. Für J1 kosteten
+die eingesparten 19,5 MiB RSS dagegen 116 ms pro Durchlauf.
+
+`python3 lowwrite.py` prüfte den unkomprimierten Export mit Serial GC
+und 24 MiB Heap (S24) nach demselben Verfahren.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| J1 | 4 | L+V+S24 | 304 | 300–347 | 119 | 118–128 | 536 | 98,0/110,3 |
+| J1 | 4 | S24 | 346 | 345–396 | 172 | 166–208 | 371 | 97,1/117,0 |
+| J1 | 8 | L+V+S24 | 437 | 427–448 | 198 | 193–208 | 323 | 98,9/100,8 |
+| J3 | 4 | L+V+S24 | 332 | 322–338 | 112 | 110–124 | 569 | 91,5/101,4 |
+| J3 | 4 | S24 | 382 | 379–410 | 157 | 149–173 | 409 | 89,9/91,0 |
+| J3 | 8 | L+V+S24 | 358 | 336–378 | 86 | 82–87 | 746 | 93,7/98,7 |
+
+Bei J3 mit acht Workern benötigte L+V+S24 warm 86 ms statt 175 ms im
+Produkt mit 32 MiB und 116 ms bei GDAL. Der maximale RSS lag 7 MiB
+unter dem Produkt und rund 5 MiB über GDAL. Bei J1 mit acht Workern
+benötigte derselbe Versuch 198 ms statt 131 ms mit L+V bei 32 MiB.
+Die Änderung kombiniert Heap-Grösse und Collector.
+
+### Allokationen und Garbage Collection
+
+Separate Diagnoseprozesse mit `python3 more.py diag` und
+`python3 memory.py diag`, ohne Einfluss auf die obigen Messreihen.
+Je ein Prozess mit sechs Durchläufen, Allokation über alle Threads
+laut `ThreadMXBean.getTotalThreadAllocatedBytes`. MiB bezeichnen
+den Median der letzten drei Aufrufe pro Raster. GC zählt
+Pausenzeilen aus `-Xlog:gc` über alle sechs Aufrufe. Die Anzahl
+allein sagt nichts über die Gesamtdauer der Pausen aus.
+
+| Aufgabe | Worker | Variante | J1 MiB | J3 MiB | J1 GC | J3 GC |
+|---|---:|---|---:|---:|---:|---:|
+| Lesen | 4 | D | 716,9 | 394,8 | 346 | 174 |
+| Lesen | 4 | D+P | 476,0 | 155,3 | 200 | 74 |
+| Lesen | 4 | D+P+S | 476,0 | 155,4 | 366 | 127 |
+| Lesen | 4 | JVM | 715,3 | 394,7 | 348 | 173 |
+| Lesen | 4 | S | 716,9 | 394,9 | 565 | 303 |
+| Lesen | 4 | P | 476,0 | 155,4 | 206 | 74 |
+| Lesen | 4 | Gemeinsam | 729,4 | 421,6 | 506 | 269 |
+| Lesen | 8 | D+P+S16 | 478,3 | 158,2 | 1428 | 375 |
+| Lesen | 8 | D+P+S | 478,3 | 158,8 | 421 | 138 |
+| Lesen | 8 | JVM | 716,6 | 396,4 | 980 | 413 |
+| Lesen | 8 | S16 | 716,5 | 396,9 | 2093 | 1178 |
+| Export | 4 | L+V | 479,6 | 157,4 | 234 | 102 |
+| Export | 4 | JVM | 815,2 | 556,9 | 666 | 539 |
+| Export | 4 | L | 477,0 | 156,4 | 215 | 86 |
+| Export | 4 | V | 758,1 | 465,7 | 719 | 485 |
+
+
+Bei vier Workern vermeidet P rund 240 MiB Allokationen pro Lesevorgang.
+Je Worker bleibt ein Zielpuffer von 256 KiB für die Bearbeitung
+der insgesamt 961 vollen Tiles bestehen. Beim Export sparen L+V rund 41 % (J1) bzw. 72 % (J3).
+Die Summe der GC-Pausen über sechs Exporte sank dabei von 166 auf
+69 ms und von 138 auf 32 ms. Speicherumsatz und maximaler RSS
+reagieren entsprechend den obigen Messungen unterschiedlich.
+
+J1 mit acht Workern und D+P+S zeigte bei der Halbierung des Heaps
+von 32 auf 16 MiB fast denselben Speicherumsatz. Die Summe der
+GC-Pausen stieg jedoch von 157 auf 935 ms, darunter 707 statt 57
+vollständige GC-Pausen. Schon im Produkt mit 32 MiB gab es bei J1
+mit acht Workern 127 vollständige GC-Pausen.
+
+### Mosaik aus den Originalkacheln
+
+`zsh mseries` führte `javac` und `python3 mosaic.py pre` aus.
+Dann fehlte die Shell-Funktion `gdalpython` im temporären Skript.
+In der initialisierten Shell mit `gdalpython verify.py mref.tif` und
+`python3 mosaic.py` ab der Referenzprüfung fortgesetzt. Dieselben
+16 LZW-Originale zu ZSTD Stufe 1 mit Predictor 3 und 256 × 256 Tiles
+ohne Overviews zusammengefügt. `RasterOperations.mosaic` bzw. wie
+[bei R7](#swissalti3d--vergleich-mit-gdal-19122026) je Durchlauf
+VRT anlegen, Einheit Meter setzen, mit `gdal.Translate` exportieren
+und VRT löschen. GDAL-Threadzahl für Lesen des VRT und Schreiben
+getrennt. Ausgaben byteweise mit J1 bzw. der eigens gegen Originale
+geprüften GDAL-Referenz verglichen. Stufe 1 bezeichnet zwei
+verschiedene Encoderstrategien.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| LZW | 4 | GDAL | 605 | 594–617 | 599 | 587–622 | 107 | 124,5/124,7 |
+| LZW | 4 | JVM | 732 | 714–734 | 446 | 423–525 | 144 | 135,3/170,0 |
+| LZW | 4 | V | 655 | 653–746 | 429 | 400–446 | 149 | 168,2/177,5 |
+| LZW | 8 | GDAL | 577 | 556–589 | 546 | 536–570 | 117 | 134,4/137,9 |
+| LZW | 8 | JVM | 721 | 676–773 | 390 | 368–426 | 164 | 184,3/207,8 |
+| LZW | 8 | V | 736 | 690–736 | 376 | 356–426 | 170 | 181,9/183,6 |
+
+Die unveränderte JVM benötigte warm mit vier und acht Workern rund
+26 % bzw. 29 % weniger Zeit als GDAL, kalt war GDAL schneller. Diese
+Zeiten gelten für den kleinen GDAL-Cache. V brachte warm nur rund
+4 % Zeitersparnis bei überlappenden Streubereichen. Die Ergebnisse des unkomprimierten
+Exports lassen sich hier nicht direkt übertragen.
+
+In einer weiteren Reihe mit `python3 memmos.py pre` und
+`python3 memmos.py` blieb der Produktcode gleich. S verwendet
+Serial GC, JIT2 begrenzt die Compiler-Threads mit
+`-XX:CICompilerCount=2`. Beide bei 32 MiB Heap.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| LZW | 4 | JIT2 | 831 | 770–935 | 458 | 448–489 | 140 | 108,1/108,9 |
+| LZW | 4 | S+JIT2 | 808 | 759–819 | 456 | 430–491 | 140 | 105,9/110,8 |
+| LZW | 4 | S | 714 | 703–720 | 446 | 441–493 | 143 | 175,9/179,1 |
+| LZW | 8 | JIT2 | 870 | 849–909 | 384 | 376–391 | 167 | 110,6/114,4 |
+| LZW | 8 | S+JIT2 | 886 | 855–907 | 389 | 377–403 | 165 | 103,5/104,3 |
+| LZW | 8 | S | 716 | 705–758 | 385 | 374–496 | 166 | 180,5/183,6 |
+
+`java -Xmx32m -XX:+PrintFlagsFinal -version` meldete vier Compiler-Threads
+und G1. Die Begrenzung auf zwei Compiler-Threads hatte hier den grösseren
+Einfluss auf den RSS als der Wechsel des Collectors. Mit beiden Optionen
+bei acht Workern sank die maximale Prozessspitze von 207,8 auf 104,3 MiB,
+die mittlere Spitze (Median) von 184,3 auf 103,5 MiB. Warm blieb die
+Laufzeit mit 389 statt 390 ms praktisch gleich. Der erste Aufruf
+dauerte 886 statt 721 ms.
+
+`zsh nmt` für drei separate HotSpot-Diagnosen. Nach einer Kollision mit
+der zsh-Variablen `options` die lokale Argumentliste umbenannt und neu
+gestartet. `-XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics`,
+je sechs Mosaike mit acht Workern, alle mit J1 verglichen. Die von
+HotSpot gemeldete Spitze der Speicherbereiche des Compilers
+(`Compiler`, `arena`) betrug beim Standard 50,0 MiB, mit JIT2 19,0 MiB
+und mit S allein 79,0 MiB. Das stützt einen Einfluss gleichzeitiger
+Kompilierungen. Die Werte lassen sich wegen unterschiedlicher Zeitpunkte
+und Speicherdefinitionen nicht direkt mit dem RSS verrechnen.
+
+`python3 cache.py pre` und `python3 cache.py` prüften zusätzlich grössere
+Speichergrenzen für acht Worker. Die Zahl hinter GDAL bezeichnet den
+Blockcache, die Zahl hinter JVM den maximalen Heap, jeweils in MiB.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| LZW | 8 | GDAL 32 | 346 | 344–372 | 320 | 304–333 | 200 | 164,8/166,5 |
+| LZW | 8 | GDAL 64 | 354 | 339–383 | 321 | 317–326 | 199 | 200,7/204,9 |
+| LZW | 8 | JVM 64 | 693 | 675–761 | 361 | 357–446 | 177 | 191,2/209,3 |
+
+Mit 32 statt 16 MiB GDAL-Cache sank die warme Mosaikzeit von
+546 auf 320 ms. GDAL war damit schneller als alle gemessenen
+Java-Varianten. Bei 64 MiB ergab sich für GDAL kein weiterer
+Zeitgewinn. Die JVM mit 64 MiB Heap benötigte warm 361 ms bei
+einer Spitze von 209,3 MiB. Der Vergleich hängt also auch von der
+verfügbaren Cache-Grösse ab.
+
+### Folgerungen für eine mögliche nächste Etappe
+
+1. Für den parallelen Export zuerst die Ziel- und ZSTD-Arbeitspuffer
+   an die Lebensdauer des Workers im Schreibvorgang binden. Den
+   Frame-Zustand weiterhin isolieren. Keine versteckte Wiederverwendung
+   öffentlich ausgegebener Arrays und keine dauerhaft an fremde Threads
+   gebundenen Puffer.
+2. Beim geordneten Writer einen kleinen Vorlauf für fertige Tiles
+   prüfen. Möglichst nur die Ausgabepuffer entkoppeln. Der gemessene
+   Prototyp verdoppelt auch die Encoder. Für ein ZSTD-Mosaik rechtfertigt
+   der kleine Zeitunterschied allein diese Mehrbelegung nicht.
+3. Das Profil mit zwei Compiler-Threads und Serial GC ist für wiederholte
+   Mosaike mit kleinem Prozessspeicher interessant. Es verlängert den
+   ersten Aufruf. Keinen pauschalen Wechsel der JVM-Optionen oder der
+   Worker-Zahl aus diesen lokalen Float32-Messungen ableiten.
+
+Die Versuche betreffen lokale Dateien auf diesem Mac. Es gab keine
+Produktübernahme, keine Messung mit kaltem Dateicache oder auf Linux
+und keine Untersuchung von AOT.
+
+### Abschluss
+
+Unabhängiger Review am Baum `1ac3245f` ohne fachliche Beanstandungen.
+Alle 96 Zeit- und 15 Diagnosezeilen nachgerechnet. Die JSONL-Reihen
+enthalten 1177 Lesevorgänge und 827 Exporte oder Mosaike einschliesslich
+Vorläufen und GC-Diagnosen. Zusätzlich die Originale und sechs
+Referenzdateien geprüft. Eigenes Mosaik mit S+JIT2 und eigener Export
+mit L+V+S24 bei acht Workern bytegleich mit der jeweiligen Referenz.
+
+Anschliessender Vereinfachungsreview am selben Stand ohne offene
+Befunde. Die bestehenden öffentlichen Aufrufe genügen für den Export.
+Die Puffer optimiert man am einfachsten innerhalb des Schreibvorgangs.
+Beim Abschluss die Auswertungsbefehle redaktionell präzisiert.
+UTF-8, lokale Links und Anker, Skill-Verweise und Frontmatter mit
+`python3 /tmp/r7-mosaic/docs.py` und beide Diff-Prüfungen bestanden.
+Temporäre Raster, Versuchscode und Binaries entfernt.
