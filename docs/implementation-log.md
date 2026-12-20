@@ -5848,3 +5848,16 @@ Beispiel-Source-Set und eine Gradle-Aufgabe genügen. Die Rezepte binden
 den ausführbaren Code direkt ein. Kein zusätzlicher Produktpfad.
 Bei einer späteren Integration mit R9.9.5 (`fa94f99`) Speicherangaben
 und Profile erneut abgleichen und die Kompressionsabbildung neu erzeugen.
+
+## GitHub Pages für das Raster-Handbuch
+
+Auf Basis von `a2910a8` den [Terrain-Workflow](https://github.com/edigonzales/terrain-java/blob/49bdbac/.github/workflows/pages.yml)
+für Raster übernommen. Pull Requests prüfen den Build. Nur `main`
+veröffentlicht das Handbuch. Der Workflow benötigt dort auch die Handbuchquellen.
+
+Lokaler Biblios-Build gemäss README mit Version `0.0.1-20261007.115442-55`,
+`actionlint .github/workflows/pages.yml` und `git diff --cached --check`
+erfolgreich. Eine lokale Python-Prüfung bestätigte UTF-8, Markdown-Verweise,
+Skill-Frontmatter, interne Sprungziele und 18 bytegleiche Bilder.
+Unabhängiger Review und Vereinfachungsprüfung ohne Befunde. Keine Änderungen
+an Beispielen oder Produktcode. Live-Prüfung steht bis zur Veröffentlichung aus.

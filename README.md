@@ -13,7 +13,7 @@ Georeferenzierung lassen sich mit Pixelkoordinaten bearbeiten.
 
 ## Handbuch
 
-Das englische [Handbuch](docs/master.adoc) führt vom [Einstieg](docs/getting-started.adoc)
+Das englische [Handbuch](https://edigonzales.github.io/raster-java/raster/main/) führt vom [Einstieg](docs/getting-started.adoc)
 über die Fachreferenz zu den [bebilderten Rezepten](docs/recipes/index.adoc).
 Erzeuge ein [Höhenmodell mit Zählband](docs/recipes/writing/height.adoc) oder
 untersuche [Nachbarschaften in Solothurn](docs/recipes/operations/local.adoc)

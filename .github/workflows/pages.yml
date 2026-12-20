@@ -1,0 +1,62 @@
+name: Raster Java handbook
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'examples/**'
+      - '.github/workflows/pages.yml'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'examples/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Download and verify Thoth Biblios
+        run: |
+          base=https://jars.interlis.guru/snapshots/guru/interlis/thoth-biblios/0.0.1-SNAPSHOT
+          curl -fsSL --retry 3 "$base/thoth-biblios-0.0.1-20261007.115442-55-all.jar" -o biblios.jar
+          echo '92d4c8b318b13200a6b6d2a249f5f2b083426cee4a3ea63f8b7b3974636a89b0  biblios.jar' | sha256sum -c -
+      - name: Build handbook from the checked-out revision
+        run: |
+          # Biblios selects main, including for a detached pull request checkout.
+          git checkout -B main HEAD
+          mkdir -p build
+          sed "s|https://github.com/edigonzales/raster-java.git|file://$PWD|" docs/biblios.yml > build/biblios.local.yml
+          java -jar biblios.jar build --config build/biblios.local.yml --use-local-working-tree --output build/docs-site
+          test -s build/docs-site/raster/main/index.html
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: build/docs-site
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    concurrency: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
