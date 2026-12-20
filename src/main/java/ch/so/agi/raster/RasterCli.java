@@ -19,13 +19,14 @@ final class RasterCli {
     private static final String USAGE = """
             Usage:
               raster index <directory> <output.ridx> [--replace]
+              raster compression <file-or-url> [--cog] [--sparse]
               raster info <file-or-url> [--overview <index>]
               raster sample <file-or-url> --col <column> --row <row> [--band <index>] [--overview <index>]
               raster stats <file-or-url> --window <column>,<row>,<width>,<height> [--valid-only] [--band <index>] [--overview <index>]
               raster crs <EPSG-code> [--catalog <file>]
               raster compare-crs <file> --wkt <file> [--catalog <file>]
               raster translate <file-or-url> <output> [--threads <count>] [--cog] [--replace] [--format auto|classic|bigtiff]
-                [--compression none|deflate|lzw|zstd|jpeg] [--predictor 1|2|3] [--tile <width>,<height>]
+                [--compression auto|none|deflate|lzw|zstd|jpeg] [--predictor 1|2|3] [--tile <width>,<height>]
                 [--sparse] [--mask <file-or-url>] [--zstd-level 1|2|3] [--jpeg-quality 1..100] [--overview nearest|average]
               raster sample-world <file-or-url> --xy <x>,<y> [--band <index>] [--wkt <file>]
               raster clip <file-or-url> <output> --window <col>,<row>,<width>,<height> [writer options]
@@ -80,6 +81,26 @@ final class RasterCli {
                     throw e.getCause();
                 }
                 yield "written=" + args[2];
+            }
+            case "compression" -> {
+                require(args.length >= 2);
+                for (int i = 2; i < args.length; i++) {
+                    require(args[i].equals("--cog") || args[i].equals("--sparse"));
+                }
+                var layout = writeOptions(args, 2).writer;
+                try (var source = open(args[1])) {
+                    var report = new StringBuilder();
+                    int rank = 0;
+                    for (var candidate : RasterCompression.compare(source, layout)) {
+                        var o = candidate.options();
+                        report.append("rank.").append(++rank).append('=').append(o.compression())
+                                .append(',').append(o.zstdLevel()).append(',').append(o.predictor())
+                                .append(',').append(o.tileWidth()).append(',').append(candidate.samples())
+                                .append(',').append(candidate.estimatedBytes()).append(',').append(candidate.score())
+                                .append('\n');
+                    }
+                    yield report.toString().stripTrailing();
+                }
             }
             case "info" -> {
                 var selection = selection(args, 2, false);
@@ -251,7 +272,7 @@ final class RasterCli {
         require(end > 2);
         var inputs = Arrays.stream(args, 2, end).map(Path::of).toList();
         var options = writeOptions(args, end);
-        if (options.mask == null) {
+        if (options.mask == null && !options.automatic) {
             RasterOperations.mosaic(inputs, Path.of(args[1]), options.writer(), options.noData(), options.workers());
         } else {
             try (var mosaic = RasterMosaic.open(inputs, options.noData())) {
@@ -290,11 +311,13 @@ final class RasterCli {
         return parts;
     }
 
-    private record WriteOptions(RasterWriter.Options writer, int workers, OptionalDouble noData, String mask) {
+    private record WriteOptions(RasterWriter.Options writer, int workers, OptionalDouble noData, String mask,
+            boolean automatic) {
         void write(Path target, RasterSource source) throws IOException {
             try (var validity = mask == null ? null : open(mask)) {
-                RasterWriter.write(target, validity == null ? source : RasterOperations.withMask(source, validity),
-                        writer, workers);
+                var data = validity == null ? source : RasterOperations.withMask(source, validity);
+                var settings = automatic ? RasterCompression.compare(data, writer).getFirst().options() : writer;
+                RasterWriter.write(target, data, settings, workers);
             }
         }
     }
@@ -310,7 +333,7 @@ final class RasterCli {
         int predictor = options.predictor();
         int zstdLevel = 3, jpegQuality = 85;
         int width = options.tileWidth(), height = options.tileHeight();
-        boolean cog = false, replace = false, sparse = false;
+        boolean cog = false, replace = false, sparse = false, automatic = false;
         String mask = null;
         var seen = new HashSet<String>();
         for (int i = start; i < args.length; i++) {
@@ -341,7 +364,10 @@ final class RasterCli {
                     noData = noData(value);
                 }
                 case "--format" -> container = RasterWriter.Container.valueOf(value.toUpperCase(Locale.ROOT));
-                case "--compression" -> compression = TiffCompression.valueOf(value.toUpperCase(Locale.ROOT));
+                case "--compression" -> {
+                    automatic = value.equalsIgnoreCase("auto");
+                    if (!automatic) compression = TiffCompression.valueOf(value.toUpperCase(Locale.ROOT));
+                }
                 case "--jpeg-quality" -> jpegQuality = Integer.parseInt(value);
                 case "--zstd-level" -> zstdLevel = Integer.parseInt(value);
                 case "--overview" -> overview = RasterWriter.Overview.valueOf(value.toUpperCase(Locale.ROOT));
@@ -356,6 +382,9 @@ final class RasterCli {
             }
         }
         require(cog || !seen.contains("--overview"));
+        if (automatic && (seen.contains("--predictor") || seen.contains("--tile"))) {
+            throw new IllegalArgumentException("--compression auto selects predictor and tile dimensions");
+        }
         if (compression != TiffCompression.ZSTD && seen.contains("--zstd-level")) {
             throw new IllegalArgumentException("--zstd-level requires --compression zstd");
         }
@@ -365,7 +394,7 @@ final class RasterCli {
         var writer = new RasterWriter.Options(container, cog, compression, predictor, width, height, overview, replace,
                 compression == TiffCompression.ZSTD ? zstdLevel : 0,
                 compression == TiffCompression.JPEG ? jpegQuality : 0);
-        return new WriteOptions(sparse ? writer.withSparse() : writer, workers, noData, mask);
+        return new WriteOptions(sparse ? writer.withSparse() : writer, workers, noData, mask, automatic);
     }
 
     private static CrsCatalog catalogue(String[] args, int start) throws IOException {

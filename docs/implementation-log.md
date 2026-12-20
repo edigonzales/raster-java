@@ -5235,3 +5235,147 @@ Unabhängiger Review und anschliessender Vereinfachungsreview von
 `zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
 Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
 Linux-CI ausstehend.
+
+## R9.8.4 – Automatische Kompression (20.12.2026)
+
+`git switch -c codex/r984-selection` ab `29f383e`, Index und Arbeitsbaum
+sauber. `RasterCompression.compare` testet die verlustfreien Varianten,
+`select` liefert direkt die Einstellungen. CLI-Diagnose `compression`
+und Schreiboption `--compression auto`. Keine Änderung der Vorgaben
+für bestehende Aufrufer. Keine neue Abhängigkeit.
+
+### Getrennte Kostenmessung
+
+`javac --release 21` und `/usr/bin/time -l java -Xmx32m -cp 'helper:static/R983b/*' ch.so.agi.raster.Cost`
+auf Temurin 21 wie R9.8.1. Jeweils das erste Tile der sechs Eingaben
+in drei Grössen. Kodierung mit Predictor im bestehenden Encoder,
+Lesen des gesamten Tiles inklusive Rohwertmaterialisierung vom
+offenen Reader bei warmem Dateicache. Jeweils alle Werte geprüft.
+Hohe Startkosten beim ersten Bild, deshalb vollständiger
+Aufwärmdurchlauf vor Wiederholung in drei frischen Prozessen.
+`python3 calstats.py` zeigt Mediane der letzten fünf von neun
+Wiederholungen je Fall und Prozess über alle passenden Bilder.
+Schreiben/Lesen in ns pro Rohbyte, ohne Anspruch auf Übertragbarkeit.
+
+| Codec | Predictor | 64 | 128 | 256 |
+|---|---:|---:|---:|---:|
+| DEFLATE | 1 | 5.92/1.80 | 7.37/1.32 | 13.40/1.26 |
+| DEFLATE | 2 | 6.72/2.37 | 5.81/1.53 | 9.37/1.29 |
+| DEFLATE | 3 | 6.01/2.31 | 7.97/2.13 | 7.40/2.09 |
+| LZW | 1 | 2.87/2.42 | 3.82/2.17 | 5.17/2.35 |
+| LZW | 2 | 3.48/2.90 | 4.08/2.67 | 4.50/2.56 |
+| LZW | 3 | 3.28/3.01 | 4.02/2.86 | 5.52/2.84 |
+| NONE | 1 | 0.04/1.80 | 0.03/0.89 | 0.02/0.46 |
+| Z1 | 1 | 0.19/1.45 | 0.11/0.47 | 0.09/0.18 |
+| Z1 | 2 | 0.91/2.40 | 0.84/1.43 | 0.78/1.04 |
+| Z1 | 3 | 1.15/1.43 | 0.85/1.08 | 0.75/0.93 |
+| Z2 | 1 | 0.60/1.23 | 0.17/0.36 | 0.12/0.19 |
+| Z2 | 2 | 1.04/2.42 | 0.92/1.40 | 0.80/1.05 |
+| Z2 | 3 | 1.19/1.46 | 0.95/0.99 | 0.81/0.94 |
+| Z3 | 1 | 4.21/1.56 | 1.49/0.94 | 3.04/1.06 |
+| Z3 | 2 | 2.87/2.53 | 1.69/1.40 | 1.30/1.09 |
+| Z3 | 3 | 2.34/1.51 | 1.41/1.05 | 1.19/1.06 |
+
+Aus den Grössenordnungen abgeleitete feste Gewichte für Schreiben
+und Lesen pro Rohbyte, mit einem konservativen Lesewert für schnelle
+ZSTD-Stufen, damit unkomprimierbare Blöcke keine künstliche Prämie
+für Kompression erhalten.
+
+| NONE | Z1 | Z2 | Z3 | DEFLATE | LZW | Aufschlag Predictor 2 oder 3 |
+|---|---|---|---|---|---|---|
+| 0,03/0,46 | 0,15/0,5 | 0,25/0,5 | 2/0,85 | 8/1,3 | 4/2,3 | 0,7/0,75 |
+
+Die Gewichte sind ein Modell. Die ausgewogene Bewertung setzt ein
+zusätzliches Byte mit 16 ns an. Pro Kachel kommen pauschal 2048
+Byteäquivalente für Zugriff und Verwaltung hinzu. Das berücksichtigt
+die höheren Lesekosten kleiner Kacheln. Ein Versuch mit drei linear
+verteilten Positionen und geringerem Aufschlag wählte für das
+swissALTI3D-Mosaik 64er Tiles mit 119’502’967 Bytes. Verschiedene
+Kachelgrössen trafen dabei auf unterschiedliche Geländeabschnitte.
+Jetzt werden die Rasterdrittel räumlich versetzt beprobt. Bei bis
+zu vier Kacheln wird die gesamte Stufe geprüft. Das ist keine
+vollständige Optimierung über alle Stellen oder Auflösungen.
+
+### Prüfung
+
+`./gradlew test installDist javadoc` und `gdalpython "$D/check94"`.
+Beim Wechsel auf vier Proben für kleine Raster schlug zunächst die
+bisherige Testgrenze von drei fehl. Angepasst und erfolgreich wiederholt.
+`zsh "$D/cases984" R984` mit beiden CLIs bestätigte identische
+Ranglisten bei neun Quellen. Einschliesslich RIDX, 64-GiB-Sparse-TIFF,
+RGB und Masken. Mit 32 MiB Heap auf der JVM. Alle ausgegebenen
+Rohwerte und Masken gegen GDAL verglichen. Automatisch kodiertes
+Mosaik gegen GDAL-VRT, paralleles Minimum gegen `raster neighbors`
+und COG-Ausgabe auf dem DEM geprüft.
+
+`zsh "$D/build" 984` wiederholte die Gradle-Aufrufe und die
+GDAL-Referenzabnahme wie R9.4 erfolgreich. Je 116 Tests, JAR auf
+Temurin 21, JVM- und Native-CLI sowie externer Java-21- und
+Native-Verbraucher mit CRS, ZSTD und Auswahl auf der verketteten
+Sicht. Keine zusätzlichen Laufzeitabhängigkeiten.
+
+### End-to-End auf der JVM
+
+`zsh "$D/perf984" R984` startete `python3 ex984.py` und
+`python3 compare984.py`. Wie R9.8.1 mit warmem Dateicache,
+32 MiB JVM-Heap, 16 MiB GDAL-Cache und drei Prozessen pro Variante
+nach GDAL-Vollvergleich. Erster API-Aufruf und letzte drei von sechs,
+separate Allokationsmessung, jede Ausgabe mit dem Vorlauf verglichen.
+R984 schliesst bei jedem Export die gesamte Auswahl ein.
+Bei RGB und Float64 zwei Worker, bei swissALTI3D acht. R983b und
+GDAL schreiben direkt ZSTD 1 mit Predictor 2 bzw. 3 und Tiles 256².
+Die Auswahl traf bei diesen drei Eingaben dieselbe Entscheidung.
+
+| Export | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R983b_color_1 | 2 | 67.5 (67–71) | 8.0 (5–10) | 130.5 | 72.2/74.2 | 1.7 | 1874796 |
+| R983b_ramp_1 | 2 | 67.6 (61–73) | 10.1 (7–13) | 104.0 | 70.9/72.7 | 3.9 | 414243 |
+| R984_color_1 | 2 | 180.7 (172–185) | 68.6 (66–72) | 15.3 | 84.3/84.9 | 21.0 | 1874796 |
+| R984_ramp_1 | 2 | 255.3 (250–257) | 114.6 (110–124) | 9.2 | 90.1/90.7 | 39.2 | 414243 |
+| gd16_color_1 | 2 | 3.1 (3–3) | 2.3 (2–3) | 452.4 | 65.3/65.5 | – | 1523267 |
+| gd16_ramp_1 | 2 | 7.1 (7–10) | 6.2 (6–7) | 169.7 | 72.7/78.0 | – | 220936 |
+| R983b | 8 | 768.9 (735–824) | 460.5 (438–510) | 139.0 | 205.8/210.0 | 165.2 | 113600376 |
+| R984 | 8 | 843.8 (822–865) | 559.4 (528–597) | 114.4 | 180.1/181.0 | 187.2 | 113600376 |
+| gd16 | 8 | 565.9 (545–575) | 600.1 (531–645) | 106.6 | 135.5/136.1 | – | 109478390 |
+
+Der Aufpreis der Auswahl ist bei kleinen Rastern besonders sichtbar.
+Beim Mosaik steigt der warme Median von 460,5 auf 559,4 ms.
+Im separaten Diagnoselauf dauerte allein die Auswahl zuletzt
+149–160 ms. Bei häufig wiederholtem Export derselben Daten können
+Aufrufer die ermittelten Optionen direkt wiederverwenden.
+Die Ergebnisse sind keine Prognose für andere Dateiverteilungen.
+
+### Korrektur nach Review
+
+Beim unabhängigen Review von `adc592e8` verwies ein Testfall mit
+4’194’304 × 1 Float32-Werten auf eine falsche Prüfung der
+Classic-TIFF-Grenze. Nach Vereinfachungsreview auf demselben Stand
+nutzen Sparse-Ausgaben auch für NONE die vorhandene Endprüfung pro
+geschriebenem Block. Dichte unkomprimierte Ausgaben prüfen weiterhin
+vorab die Obergrenze. `./gradlew installDist`, `gdalpython "$D/check94"`
+und `zsh "$D/build" 984b` wiederholten erfolgreich die Abnahme
+mit je 116 Tests und dem neuen Regressionstest bei beiden CLIs.
+Das dichte Classic TIFF wurde wie erwartet abgewiesen, die impliziten
+Leerblöcke blieben mit GDAL vollständig lesbar.
+`zsh "$D/cases984" R984b` und `zsh "$D/perf984" R984b` wiederholten
+die zusätzlichen CLI-Fälle und die End-to-End-Messung.
+
+| Export | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R983b_color_1 | 2 | 69.0 (68–76) | 7.1 (5–10) | 147.1 | 72.1/72.4 | 1.7 | 1874796 |
+| R983b_ramp_1 | 2 | 68.4 (68–71) | 10.0 (7–20) | 105.2 | 72.1/73.3 | 3.9 | 414243 |
+| R984b_color_1 | 2 | 185.6 (175–207) | 71.7 (67–77) | 14.6 | 84.0/84.9 | 21.0 | 1874796 |
+| R984b_ramp_1 | 2 | 255.1 (254–267) | 117.0 (111–124) | 9.0 | 90.1/91.7 | 39.2 | 414243 |
+| gd16_color_1 | 2 | 3.2 (3–3) | 2.4 (2–2) | 444.3 | 65.1/65.9 | – | 1523267 |
+| gd16_ramp_1 | 2 | 7.7 (7–10) | 6.6 (6–7) | 159.6 | 73.5/74.3 | – | 220936 |
+| R983b | 8 | 768.2 (725–781) | 442.3 (434–465) | 144.7 | 190.0/194.1 | 165.0 | 113600376 |
+| R984b | 8 | 804.7 (797–868) | 531.0 (511–573) | 120.5 | 183.3/196.0 | 187.4 | 113600376 |
+| gd16 | 8 | 561.3 (549–590) | 599.4 (584–609) | 106.8 | 137.3/138.9 | – | 109478390 |
+
+### Abschluss
+
+Unabhängiger Review und anschliessender Vereinfachungsreview von
+`7178058b` ohne offene Befunde. Die Rangliste verwendet dieselben Encoder und Maskenfunktionen wie der Writer.
+`zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
+Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
+Linux-CI ausstehend.

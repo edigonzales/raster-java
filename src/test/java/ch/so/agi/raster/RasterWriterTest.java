@@ -638,4 +638,62 @@ class RasterWriterTest {
             assertThrows(IOException.class, () -> mosaic.readBands(1, 0, 1, 1));
         }
     }
+
+    @Test
+    void automaticCompressionRanksActualEdgeTilesAndPreservesOutputPolicy() throws Exception {
+        var path = dir.resolve("edges.tif");
+        var meta = metadata(32, 18, SampleType.UInt32, OptionalDouble.empty(), projected(), List.of(NO_BAND_METADATA));
+        RasterWriter.write(path, meta, RasterWriter.Options.DEFAULT, (x, y, w, h) -> {
+            var tile = new RasterSamples(SampleType.UInt32, w * h);
+            for (int i = 0; i < tile.size(); i++) tile.ints()[i] = Integer.MIN_VALUE + i;
+            return tile;
+        });
+        var layout = new RasterWriter.Options(RasterWriter.Container.BIGTIFF, true, TiffCompression.NONE,
+                1, 16, 16, RasterWriter.Overview.AVERAGE, true).withSparse();
+        var reader = RasterReader.open(path);
+        try (reader) {
+            var ranking = RasterCompression.compare(reader, layout);
+            assertEquals(11, ranking.size());
+            assertEquals(ranking, RasterCompression.compare(reader, layout));
+            double prior = 0;
+            for (var c : ranking) {
+                var o = c.options();
+                assertTrue(c.score() >= prior && Double.isFinite(c.score()));
+                prior = c.score();
+                assertEquals(1, c.samples());
+                assertEquals(64, o.tileWidth());
+                assertTrue(o.sparse() && o.cog() && o.replaceExisting());
+                assertEquals(RasterWriter.Container.BIGTIFF, o.container());
+                assertEquals(RasterWriter.Overview.AVERAGE, o.overview());
+                assertTrue(o.compression() != TiffCompression.JPEG && o.predictor() != 3);
+                Path output = dir.resolve("encoded.tif");
+                RasterWriter.write(output, reader, o);
+                try (var copy = RasterReader.open(output)) {
+                    assertArrayEquals(reader.readBands(0, 0, 32, 18).ints(), copy.readBands(0, 0, 32, 18).ints());
+                }
+            }
+            assertThrows(IOException.class, () -> RasterWriter.write(path, reader, ranking.getFirst().options()));
+        }
+        assertThrows(IOException.class, () -> RasterCompression.select(reader));
+    }
+
+    @Test
+    void incompressiblePixelsAndConstantPixelsChooseDifferentLosslessEncodings() throws Exception {
+        for (boolean noise : new boolean[]{true, false}) {
+            var meta = RasterMetadata.numeric(256, 256, SampleType.UInt8, OptionalDouble.empty(), List.of(NO_BAND_METADATA));
+            var file = dir.resolve("noise-" + noise);
+            RasterWriter.write(file, meta, RasterWriter.Options.DEFAULT, (x, y, w, h) -> {
+                var tile = new RasterSamples(SampleType.UInt8, w * h);
+                if (noise) new Random(984).nextBytes(tile.bytes());
+                return tile;
+            });
+            try (var reader = RasterReader.open(file)) {
+                var ranked = RasterCompression.compare(reader, RasterWriter.Options.DEFAULT);
+                assertEquals(33, ranked.size());
+                assertEquals(RasterCompression.select(reader), ranked.getFirst().options());
+                assertEquals(noise, ranked.getFirst().options().compression() == TiffCompression.NONE);
+                assertTrue(ranked.stream().allMatch(c -> c.samples() <= 4 && c.samples() > 0));
+            }
+        }
+    }
 }

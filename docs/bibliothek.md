@@ -325,6 +325,56 @@ try (var rgb = RasterReader.open(Path.of("ortho.tif"))) {
   mit JPEG kodiert. Gegenüber R9 ändern die ganzzahlige Rundung und
   die korrigierte Helligkeitstabelle die erzeugten JPEG-Daten.
 
+### Automatische Kompression
+
+```java
+try (var dem = RasterReader.open(Path.of("heights.tif"))) {
+    var encoding = RasterCompression.select(dem);
+    RasterWriter.write(Path.of("auto.tif"), dem, encoding, 2);
+}
+```
+
+`RasterCompression.compare(dem, layout)` gibt eine unveränderliche
+Liste mit dem besten Kandidaten zuerst zurück. `layout` ist ein
+`RasterWriter.Options` und bestimmt Container, COG, Overview-Methode,
+Sparse und Ersatz einer vorhandenen Datei. Die Empfehlung
+`getFirst().options()` ersetzt Codec, Stufe, Predictor und Tile-Grösse.
+`select(dem)` verwendet dafür `Options.DEFAULT`. Reader und Sichten
+bleiben im Besitz des Aufrufers. Quelle bis nach dem Schreiben
+unverändert offen halten. Unabhängige Analysen können parallel laufen.
+
+Die CLI gibt mit `raster compression <Quelle> [--cog] [--sparse]` pro
+Rang eine Zeile aus. Nach `rank.1=` stehen kommasepariert Codec,
+ZSTD-Stufe (sonst 0), Predictor, quadratische Tile-Seite, Anzahl der
+Stichproben, geschätzte Bytes und Kostenwert. Kleinere Kosten sind
+besser. Die Schreiboption `--compression auto` trifft dieselbe
+Entscheidung für die tatsächliche Ausgabesicht. Kombinationen mit
+`--tile`, `--predictor`, `--zstd-level` und `--jpeg-quality` sind
+Fehler. Analyse und Schreiben melden Lesefehler. Die Analyse legt
+keine Zieldatei an.
+
+- Je Seitenlänge 64, 128 und 256 werden NONE, ZSTD 1 bis 3, DEFLATE
+  und LZW mit Predictor 1 sowie bei Kompression mit 2 für Ganzzahlen
+  oder 3 für Gleitkomma geprüft. Die Suche endet bei einer einzelnen
+  Kachel oder vor der ersten Grösse mit mehr als 8 MiB Rohdaten pro
+  Kachel. Für noch breitere Pixel die Kodierung manuell festlegen.
+- Bis vier Kacheln werden alle geprüft, sonst im oberen, mittleren
+  und unteren Drittel je eine aus der mittleren, rechten und linken
+  Spaltengruppe. Im Speicher liegen die Stichproben einer Grösse und
+  jeweils ein Encoder mit Ausgabe. Die echten Probegrössen enthalten
+  Randauffüllung, explizite Masken und gegebenenfalls Sparse-Einsparungen.
+- `estimatedBytes` rechnet den Mittelwert auf das Hauptbild hoch, plus
+  acht Bytes pro Block für die Positions- und Grössentabelle, bei
+  explizitem BigTIFF sechzehn. Header und Overviews fehlen. Der Wert
+  ist eine Schätzung und keine Grössengarantie. Eine seltene Datenart
+  kann in den Stichproben fehlen.
+- Die ausgewogene Bewertung addiert pro Tile 2048 und pro geschätztem
+  nicht ausgespartem Rohbyte ein Sechzehntel der Summe fester
+  Schreib- und Lesekosten. Die [Kalibrierung](implementation-log.md#r984--automatische-kompression-20122026)
+  erfolgte separat. Bei Gleichstand gilt die Reihenfolge der Prüfung.
+  Gleiche Eingangsdaten und Codec-Versionen ergeben so dieselbe Wahl
+  unabhängig von der aktuellen Systemlast.
+
 ### ZSTD-Stufen
 
 Der Konstruktor mit acht Argumenten verwendet bei ZSTD weiterhin Stufe 3

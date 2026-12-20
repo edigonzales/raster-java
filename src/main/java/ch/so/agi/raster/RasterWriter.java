@@ -305,7 +305,8 @@ public final class RasterWriter {
             layout = new TiffLayout(shapes, metadata, options, true, true, masked);
         } else if (!big) {
             layout.checkEnd(layout.dataStart);
-            if (options.compression == TiffCompression.NONE) layout.checkEnd(upperBound);
+            // Sparse blocks can be absent. The per-tile check still guards every actual write.
+            if (options.compression == TiffCompression.NONE && !options.sparse) layout.checkEnd(upperBound);
         }
 
         try (var temporary = new Temporary(Files.createTempFile(parent, ".raster-", ".tmp"))) {
@@ -335,7 +336,7 @@ public final class RasterWriter {
         }
     }
 
-    private static int validate(RasterMetadata metadata, Options options) {
+    static int validate(RasterMetadata metadata, Options options) {
         int bands = metadata.bandCount();
         int photo = metadata.photometricInterpretation();
         if (bands > 0xffff) throw new IllegalArgumentException("Too many TIFF bands");
@@ -509,7 +510,7 @@ public final class RasterWriter {
         return new Encoded(bytes, mask);
     }
 
-    private static boolean implicit(RasterSamples samples, RasterMetadata metadata) {
+    static boolean implicit(RasterSamples samples, RasterMetadata metadata) {
         double fill = metadata.noData().orElse(0);
         if (Double.isNaN(fill)) return false; // Preserve NaN payloads.
         for (int i = 0; i < samples.size(); i++) {
@@ -518,7 +519,7 @@ public final class RasterWriter {
         return true;
     }
 
-    private static ByteBuffer packMask(byte[] mask, int width, int height, Options options) throws IOException {
+    static ByteBuffer packMask(byte[] mask, int width, int height, Options options) throws IOException {
         checkMask(mask, width * height);
         var bytes = new java.io.ByteArrayOutputStream();
         int stride = options.tileWidth / 8;

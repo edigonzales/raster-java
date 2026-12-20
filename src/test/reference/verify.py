@@ -1164,6 +1164,7 @@ def verify_masks(root, cli_paths):
             assert int(stats["samples"]) == valid
             reject(cli, "same file", "translate", path, out, "--mask", out, "--replace")
     print("Explicit masks, sparse BigTIFF, HTTP and all COG levels match GDAL")
+    verify_compression(root, cli_paths, path)
 
 
 def verify_mosaic(root, producers):
@@ -1299,6 +1300,42 @@ def verify_jpeg(root, producers):
                     sizes.append(out.stat().st_size)
                 assert sizes[0] < sizes[1] < sizes[2], sizes
     print("JPEG: RGB/YCbCr, GDAL tables 0-3 over HTTP, quality, COG colour and edges at every level")
+
+
+def verify_compression(root, cli_paths, path):
+    wide = root / "thin.tif"
+    with gdal.GetDriverByName("GTiff").Create(str(wide), 4194304, 1, 1, gdal.GDT_Float32,
+                                              options=["TILED=YES", "SPARSE_OK=YES"]) as d:
+        pass
+    choices = []
+    for i, cli in enumerate(cli_paths):
+        thin = root / f"thin-{i}.tif"
+        reject(cli, "Classic TIFF", "translate", wide, thin, "--compression", "none", "--format", "classic")
+        assert not thin.exists()
+        run(cli, "translate", wide, thin, "--compression", "auto", "--format", "classic", "--sparse")
+        assert thin.stat().st_size < 150000
+        with gdal.Open(str(wide)) as src, gdal.Open(str(thin)) as dst:
+            assert dst.ReadRaster() == src.ReadRaster()
+            assert dst.GetRasterBand(1).GetBlockSize() == [256, 256]
+        out = root / f"auto-{i}.tif"
+        report = properties(run(cli, "compression", path, "--cog", "--sparse"))
+        choices.append(report["rank.1"])
+        assert len(report) == 22 and all("JPEG" not in item for item in report.values())
+        codec, level, predictor, side, samples, size, score = report["rank.1"].split(",")
+        run(cli, "translate", path, out, "--compression", "auto", "--sparse", "--cog", "--threads", 2)
+        assert not validate_cog(str(out), full_check=True)[1]
+        with gdal.Open(str(path)) as src, gdal.Open(str(out)) as dst:
+            a, b = src.GetRasterBand(1), dst.GetRasterBand(1)
+            assert a.ReadRaster() == b.ReadRaster() and a.GetMaskBand().ReadRaster() == b.GetMaskBand().ReadRaster()
+            assert a.GetNoDataValue() == b.GetNoDataValue() and b.GetBlockSize() == [int(side)] * 2
+            assert dst.GetMetadata("IMAGE_STRUCTURE").get("COMPRESSION", "NONE") == codec
+            assert dst.GetGeoTransform() == src.GetGeoTransform() and dst.GetSpatialRef().IsSame(src.GetSpatialRef())
+        before = out.read_bytes()
+        for flag, value in [("--tile", "16,16"), ("--predictor", 1), ("--jpeg-quality", 90), ("--zstd-level", 3)]:
+            reject(cli, "compression", "translate", path, out, "--compression", "auto", flag, value, "--replace")
+            assert out.read_bytes() == before
+    assert len(set(choices)) == 1
+    print("Automatic lossless compression: choices, mask, metadata, COG and conflicts checked")
 
 
 def verify_focal(root, cli_paths):

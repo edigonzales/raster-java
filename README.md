@@ -332,6 +332,19 @@ füllt erreichbare Lücken in einem Durchgang.
 ./bin/raster calc dx.tif 'convolve(A,K)' A=heights.tif --kernel K=0.5,0,-0.5
 ```
 
+### Verlustfreie Kompression automatisch wählen
+
+```sh
+./bin/raster compression heights.tif --cog
+./bin/raster translate heights.tif auto.tif --compression auto --cog
+```
+
+`compression` zeigt die [Rangliste](docs/bibliothek.md#automatische-kompression).
+`--compression auto` übernimmt die erste Wahl einschliesslich Predictor
+und Kachelgrösse. Das funktioniert auch bei berechneten Ausgaben und
+Mosaiken. Die Stichprobe kostet zusätzliche Lese- und Kodierzeit.
+Ohne diese Option bleibt DEFLATE der Standard. JPEG ist immer explizit.
+
 ### Gemeinsame Schreiboptionen
 
 Diese Optionen gelten für `translate`, `clip`, `align`, `calc` und `mosaic`.
@@ -341,7 +354,7 @@ Diese Optionen gelten für `translate`, `clip`, `align`, `calc` und `mosaic`.
 | `--mask` | Deckungsgleiches UInt8-Raster zur weiteren Einschränkung der Gültigkeit | keine zusätzliche Maske |
 | `--sparse` | Implizite Leerblöcke im GDAL-Format erlauben | aus |
 | `--format` | `auto`, `classic` oder `bigtiff` | `auto` |
-| `--compression` | `none`, `deflate`, `lzw`, `zstd` oder `jpeg` | `deflate` |
+| `--compression` | `auto`, `none`, `deflate`, `lzw`, `zstd` oder `jpeg` | `deflate` |
 | `--jpeg-quality` | Nur mit `--compression jpeg`. Qualität von 1 bis 100. JPEG erfordert Predictor 1 und RGB, daher für `calc` ausgeschlossen. | `85` |
 | `--zstd-level` | Nur mit `--compression zstd`. `1` für schnelle Suche, `2` für dichtere Suche, `3` für Aircompressor. | `3` |
 | `--predictor` | `1` ohne Vorhersage, `2` für komprimierte Ganzzahlen, `3` für komprimierte Gleitkommawerte | `1` |

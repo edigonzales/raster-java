@@ -12,7 +12,7 @@ import java.util.Objects;
 final class ZstdFrameInput extends FilterInputStream {
     private static final int FRAME_PREFIX = 5;
     private static final int BLOCK_HEADER = 3;
-    private static final int MAX_WINDOW = 8 * 1024 * 1024;
+    static final int MAX_WINDOW = 8 * 1024 * 1024;
     private static final int MAX_BLOCK = 128 * 1024;
 
     private final byte[] header = new byte[FRAME_PREFIX + 1 + Long.BYTES];
