@@ -1,6 +1,6 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R9.9.5 ist auf der JVM und als Native Image unter
+**Stand** — R9.9.6 ist auf der JVM und als Native Image unter
 macOS ARM64 mit lokalem Maven-Snapshot abgenommen. Die
 Leistungsvergleiche mit GDAL für R9.9 laufen auf der JVM.
 R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
@@ -17,8 +17,8 @@ Die [README](../README.md) beschreibt die Nutzung. Für Architektur,
 Abhängigkeiten, Pflichtprüfungen und Abschluss gilt [AGENTS.md](../AGENTS.md).
 JAR und JVM-CLI benötigen Java 21, Build und Native Image verwenden JDK 25
 bzw. GraalVM 25. CRS Java liefert die öffentlichen GeoKeys und
-den Katalog. Raster Java liest und schreibt ZSTD in Java. Aircompressor
-2.0.3 bleibt bis zur Leistungsabnahme als Abhängigkeit erhalten.
+den Katalog. Raster Java liest und schreibt ZSTD mit JDK-APIs.
+CRS Java ist die einzige Laufzeitabhängigkeit.
 
 - GeoTIFF, BigTIFF und COG mit Strips oder Tiles, lokalen und HTTP(S)-Quellen,
   expliziten Overviews und speicherbegrenzten Windows. Numerische Bänder
@@ -190,8 +190,9 @@ Erweiterungen ohne Etappenzuteilung.
 - Die ersten drei Optimierungen aus der [Decoder-Untersuchung](implementation-log.md#zstd-decoder-nach-r74-auf-der-jvm-20122026)
   im gemeinsamen Reader von Java-API und CLI umsetzen. Ganze Float32-Zeilen
   mit Predictor 3 direkt rekonstruieren. Für kleine geeignete TIFF-Blöcke
-  die Array-API von Aircompressor nutzen. Arbeitspuffer begrenzt und
-  exklusiv wiederverwenden. Jeder ZSTD-Frame beginnt mit frischem Zustand.
+  die damalige Array-API von Aircompressor nutzen (abgelöst in R9.9).
+  Arbeitspuffer begrenzt und exklusiv wiederverwenden. Jeder ZSTD-Frame
+  beginnt mit frischem Zustand.
 - Rohbits, Randfenster, parallele Zugriffe, Stream-Fallback und Fehlerfälle
   prüfen. Dieselben 16 swissALTI3D-Kacheln wie bei R7.4 verwenden. Lesen
   und Export kalt und warm mit R7.4 und GDAL auf Laufzeit und Spitzen-RSS
@@ -395,8 +396,8 @@ bleiben in dieser Etappe unverändert.
   `ch.so.agi:raster-java:0.1.0-SNAPSHOT` in einem isolierten lokalen
   Test-Repository. Prüfe POM, Gradle-Modulmetadaten, JAR, Sources,
   Javadocs, CRS-Ressourcen, MIT-Lizenz und erforderliche Drittanbietertexte
-  einschliesslich der CLI-Distribution. Aircompressor 2.0.3 muss transitiv
-  zur Laufzeit verfügbar sein. Ein Upload ins
+  einschliesslich der CLI-Distribution. Die damalige Anforderung an
+  Aircompressor 2.0.3 entfällt mit R9.9. Ein Upload ins
   [SOGEO-Snapshot-Repository](https://jars.sogeo.services/snapshots)
   erfordert einen separaten Auftrag.
 - Führe die vollständige Produktprüfung aus. Passe bei geänderten

@@ -6023,3 +6023,65 @@ Unabhängiger Review und anschliessender Vereinfachungsreview des
 Baums `5e748eae` ohne offene Befunde. Eine Hashtabelle genügt, die Auswahl bleibt ohne Laufzeitmessung. Der unabhängige Review prüfte 5’008 weitere Frames mit libzstd und rechnete die Primärmessung nach.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
 und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+
+## R9.9.6 – Aircompressor entfernen (20.12.2026)
+
+`git switch -c codex/r996-remove-aircompressor` ab `fa94f99`.
+Abhängigkeit, zugehörige Distributionstexte und die versionsgebundene
+Unsafe-Ausnahme aus den Repository-Anweisungen und dem Native-Skill
+entfernt. Keine Übernahme von Aircompressor-Code. Die archivierten
+Testframes bleiben. Keine Migration für Nutzer der Raster-API.
+Wer Aircompressor bisher eigenständig über die transitive Abhängigkeit
+angesprochen hat, muss es selbst deklarieren.
+
+### Lokale Artefakte
+
+`zsh "$D/publish996"` mit `./gradlew dependencies --configuration testRuntimeClasspath`
+und `./gradlew publishToMavenLocal -Dmaven.repo.local="$PWD/build/test-repository"`.
+Runtime- und Testgraph ohne Aircompressor. POM und Gradle-Modulmetadaten
+enthalten nur CRS Java 0.1.0-SNAPSHOT als externe Bibliothek.
+Python mit `zipfile`, `json` und `ElementTree` prüfte die Metadaten,
+JARs inklusive Sources und Javadocs, Lizenz, Startskripte und
+`bindist`. Beide Runtime-JARs im ZIP sind bytegleich mit `installDist`.
+`cmp` bestätigte das identische Raster-JAR gegenüber R9.9.5.
+`jdeps --multi-release 21 --recursive -s` meldet neben CRS Java
+nur java.base, java.net.http und java.xml.
+
+`zsh "$D/consumer996"` mit lokal ergänztem CRS-Snapshot aus R9.9.1,
+zwei externen Builds und ausschliesslich Raster Java als deklarierter
+Bibliothek. `./gradlew -p . --offline compileJava classpath` per
+Repository-Wrapper und `mvn -o` mit `compiler:compile` und
+`dependency:build-classpath` (Maven 3.9.16, Java 21.0.10).
+Beide lösten genau Raster und CRS aus dem Test-Repository auf.
+`HeightRaster` jeweils erfolgreich ausgeführt. `cmp` bestätigte
+identische Resultate. Keine externe Publikation.
+
+### Kompatibilität
+
+`zsh "$D/final996"` startete die entpackte JVM-CLI auf dem alten
+Mosaik der Stufe 3 und prüfte einen neuen Export mit GDAL.
+`All` verglich alle Werte der alten drei Stufen, beider GDAL-Dateien
+und der neuen Stufe 3 mit vier Threads. `Verify` las 600 Fremdframes
+und lehnte 18’978 der 30’000 Bitmutationen ab. Ohne Prüfsumme oder bei
+Änderungen ungenutzter Bits können weiterhin gültige Frames entstehen.
+`Generate`, `densecheck.py` und `Verify` bestätigten 2’400 eigene
+Frames mit libzstd 1.5.7 und dem neuen Decoder. Dafür genügte der
+Produktklassenpfad ohne Aircompressor.
+
+`zsh "$D/build" 996` wie R9.9.1 mit je 124 erfolgreichen JVM- und
+Native-Tests, Referenzabnahme gegen GDAL 3.13.3 und externem
+Java- und Native-Verbraucher mit CRS-Katalog. Der Native-Build
+meldete beim externen Verbraucher die überholten Fallback-Optionen
+von GraalVM 25. Keine Unsafe-Warnung. Dessen Ausgabe war mit der des
+Gradle-Projekts bytegleich. `zsh "$D/large"` wiederholte die Fälle
+aus R9.9.3. Zusätzlich beide gebauten CLIs mit `sample` auf dem
+alten Mosaik (Wert 550,84143) und `translate` auf `alti.tif` mit
+Predictor 3 und ZSTD 1, 2 und 3. Je Stufe bytegleiche Dateien.
+GDAL bestätigte Pixel, Geotransformation und CRS.
+
+### Abschluss
+
+Unabhängiger Review und anschliessender Vereinfachungsreview des
+Baums `5ad52564` ohne offene Befunde. Der direkte Codec braucht weder eine zusätzliche Buildaufgabe noch eine Abhängigkeit für die archivierten Frames. Der Review bestätigte auch die CLI aus dem ZIP und sieben Exporte mit GDAL.
+`zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.

@@ -22,7 +22,6 @@ tasks.withType(JavaCompile).configureEach {
 
 dependencies {
     api 'ch.so.agi:crs-java:0.1.0-SNAPSHOT'
-    implementation 'io.airlift:aircompressor:2.0.3'
     testImplementation platform('org.junit:junit-bom:6.1.3')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

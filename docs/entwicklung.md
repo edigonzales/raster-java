@@ -61,10 +61,9 @@ export ORG_GRADLE_PROJECT_sogeoSnapshotsUrl="$(mktemp -d)"
 ./gradlew clean check installDist
 ```
 
-Raster Java schreibt alle drei [ZSTD-Stufen](bibliothek.md#zstd-stufen)
-mit eigenen Encodern. Bis zur Leistungsauswertung bleibt
-`io.airlift:aircompressor:2.0.3` (Apache-2.0) samt Lizenz und Notices
-in der Distribution.
+Raster Java implementiert das [ZSTD-Profil](bibliothek.md#zstd-stufen)
+nach [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html) mit JDK-APIs.
+GDAL und libzstd dienen ausschliesslich der unabhängigen Prüfung.
 
 Der eigene Decoder liest alle ZSTD-Blöcke. Bei grossen Strips und Tiles
 verwendet er ein gleitendes [Fenster](bibliothek.md#ressourcen-und-parallele-zugriffe).
@@ -72,14 +71,14 @@ Er prüft genau einen Frame, die erwartete Ausgabelänge und eine
 vorhandene Prüfsumme vor der Rückgabe. Huffman- und FSE-Tabellen
 sowie Rückverweise gelten nur innerhalb desselben Frames.
 
-Die [schnellen Schreibstufen](bibliothek.md#zstd-stufen) verwenden
-JDK-Arrays und einen eigenen Encoder nach
-[RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html).
-Er schreibt Blöcke bis 64 KiB. Für Literale stehen drei feste
+Die schnellen Schreibstufen 1 und 2 schreiben Blöcke bis 64 KiB.
+Für Literale stehen vier feste
 Huffman-Tabellen und die unkomprimierte Ablage zur Verfügung.
 Sequenzen verwenden vordefinierte FSE-Tabellen, bei Nullfolgen
 einen konstanten Offset-Code. Ein Little-Endian-`VarHandle` schreibt
-mehrere Codes gemeinsam ins Bytearray.
+mehrere Codes gemeinsam ins Bytearray. Die Standardstufe 3 nutzt
+dieselbe Bit-Ausgabe, dynamische Tabellen, ein grösseres Suchfenster
+und eine Inhaltsprüfsumme.
 
 [settings.gradle](../settings.gradle) setzt mit vollständigen Zugangsdaten
 für Plugins und die weiteren Dependencies
@@ -106,8 +105,8 @@ vier Repository Secrets ein.
 
 Gradle erzeugt das Bibliotheks-JAR, Sources, Javadocs, POM,
 Gradle-Modulmetadaten und das ZIP mit dem Classifier `bindist`. Die Maven-Koordinaten sind
-`ch.so.agi:raster-java:0.1.0-SNAPSHOT`. Aircompressor wird als
-Laufzeitabhängigkeit aufgelöst. Für eine lokale Prüfung ohne Zugangsdaten
+`ch.so.agi:raster-java:0.1.0-SNAPSHOT`. Die einzige
+Laufzeitabhängigkeit ist CRS Java. Für eine lokale Prüfung ohne Zugangsdaten
 kannst du ein separates Maven-Repository unter `build/` verwenden.
 
 ```sh

@@ -9,7 +9,7 @@ Prüfe dynamische Mechanismen, JVM-Annahmen, Ressourcen, FFM/JNI, AWT/ImageIO,
 native Bibliotheken und transitive Dependencies. Bevorzuge direkte, statisch
 erreichbare JDK-Pfade, explizite Pure-Java-Codecs und konstante Ressourcenpfade.
 Keine Build-time-Initialisierung von I/O-, TLS-, Cache- oder umgebungsabhängigen
-Zuständen. Beachte die [versionsgebundene ZSTD-Ausnahme](../../../AGENTS.md#architektur).
+Zuständen.
 
 1. Dokumentiere JDK-, GraalVM-Version, Plattform, Architektur und tatsächlich
    aufgelöste Runtime-Dependencies. Führe die

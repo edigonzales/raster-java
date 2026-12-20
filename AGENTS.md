@@ -92,16 +92,13 @@ mit den jeweils oben genannten Prüfungen.
   Eine Änderung der Mindestversion erfordert einen expliziten Projektentscheid.
 - `ch.so.agi:crs-java:0.1.0-SNAPSHOT` ist die öffentliche API-Abhängigkeit
   für GeoKeys, WKT und CRS-Identifikation in Raster und Pointcloud.
-  `io.airlift:aircompressor:2.0.3` liefert Pure-Java-ZSTD. Begründe jede weitere
-  Dependency konkret. Kein GeoTools, ImageIO-Ext, ImageN, JTS, HSQLDB,
+  ZSTD ist in Raster Java mit JDK-APIs implementiert. Begründe jede
+  weitere Dependency konkret. Kein GeoTools, ImageIO-Ext, ImageN, JTS, HSQLDB,
   SQLite, GDAL oder `java.desktop` im Raster-Core. Keine JNI/JNA oder
   zusätzlich zu installierenden nativen Drittbibliotheken.
 - Native Image ist ein Produktvertrag. Keine Reflection oder dynamische
-  Service-/Codec-Erkennung im regulären Produktpfad. Nur für die genannte
-  Version und den direkt aufgerufenen ZSTD-Codec ist der interne reflektive
-  Zugriff auf `sun.misc.Unsafe` bei der Initialisierung genehmigt. Die normale
-  Native-Abnahme gilt auch dafür. Nötige Ressourcen und Reachability-Metadaten
-  liefert die Bibliothek mit.
+  Service-/Codec-Erkennung im regulären Produktpfad. Nötige Ressourcen
+  und Reachability-Metadaten liefert die Bibliothek mit.
 
 ## Korrektheit, Build und Tests
 
