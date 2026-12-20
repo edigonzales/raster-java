@@ -4873,3 +4873,129 @@ demselben Stand bestanden. Ein Rechenweg deckt einfache, gewichtete
 und separierbare Summen ab. `zsh "$D/docs"` prüfte UTF-8, Links und
 Anker, Skill-Verweise, Frontmatter und Whitespace. Abnahme lokal
 auf macOS ARM64. Linux-CI ausstehend.
+
+## R9.8.1 – ZSTD und Export profilieren (20.12.2026)
+
+`git switch -c codex/r981-zstd-profile` ab `fcde356` mit sauberem
+Arbeitsbaum. Reine Messetappe. Das mit `zsh "$D/build" 981`
+erzeugte Produkt-JAR war laut `cmp` bytegleich mit R9.6. Umgebung,
+Runtime-Abhängigkeiten und Gradle-Befehle wie R9.4. Je 111 Tests,
+Javadoc, GDAL-Referenz mit Java 21 und beiden CLIs sowie externes
+`HeightRaster` als Java- und Native-Verbraucher bestanden. Für den
+externen COG verwendete der Aufrufer diesmal ZSTD-Stufe 1.
+
+### Datensätze und Messung
+
+`gdalpython data98.py` erzeugte sechs 1024²-Raster. `alti` ist der
+linke obere 1024²-Ausschnitt des R9.6-DEM. Weitere Fälle in
+Zeilenfolge ab x=y=0 mit Python 3.12 und `rng = random.Random(981)` für
+die beiden Zufallsfälle in der angegebenen Reihenfolge.
+
+- `zones` UInt16 mit (⌊x/31⌋ + 3⌊y/67⌋) modulo 71.
+- `noise` UInt8 mit `rng.randbytes(1024)` pro Zeile.
+- `ramp` Float64 mit `x*.25+3*y+math.sin((x+y)*.01)`.
+- `color` RGB UInt8. Pro Band b von 1 bis 3 in Zeilenfolge
+  `((x*b+y*(4-b))//7+rng.randrange(8))%256`.
+- `flat` Float32 mit konstant 5.
+
+`zsh "$D/prof981"` startete `zsh codec98 R981 Z1 Z2 Z3`.
+Zunächst Java-21-Export, dann GDAL-Vollvergleich von Bändern, Werten,
+Masken, NoData, Grid und CRS. `zsh "$D/checkboth"` prüfte dieselben
+Ausgaben der schnellen Stufen mit beiden CLIs byteweise. Anschliessend
+`/usr/bin/time -l java -Xmx64m` mit dem paketlokalen Messaufrufer
+`Codec` ausserhalb des Produkts. Je Prozess dieselbe Reihenfolge wie
+in der Tabelle. Pro Bild und Stufe 16 bereits gelesene Tiles à 256²
+in einen wiederverwendeten Ausgabepuffer kodiert. Inklusive
+Predictor 3 für Gleitkomma, sonst 2. Ohne Datei-I/O, TIFF-Layout und
+Encoderaufbau. Je drei Prozesse mit zehn Durchläufen, davon fünf
+zum Aufwärmen. Die Zellen zeigen Median in ms (Spanne), komprimierte
+Nutzbytes und MiB/s für die 15 warmen Durchläufe.
+
+| Quelle | Z1 | Z2 | Z3 (Aircompressor) |
+|---|---:|---:|---:|
+| alti | 4.49 (2.8–5.2) / 1988091 / 891 | 2.90 (2.8–3.2) / 1986478 / 1379 | 19.75 (18.6–20.9) / 1946283 / 202 |
+| zones | 0.80 (0.7–1.1) / 2270 / 2492 | 0.71 (0.7–0.7) / 2270 / 2806 | 4.21 (1.7–4.5) / 21137 / 475 |
+| noise | 1.07 (0.8–1.2) / 1048784 / 936 | 0.95 (0.9–1.2) / 1048784 / 1058 | 1.86 (1.7–3.4) / 1048800 / 538 |
+| ramp | 11.63 (10.4–27.1) / 6172652 / 688 | 10.68 (10.5–11.8) / 6172004 / 749 | 10.33 (9.0–10.8) / 201004 / 775 |
+| color | 2.80 (2.7–3.0) / 2992007 / 1071 | 23.24 (21.6–24.6) / 2281129 / 129 | 28.48 (27.7–31.0) / 1732666 / 105 |
+| flat | 0.78 (0.8–0.8) / 2208 / 5106 | 0.80 (0.8–0.9) / 2208 / 4979 | 1.27 (1.1–1.8) / 1088 / 3153 |
+
+RSS über den ganzen Codec-Prozess 121,4 MiB Median, 123,0 MiB Maximum.
+Die feste Reihenfolge und die Spanne der ersten Läufe erlauben keine
+allgemeine Rangfolge für kleine Zeitdifferenzen.
+
+### Export und CPU-Stichproben
+
+`python3 compare98.py trial981 R981 gd16` verwendete die 16 schweizerischen
+Originalkacheln aus R9.3 mit dem gleichen GDAL-VRT-Vollvergleich,
+Float32, Predictor 3, ZSTD-Stufe 1, Tiles 256² und acht Workern,
+JVM-Heap 32 MiB und GDAL-Cache 16 MiB. Kompletter Export einschliesslich
+Mosaikaufbau und Publikation. Wie R9.4 Vorlauf, drei Prozesse mit je
+sechs Aufrufen bei warmem Dateicache, erster Aufruf kalt, letzte drei
+warm, separate Diagnose der Allokationen, Vergleich jeder Datei.
+R9.6 ist binär identisch mit dem gemessenen Java-Produkt.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R981 | 8 | 777.4 (744–798) | 493.1 (463–516) | 129.8 | 192.6/200.8 | 165.7 | 113871030 |
+| gd16 | 8 | 583.1 (558–586) | 645.2 (617–667) | 99.2 | 135.5/136.4 | – | 109478390 |
+
+Separat `java -XX:StartFlightRecording=settings=profile,filename=…`
+mit `Codec bench 120 Z1 Z2` und `Run 8 8 inputs/swiss*.tif` sowie
+`java Events codec981.jfr mos981.jfr`. Erste Raster-Methode je
+`jdk.ExecutionSample`, keine Wandzeitanteile. Alle acht profilierten
+Mosaike waren bytegleich mit dem Vorlauf.
+
+- Codec mit Predictor, 530 Stichproben. 224 in `FastZstdEncoder.block`,
+  181 in den beiden Predictor-Methoden, 95 im Huffman-Stream und 18
+  beim Schreiben der Sequenzen. 108 der 224 lagen beim Weiterspringen nach einem Fehlschlag
+  der Hash-Suche, 56 an der Bestimmung der Trefferlänge.
+- Mosaik, 1409 Stichproben. 989 in `TiffLzwInputStream.read` auf der
+  Eingabeseite, 123 im Huffman-Stream, 116 in der Blocksuche, 13 in
+  der Vorauswahl und 9 beim Schreiben der Sequenzen. Hier begrenzt
+  vor allem das Dekodieren der Originale die Wirkung am Encoder.
+- R9.8.2 soll regelmässige Distanzen auf der Float64-Rampe und beim
+  Farbraster prüfen. R9.8.3 soll die Literalkosten bei wenigen
+  Treffern und die Wiederverwendung passender Tabellen messen.
+  Für die spätere Auswahl sind die hohen Kosten von Z2 bei RGB,
+  der Grössenvorteil von Z3 bei der Rampe und die unkomprimierbaren
+  Zufallsbytes besonders aufschlussreich. Die Messung gilt lokal
+  und entscheidet die Profilwahl zur Laufzeit nicht.
+
+### Ergänzter Gesamtvergleich
+
+Nach unabhängigem Review und Vereinfachungsreview auf `08c73418`
+den Generator oben bitgenau beschrieben und vollständige Exporte
+mit zwei weiteren Datensätzen ergänzt. `zsh "$D/ex981"` verwendete
+`python3 ex98.py x981 {R981,gd16}_{color,ramp}_2` mit zwei Workern,
+ZSTD-Stufe 2, Tiles 256², Predictor 2 bzw. 3, unkomprimierter
+Eingabedatei, JVM-Heap 32 MiB und GDAL-Cache 16 MiB. Öffnen,
+vollständige Ausgabe und Schliessen, sonst gleiches Verfahren wie
+beim Mosaik. Vorlauf mit GDAL-Vollvergleich einschliesslich
+Farbrollen. MP/s zählen Pixel unabhängig von der Bandanzahl.
+
+| Variante | Worker | kalt ms | warm ms | MP/s warm | RSS Median/Max MiB | allokiert MiB | Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R981_color_2 | 2 | 108.7 (108–109) | 13.1 (13–14) | 80.0 | 71.9/72.6 | 1.7 | 2281445 |
+| R981_ramp_2 | 2 | 74.6 (71–76) | 9.1 (8–16) | 115.8 | 73.2/73.2 | 3.9 | 6172304 |
+| gd16_color_2 | 2 | 3.2 (3–3) | 2.5 (2–3) | 416.8 | 64.0/64.4 | – | 1525189 |
+| gd16_ramp_2 | 2 | 6.7 (7–7) | 5.9 (6–6) | 178.1 | 74.0/74.1 | – | 226291 |
+
+Je 160 separate Exporte mit JFR-Profil und Vergleich der sechs
+abschliessenden Dateien pro Fall. `java Events color.jfr ramp.jfr`
+ergab bei RGB 152 von 228 Stichproben in der Blocksuche, 36 im
+Predictor und 26 im Sequenzschreiber. Bei Float64 entfielen 66 von
+138 auf den Predictor, 35 auf den Huffman-Stream und 29 auf die
+Blocksuche. Das bestätigt die unterschiedlichen Schwerpunkte
+und die grosse Grössenabweichung bei der Rampe.
+
+`zsh "$D/build" 981b`, `cmp` der JARs und `zsh "$D/checkboth"`
+wiederholten die Produktabnahme erfolgreich am identischen Produkt.
+
+### Abschluss
+
+Unabhängiger Review und anschliessender Vereinfachungsreview von
+`94daba5f` ohne offene Befunde. Temporäre Aufrufer für Profiling und Messung genügen.
+`zsh "$D/docs"` prüfte UTF-8, Links, Anker, Skill-Verweise,
+Frontmatter und Whitespace. Lokal auf macOS ARM64 abgenommen.
+Linux-CI ausstehend.
