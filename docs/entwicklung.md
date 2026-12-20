@@ -61,17 +61,17 @@ export ORG_GRADLE_PROJECT_sogeoSnapshotsUrl="$(mktemp -d)"
 ./gradlew clean check installDist
 ```
 
-Der ZSTD-Reader und die Standardstufe 3 des Writers verwenden `io.airlift:aircompressor:2.0.3`
-(Apache-2.0). Die Distribution enthält auch Lizenz und Notices.
-Aircompressor initialisiert seinen direkt aufgerufenen Pure-Java-ZSTD-Codec
-intern über `sun.misc.Unsafe`. Die versionsgebundene
-Ausnahme für diesen reflektiven Zugriff steht in [AGENTS.md](../AGENTS.md#architektur).
-Für kleine ZSTD-Blöcke verwendet der Reader `ZstdDecompressor` direkt.
-Komprimierte und dekodierte Daten müssen in die [Arbeitspuffer](bibliothek.md#ressourcen-und-parallele-zugriffe)
-von je maximal 256 KiB passen. Das ZSTD-Fenster muss die gesamte Ausgabe
-abdecken, weil die Array-API Rückverweise bis zum Anfang des Ausgabearrays
-zulässt. Sonst bleibt der Reader bei `ZstdInputStream`. Beide Wege prüfen
-genau einen Frame und die vom TIFF-Layout vorgegebene Ausgabelänge.
+Der Streaming-Decoder und die Standardstufe 3 des Writers verwenden
+`io.airlift:aircompressor:2.0.3` (Apache-2.0). Die Distribution enthält
+auch Lizenz und Notices. Für `sun.misc.Unsafe` in diesem Codec gilt
+die versionsgebundene [Ausnahme](../AGENTS.md#architektur).
+
+Der eigene Decoder liest ZSTD-Blöcke, wenn komprimierte und rohe Daten
+in die beiden [Arbeitspuffer](bibliothek.md#ressourcen-und-parallele-zugriffe)
+von je maximal 256 KiB passen und das Frame-Fenster die Ausgabe abdeckt.
+Sonst verwendet der Reader `ZstdInputStream`. Beide Wege prüfen genau
+einen Frame, die erwartete Ausgabelänge und eine vorhandene Prüfsumme.
+Huffman- und FSE-Tabellen sowie Rückverweise gelten nur im selben Frame.
 
 Die [schnellen Schreibstufen](bibliothek.md#zstd-stufen) verwenden
 JDK-Arrays und einen eigenen Encoder nach

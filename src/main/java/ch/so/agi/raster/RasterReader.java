@@ -2,7 +2,6 @@ package ch.so.agi.raster;
 
 import ch.so.agi.raster.RasterGrid.Window;
 import io.airlift.compress.MalformedInputException;
-import io.airlift.compress.zstd.ZstdDecompressor;
 import io.airlift.compress.zstd.ZstdInputStream;
 
 import java.io.EOFException;
@@ -626,6 +625,7 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
         private byte[] encoded;
         private RasterSamples samples;
         private TiffLzwInputStream lzw;
+        private ZstdDecoder zstd;
 
         private RasterSamples samples(SampleType type, int count) {
             if (samples == null || samples.type() != type || samples.size() < count) {
@@ -648,10 +648,8 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
             if (frame.readNBytes(encoded, 0, size) != size || frame.read() != -1) {
                 throw new IOException("Incorrect ZSTD frame length");
             }
-            // Keep Huffman and FSE state isolated, including after a failed decode.
-            if (new ZstdDecompressor().decompress(encoded, 0, size, target.array(), 0, expected) != expected) {
-                throw new IOException("Incorrect decoded size");
-            }
+            if (zstd == null) zstd = new ZstdDecoder();
+            zstd.decode(frame, encoded, size, target.array(), expected);
         }
     }
 
@@ -742,7 +740,10 @@ public final class RasterReader extends RasterSource implements AutoCloseable {
         @Override
         public void close() {
             if (inflater != null) inflater.end();
-            if (borrowed) idleZstd.compareAndSet(null, buffers);
+            if (borrowed) {
+                buffers.zstd = null;
+                idleZstd.compareAndSet(null, buffers);
+            }
         }
     }
 

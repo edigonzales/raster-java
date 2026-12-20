@@ -578,6 +578,26 @@ class RasterReaderTest {
     }
 
     @Test
+    void reusesHuffmanTreesWithinAFrameOnly() throws IOException {
+        var hex = HexFormat.of();
+        // libzstd literal-only block followed by the same stream without the tree.
+        String prefix = "28b52ffd0000";
+        String first = "5c000002c20180106756080a0100";
+        String repeat = "4d00000342016756080a0100";
+        var expected = hex.parseHex("0000000001000100000000000100000000010001000101000001010000010101");
+        var valid = hex.parseHex(prefix + first + repeat);
+        var invalid = hex.parseHex(prefix + repeat.replaceFirst("4d", "4c") + repeat);
+        var file = new ClassicTiffFixture(ByteOrder.LITTLE_ENDIAN, 32, 6)
+                .shorts(258, 8).remove(339).shorts(259, 50000)
+                .strips(2, valid, invalid, valid).write(dir.resolve("trees.tif"));
+        try (var reader = RasterReader.open(file)) {
+            assertArrayEquals(expected, reader.readBand(0, 0, 1, 32, 1).bytes());
+            assertThrows(IOException.class, () -> reader.readBands(0, 0, 32, 6));
+            assertArrayEquals(expected, reader.readBand(0, 0, 5, 32, 1).bytes());
+        }
+    }
+
+    @Test
     void boundsZstdOutputAndRejectsTruncatedFramesAndTrailingBytes() throws IOException {
         var hex = HexFormat.of();
         // One Zstandard frame with a final raw block of six bytes.

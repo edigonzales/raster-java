@@ -5652,3 +5652,44 @@ Unabhängiger Review und anschliessender Vereinfachungsreview des
 Baums `6483a169` ohne offene Befunde. Vier kurze Testvektoren genügen für das dauerhafte Archiv.
 `zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
 und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.
+
+## R9.9.2 – ZSTD-Array-Decoder (20.12.2026)
+
+`git switch -c codex/r992-zstd-decoder` ab `168920c` bei sauberem
+Arbeitsbaum. Eigene Implementierung nach [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878.html)
+mit den vorhandenen Sequenzalphabeten. Der Encoder invertiert die
+gemeinsamen FSE-Tabellen. Kein fremder Quelltext übernommen.
+Kleine Blöcke laufen über den neuen Decoder, wenn das Fenster die
+Ausgabe abdeckt. Grössere Blöcke und Stufe 3 beim Schreiben verwenden
+weiter Aircompressor. Keine API- oder CLI-Änderung.
+
+`./gradlew test installDist` und nach dem Test für die Isolation
+wiederverwendeter Huffman-Bäume `./gradlew test --tests '*RasterReaderTest*'`
+bestanden. `zsh "$D/cases992"` mit dem gebauten JAR und Java 21
+prüfte 600 libzstd-Frames im Dekodierkern, hier mit vollständigem
+Ausgabearray auch oberhalb der Produktgrenze des Direktpfads.
+30’000 reproduzierbare Ein-Bit-Änderungen, 18’978 kontrollierte
+Fehler, keine unerwarteten Exceptions. Gültige Änderungen oder
+geänderte Nutzdaten ohne Prüfsumme sind nicht immer erkennbar.
+`Frames | Verify -` bestätigte alle 3456 Varianten aus R9.8.3 mit
+eigenem Decoder und Aircompressor. `All` verglich mit vier Threads
+sämtliche Höhenwerte der fünf Mosaike (Java 1–3 und GDAL 1 und 3)
+gegen das in R9.9.1 geprüfte Mosaik der Stufe 1. 32 MiB Heap.
+`Codec check`, `gdalpython check98.py` und `cmp` für alle 18
+Referenzausgaben bestanden, bytegleich mit R9.8.5.
+
+`zsh "$D/build" 992` wie R9.9.1 inklusive Referenzen und externem
+Verbraucher bestanden, je 122 JVM- und Native-Tests. Gleiche
+Abhängigkeiten und Plattform. Der Direktpfad ist ein Zwischenstand.
+`Read985 expected-base-3x256.tif 7` mit 32 MiB Heap und separater
+JFR-Aufzeichnung zeigte 288 von 415 CPU-Stichproben in `Bits.peek`
+und 62 weitere in `symbols`. Der erste Einzelsymbol-Decoder ist
+deutlich langsamer als der Ausgangsstand. Für R9.9.3 werden mehrere
+Symbole je Wort dekodiert und die Lesegrenzen erneut gemessen.
+
+### Abschluss
+
+Unabhängiger Review und anschliessender Vereinfachungsreview des
+Baums `7f8c7526` ohne offene Befunde. Encoder und Decoder teilen Alphabet und Tabellenaufbau. Leistungsentscheid folgt in R9.9.3.
+`zsh "/tmp/r99-1f6b247/doc"` prüfte UTF-8, Links, Anker, Skill-Verweise, Frontmatter
+und Whitespace. Lokal auf macOS ARM64 abgenommen. Linux-CI ausstehend.

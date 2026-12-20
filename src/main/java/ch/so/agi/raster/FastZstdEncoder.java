@@ -14,20 +14,11 @@ final class FastZstdEncoder {
     private static final VarHandle LONG_LE =
             MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
 
-    // RFC 8878 sections 3.1.1.3.2.1.1 and 3.1.1.3.2.2.
-    private static final int[] LL_BITS = {
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
-    private static final int[] ML_BITS = {
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
-    private static final byte[] LL_CODE = codes(LL_BITS);
-    private static final byte[] ML_CODE = codes(ML_BITS);
-    private static final int[][] LL = transitions(6, 4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1,
-            2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1);
-    private static final int[][] ML = transitions(6, 1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1,
-            1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1);
-    private static final int[][] OF = transitions(5, 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1,
-            1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1);
+    private static final byte[] LL_CODE = codes(ZstdTables.LL_BITS);
+    private static final byte[] ML_CODE = codes(ZstdTables.ML_BITS);
+    private static final int[][] LL = invert(ZstdTables.LL, ZstdTables.LL_BITS.length);
+    private static final int[][] ML = invert(ZstdTables.ML, ZstdTables.ML_BITS.length);
+    private static final int[][] OF = invert(ZstdTables.OF, 29);
 
     private final char[] positions;
     private final int runStep;
@@ -250,7 +241,7 @@ final class FastZstdEncoder {
             ll = lt & 63;
             ml = mt & 63;
             of = ot & 63;
-            put(output, literal, LL_BITS[l], match, ML_BITS[m], offset, o);
+            put(output, literal, ZstdTables.LL_BITS[l], match, ZstdTables.ML_BITS[m], offset, o);
         }
         if (limit - cursor < Long.BYTES) return 0;
         put(output, ml, 6, of, runs ? 0 : 5, ll, 6);
@@ -307,38 +298,20 @@ final class FastZstdEncoder {
 
     // Invert the FSE decoding table (RFC 8878 section 4.1.1). Each entry
     // stores the number of low state bits to emit and the preceding state.
-    private static int[][] transitions(int log, int... frequencies) {
-        int size = 1 << log;
-        int[] symbols = new int[size];
-        int high = size;
-        for (int i = 0; i < frequencies.length; i++) {
-            if (frequencies[i] < 0) symbols[--high] = i;
-        }
-        int step = size / 2 + size / 8 + 3;
-        int pos = 0;
-        for (int i = 0; i < frequencies.length; i++) {
-            for (int j = 0; j < frequencies[i]; j++) {
-                symbols[pos] = i;
-                do {
-                    pos = (pos + step) & (size - 1);
-                } while (pos >= high);
-            }
-            frequencies[i] = Math.abs(frequencies[i]);
-        }
-        int[][] table = new int[frequencies.length][size];
-        for (int state = 0; state < size; state++) {
-            int symbol = symbols[state];
-            int n = frequencies[symbol]++;
-            int width = log - log2(n);
-            int base = (n << width) - size;
-            Arrays.fill(table[symbol], base, base + (1 << width), (width << 6) | state);
+    private static int[][] invert(int[] states, int alphabet) {
+        int[][] table = new int[alphabet][states.length];
+        for (int state = 0; state < states.length; state++) {
+            int entry = states[state];
+            int base = entry >>> 16;
+            int width = (entry >>> 8) & 255;
+            Arrays.fill(table[entry & 255], base, base + (1 << width), (width << 6) | state);
         }
         return table;
     }
 
     /** Fixed models for narrow, medium and wide distributions of byte differences. */
     private static final class Huffman {
-        private static final int[][] WEIGHTS = transitions(5, 1, 24, 2, 1, 1, 1, 1, 1);
+        private static final int[][] WEIGHTS = invert(ZstdTables.defaults(5, 1, 24, 2, 1, 1, 1, 1, 1), 8);
         private static final Huffman NARROW = new Huffman(3, 1, 2, 1, 1, 2, 3, 236, 3, 2, 2, 1, 2);
         private static final Huffman MEDIUM = new Huffman(4, 1, 4, 4, 5, 9, 210, 10, 5, 4, 4);
         private static final Huffman DELTA = new Huffman(4, 2, 3, 2, 2, 1, 236, 1, 2, 2, 3, 2);

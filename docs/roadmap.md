@@ -1,6 +1,6 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R9.9.1 ist auf der JVM und als Native Image unter
+**Stand** — R9.9.2 ist auf der JVM und als Native Image unter
 macOS ARM64 mit lokalem Maven-Snapshot abgenommen. Die
 Leistungsvergleiche mit GDAL für R9.9 laufen auf der JVM.
 R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
@@ -17,7 +17,8 @@ Die [README](../README.md) beschreibt die Nutzung. Für Architektur,
 Abhängigkeiten, Pflichtprüfungen und Abschluss gilt [AGENTS.md](../AGENTS.md).
 JAR und JVM-CLI benötigen Java 21, Build und Native Image verwenden JDK 25
 bzw. GraalVM 25. CRS Java liefert die öffentlichen GeoKeys und
-den Katalog. Aircompressor 2.0.3 liest ZSTD und schreibt die Standardstufe.
+den Katalog. Der eigene ZSTD-Decoder liest kleine Blöcke. Aircompressor
+2.0.3 übernimmt Streaming und die ZSTD-Schreibstufe 3.
 
 - GeoTIFF, BigTIFF und COG mit Strips oder Tiles, lokalen und HTTP(S)-Quellen,
   expliziten Overviews und speicherbegrenzten Windows. Numerische Bänder
