@@ -3514,3 +3514,162 @@ Vereinfachungsreview desselben Baums ohne Beanstandungen. Encoder und
 Decoder teilen Transformation und Huffman-Tabellenaufbau. Der Writer
 verwendet für die verlustfreien Zwischenstufen denselben Kachelpfad.
 R9 lokal auf macOS ARM64 abgenommen.
+
+## JPEG mit GDAL auf SWISSIMAGE vergleichen (20.12.2026)
+
+Messung auf `codex/jpeg-swissimage-gdal` ab `ec76374`, anfangs sauberer
+Index und Arbeitsbaum. Wie viel Zeit und Speicher kostet der Export
+derselben RGB-Werte bei vergleichbarer Grösse und Bildqualität?
+Die R9-Produkte blieben unverändert. Apple M5, zehn Kerne, 24 GiB RAM,
+macOS 27.0.1 ARM64, Temurin 21.0.10, GraalVM Native Image 25.0.4.1.1
+und GDAL 3.13.3 aus QGIS.
+
+### Eingabe und Messverfahren
+
+Vollständige [SWISSIMAGE-Kachel aus R9](#swissimage) mit
+`curl --retry 2 -fsSL "$url" -o swiss.tif` geladen. 63’480’193 Bytes,
+SHA-256 laut `shasum -a 256 swiss.tif`
+`b9fe018a8d5b581859cac8b206ca3382674e2ad4e5cd8eeaa9e179b39cdac2b8`.
+Laut `gdalinfo swiss.tif` bereits JPEG 95. Vorab einmal dekodiert,
+damit weder Eingangsdecoder noch Kopieren vorhandener JPEG-Blöcke den
+Vergleich bestimmen. 10’000 × 10’000 Pixel, UInt8 RGB, 10 cm, EPSG:2056,
+PixelIsArea, ohne NoData oder Alpha. Alle Befehle im temporären
+Messverzeichnis. `RASTER` bezeichnet das installierte JVM-Skript oder
+das Native Binary aus R9. Jeweils neuer Zielpfad bzw. vorher gelöscht.
+
+```sh
+export GDAL_NUM_THREADS=1 GDAL_PAM_ENABLED=NO
+gdal_translate -q -co COMPRESS=NONE -co TILED=YES -co BLOCKXSIZE=256 \
+  -co BLOCKYSIZE=256 -co INTERLEAVE=PIXEL swiss.tif rgb.tif
+"$RASTER" translate rgb.tif out.tif --compression jpeg --jpeg-quality 85 --tile 256,256
+gdal_translate -q -of GTiff rgb.tif out.tif -co COMPRESS=JPEG -co TILED=YES \
+  -co BLOCKXSIZE=256 -co BLOCKYSIZE=256 -co INTERLEAVE=PIXEL \
+  -co PHOTOMETRIC=YCBCR -co JPEG_QUALITY=85
+"$RASTER" translate rgb.tif out.tif --compression jpeg --jpeg-quality 85 \
+  --tile 256,256 --cog --overview nearest
+gdal_translate -q -of COG rgb.tif out.tif -co COMPRESS=JPEG -co BLOCKSIZE=256 \
+  -co OVERVIEW_COUNT=6 -co RESAMPLING=NEAREST -co QUALITY=85 -co OVERVIEW_QUALITY=85
+```
+
+Ein Writer-Worker, YCbCr 4:2:0, lokaler warmer Dateicache. Ein Vorlauf
+pro Fall, dann sieben frische Prozesse in rotierender Reihenfolge ohne
+parallele Tests oder Builds. `/usr/bin/python3 run.py prep` und
+`/usr/bin/python3 run.py timed` erfassten mit `monotonic_ns` um
+`/usr/bin/time -l` den gesamten Export vom Prozessstart bis zum Ende,
+inklusive Lesen, Kodieren, temporärer Dateien und fertiger Ausgabe.
+Kein isolierter Codec-Test. COG umfasst sechs Nearest-Stufen. Raster
+Java liest die Quelle dafür zweimal und speichert Zwischenstufen mit
+DEFLATE. Die letzten beiden Stufen messen bei Raster Java 313 und 157,
+bei GDAL 312 und 156 Pixel je Seite.
+
+`gdalpython check.py` prüfte die unkomprimierte Eingabe pixelgenau
+gegen die Quelle. Für die Exporte vor und nach der Zeitmessung Grid,
+CRS, Bandreihenfolge, Sample-Typ, NoData, Maskenflags, Blockgrösse
+und JPEG-Sampling im ersten Block jeder Stufe geprüft. COG-Validator
+mit `full_check=True` ohne Befund. Alle Overviews mit GDAL gelesen,
+Masken vollständig gültig. Bei Q85 waren die JVM- und Native-Dateien
+je Format bytegleich. Die dekodierten COG-Hauptbilder entsprachen
+jeweils dem normalen GeoTIFF desselben Encoders.
+
+### Export mit Qualität 85
+
+Median und Spannweite der Wandzeit, Durchsatz bezogen auf das Hauptbild,
+Median und Maximum der Prozessspitzen im residenten Speicher (RSS).
+Standardwerte für Heap und Cache, ausser bei «klein». Dort
+`JAVA_OPTS=-Xmx32m` bzw. Native-Option `-Xmx32m` und `GDAL_CACHEMAX=16`.
+Heap und GDAL-Blockcache begrenzen unterschiedliche Speicherbereiche.
+
+| Format und CLI | Median s | Min.–Max. s | MPixel/s | RSS MiB | Bytes |
+|---|---:|---:|---:|---:|---:|
+| TIFF GDAL | 0,773 | 0,764–0,783 | 129,4 | 346,7/346,8 | 27’457’948 |
+| TIFF JVM | 2,347 | 2,332–2,383 | 42,6 | 304,0/306,6 | 27’801’235 |
+| TIFF Native | 2,700 | 2,693–2,722 | 37,0 | 59,9/59,9 | 27’801’235 |
+| TIFF GDAL klein | 0,756 | 0,742–0,785 | 132,3 | 58,5/58,9 | 27’457’948 |
+| TIFF JVM klein | 2,341 | 2,325–2,354 | 42,7 | 92,6/99,4 | 27’801’235 |
+| TIFF Native klein | 2,701 | 2,685–2,714 | 37,0 | 17,3/17,3 | 27’801’235 |
+| TIFF GDAL Modus 3 | 0,433 | 0,427–0,445 | 231,0 | 346,5/346,6 | 27’860’310 |
+| COG GDAL | 1,646 | 1,608–1,679 | 60,7 | 472,0/472,5 | 39’622’878 |
+| COG JVM | 6,027 | 6,007–6,170 | 16,6 | 309,4/312,8 | 40’109’288 |
+| COG Native | 6,565 | 6,512–6,657 | 15,2 | 61,5/61,5 | 40’109’288 |
+
+Für GeoTIFF braucht die JVM das 3,04-Fache der GDAL-Zeit, Native
+das 3,49-Fache. Bei COG sind es 3,66 und 3,99. Der Speichervergleich
+hängt stark von den Einstellungen ab. Mit 16 MiB Blockcache sinkt
+GDAL beim GeoTIFF auf das RSS-Niveau von Native mit Standardheap.
+Mit 32 MiB Heap fällt Native nochmals deutlich darunter.
+
+GDAL verwendet bei diesem GeoTIFF standardmässig Tabellenmodus 1.
+Mit zusätzlichem `-co JPEGTABLESMODE=3` teilt es wie Raster Java
+auch die Huffman-Tabellen zwischen Tiles. Die GDAL-Pixel bleiben
+identisch. Die GDAL-Datei wächst um 402’362 Bytes, die Zeit sinkt
+von 0,773 auf 0,433 s. Raster Java ist gegenüber GDAL im Standardmodus
+1,25 % grösser, gegenüber Modus 3 um 0,21 % kleiner.
+
+### Wiederholter Export im selben Prozess
+
+Dasselbe normale GeoTIFF mit kleinem Speicherprofil je achtmal in
+einem Prozess geschrieben. Drei Vorläufe, fünf Messwerte. Pro Export
+Quelle neu öffnen, schreiben und schliessen. Externes Java-Programm
+mit `javac -cp "$LIB/*" Warm.java`, `LIB` ist das installierte
+lib-Verzeichnis. `/usr/bin/time -l java -Xmx32m -Xlog:gc+heap=debug:file=gc.log -cp ".:$LIB/*" Warm`
+verwendete `RasterReader.open` und `RasterWriter.write`.
+`GDAL_CACHEMAX=16 /usr/bin/time -l python3.12 warm.py` verwendete
+`gdal.Open` und `gdal.Translate` aus QGIS mit denselben Erstellungsoptionen.
+`cmp` bestätigte beide letzten Exporte gegen die jeweilige CLI-Datei.
+
+| API | Median s | Min.–Max. s | MPixel/s | Peak RSS gesamter Prozess MiB |
+|---|---:|---:|---:|---:|
+| GDAL inkl. Python | 0,723 | 0,716–0,737 | 138,3 | 85,3 |
+| Java 21 | 2,217 | 2,213–2,225 | 45,1 | 102,6 |
+
+Grösster im GC-Log beobachteter belegter Heap 27,1 MiB.
+Auch im warmen Prozess bleibt der Zeitfaktor bei rund drei.
+
+### Zusätzlicher Verlust gegenüber dem dekodierten Orthofoto
+
+Für Qualität 65 und 95 die beiden normalen TIFF-Befehle einmal
+mit entsprechendem Qualitätswert ausgeführt (Native und GDAL).
+`gdalpython quality.py` dekodierte alle Hauptbilder mit GDAL.
+Mittlerer absoluter Fehler (MAE), 99. Perzentil und Maximum über
+300 Millionen absolute RGB-Kanalfehler von 0 bis 255. PSNR aus
+dem gemeinsamen mittleren Quadratfehler mit Spitzenwert 255.
+SSIM hier als Mittel über 1’562’500 nicht überlappende 8 × 8-Blöcke
+der Helligkeit (0,299 R + 0,587 G + 0,114 B), Populationsvarianzen,
+C1 = 2,55² und C2 = 7,65². Höher ist besser bei PSNR und SSIM.
+
+| Qualität | Encoder | Bytes | MAE | P99 | Max. | PSNR dB | SSIM |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 65 | GDAL | 15’619’333 | 5,102 | 19 | 91 | 31,692 | 0,87155 |
+| 65 | Raster Java | 15’929’235 | 5,103 | 19 | 93 | 31,689 | 0,87135 |
+| 85 | GDAL | 27’457’948 | 3,778 | 13 | 62 | 34,370 | 0,92910 |
+| 85 | Raster Java | 27’801’235 | 3,776 | 13 | 68 | 34,373 | 0,92907 |
+| 95 | GDAL | 52’463’515 | 0,678 | 4 | 33 | 46,361 | 0,99966 |
+| 95 | Raster Java | 53’770’369 | 0,723 | 4 | 34 | 46,131 | 0,99947 |
+
+Bei Q85 liegt die mittlere absolute Differenz **zwischen** den beiden
+Exporten bei 0,508 Kanalstufen. 99 % der Kanalwerte weichen um höchstens
+drei Stufen voneinander ab, im Maximum um 26. Die Bildqualität ist
+nach diesen Massen nahezu gleich. Bei Q95 hat GDAL einen kleinen
+Vorsprung. Die hohen Werte bei Q95 gelten für die erneute Kompression
+einer bereits in dieser Qualität gelieferten Kachel.
+
+Beim ersten Abgleich fehlte GDALs abgeleitete Angabe `JPEG_QUALITY`
+in der Raster-Java-Ausgabe für Q65. Der direkte Vergleich beider
+Quantisierungstabellen zeigte für Q85 und Q95 identische Einträge.
+Bei Q65 weicht einer von 128 Werten ab (Helligkeit, Index 35 in
+Zeilenfolge ab null, 41 statt 39). Deshalb vergleicht die Tabelle
+nominal gleiche Stufen. Keine Produktkorrektur im Messauftrag.
+
+Für diese eine Kachel ist die Laufzeit der grösste Abstand zu
+GDAL. Vor einer Optimierung die Farbtransformation, DCT und
+Entropiekodierung getrennt profilieren. Die COG-Zusatzzeit umfasst
+auch den Pyramidenaufbau. Keine Aussage über andere Motive, Plattformen,
+parallele Exporte oder das Lesen komprimierter Quellen.
+
+Unabhängiger Review von `e6305823` ohne Befunde. CLI- und API-Reihen
+nachgerechnet und die Q85-Kanalfehler unabhängig mit GDAL bestätigt.
+Anschliessender Vereinfachungsreview desselben Stands ohne Befund.
+Messprogramme ausserhalb des Projekts, temporäre Raster entfernt.
+`python3 /tmp/r7-mosaic/docs.py`, `git diff --check` und
+`git diff --cached --check` bestanden. Reines Performance-Experiment
+mit den bestehenden R9-Binaries, kein Neubau oder Produktänderung.
