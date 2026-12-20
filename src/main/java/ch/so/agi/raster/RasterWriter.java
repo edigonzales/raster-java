@@ -17,6 +17,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -162,8 +163,10 @@ public final class RasterWriter {
 
     /**
      * Reads and encodes independent tiles concurrently, publishing them in row order.
-     * Each worker needs a tile, its input buffers and its own encoder. The caller
-     * keeps all readers open and stable until the write completes.
+     * Each worker reuses its input buffers and encoder. Parallel writes keep
+     * up to two output buffers per worker for uncompressed tiles, or one per
+     * worker plus one extra for compressed tiles. The caller keeps all readers
+     * open and stable until the write completes.
      * @param target output file in an existing directory
      * @param source reader or derived view supporting independent window reads
      * @param options output encoding and replacement policy
@@ -174,7 +177,7 @@ public final class RasterWriter {
     public static void write(Path target, RasterSource source, Options options, int workers) throws IOException {
         if (workers < 1) throw new IllegalArgumentException("Worker count must be positive");
         var inputs = source.readers().stream().map(RasterReader::localSource).filter(Objects::nonNull).toList();
-        write(target, source.metadata(), options, source::readBands, inputs,
+        write(target, source.metadata(), options, tiles(source), inputs,
                 Math.min(workers, Runtime.getRuntime().availableProcessors()), null);
     }
 
@@ -191,13 +194,26 @@ public final class RasterWriter {
      * @throws IOException for source, encoding or atomic publication failures
      */
     public static void write(Path target, RasterMetadata metadata, Options options, Tiles source) throws IOException {
-        write(target, metadata, options, source, List.of(), 1, null);
+        Objects.requireNonNull(source);
+        write(target, metadata, options, (x, y, w, h, work) -> source.read(x, y, w, h), List.of(), 1, null);
     }
 
-    static void write(Path target, RasterMetadata metadata, Options options, Tiles source,
+    // Internal tiles can use the worker's storage until the next read.
+    @FunctionalInterface
+    interface TileReader {
+        RasterSamples read(int x, int y, int width, int height, RasterReader.ReadBuffers work) throws IOException;
+    }
+
+    private static TileReader tiles(RasterSource source) {
+        if (source instanceof RasterReader reader) {
+            return (x, y, w, h, work) -> reader.readBands(x, y, w, h, null, work);
+        }
+        return (x, y, w, h, work) -> source.readBands(x, y, w, h);
+    }
+
+    static void write(Path target, RasterMetadata metadata, Options options, TileReader source,
             List<LocalTiffSource.Identity> inputs, int workers, Closeable resources) throws IOException {
         checkInterrupted();
-        Objects.requireNonNull(source);
         int tileBytes = validate(metadata, options);
         long codecBound = TiffBlockEncoder.maxLength(options, tileBytes);
         if (codecBound > Integer.MAX_VALUE - 8L) {
@@ -224,7 +240,8 @@ public final class RasterWriter {
 
         try (var temporary = new Temporary(Files.createTempFile(parent, ".raster-", ".tmp"))) {
             try (resources; var output = FileChannel.open(temporary.path, StandardOpenOption.WRITE);
-                    var encoders = new Encoders(workers, tileBytes, (int) codecBound)) {
+                    var encoders = new Encoders((int) Math.min(workers, shapes.getFirst().tiles()),
+                            tileBytes, (int) codecBound)) {
                 layout.writeFront(output);
                 long position = layout.dataStart;
                 if (shapes.size() > 1) {
@@ -328,29 +345,41 @@ public final class RasterWriter {
         }
     }
 
-    // One reusable encoder per in-flight tile. Only the writer thread updates the TIFF index.
+    private record Worker(TiffBlockEncoder encoder, RasterReader.ReadBuffers input) {}
+
+    // Workers are exclusive during encoding. Only the output stays in flight
+    // until the writer has published this tile in row order.
     private static final class Encoders implements AutoCloseable {
         final int workers, tileBytes, codecBound;
-        final List<TiffBlockEncoder> slots = new ArrayList<>();
+        final ArrayBlockingQueue<Worker> available;
+        final List<ByteBuffer> outputs = new ArrayList<>();
 
         Encoders(int workers, int tileBytes, int codecBound) {
             this.workers = workers;
+            available = new ArrayBlockingQueue<>(workers);
             this.tileBytes = tileBytes;
             this.codecBound = codecBound;
         }
 
         @Override public void close() {
-            slots.forEach(TiffBlockEncoder::close);
+            for (var worker : available) worker.encoder.close();
         }
     }
 
     private static long writeImage(FileChannel output, TiffLayout layout, TiffLayout.Directory directory,
-            long position, RasterMetadata metadata, Options options, Tiles source, Encoders encoders) throws IOException {
+            long position, RasterMetadata metadata, Options options, TileReader source, Encoders encoders) throws IOException {
         var shape = directory.shape();
         int count = (int) Math.min(encoders.workers, shape.tiles());
-        while (encoders.slots.size() < count) {
-            encoders.slots.add(new TiffBlockEncoder(metadata, options, encoders.tileBytes, encoders.codecBound));
+        var available = encoders.available;
+        while (available.size() < count) {
+            var encoder = new TiffBlockEncoder(metadata, options, encoders.tileBytes);
+            available.add(new Worker(encoder, new RasterReader.ReadBuffers()));
         }
+        // Compressed output can be much larger than a raw tile (e.g. JPEG).
+        int extra = options.compression == TiffCompression.NONE ? count : 1;
+        int limit = count == 1 ? 1 : (int) Math.min(shape.tiles(), (long) count + extra);
+        while (encoders.outputs.size() < limit) encoders.outputs.add(ByteBuffer.allocate(encoders.codecBound));
+
         var pending = new ArrayDeque<Future<ByteBuffer>>();
         try (var pool = count == 1 ? null : Executors.newFixedThreadPool(count)) {
             long next = 0;
@@ -358,13 +387,21 @@ public final class RasterWriter {
                 checkInterrupted();
                 ByteBuffer data;
                 if (pool == null) {
-                    data = encode(tile, shape, metadata, options, source, encoders.slots.getFirst());
+                    data = encode(tile, shape, metadata, options, source, available.element(), encoders.outputs.getFirst());
                 } else {
-                    // Drain in submission order before reusing the associated buffer.
-                    while (next < shape.tiles() && pending.size() < count) {
+                    // Reuse an output slot only after writeTile has consumed it.
+                    while (next < shape.tiles() && pending.size() < limit) {
                         long index = next++;
-                        var encoder = encoders.slots.get((int) (index % count));
-                        pending.add(pool.submit(() -> encode(index, shape, metadata, options, source, encoder)));
+                        var target = encoders.outputs.get((int) (index % limit));
+                        pending.add(pool.submit(() -> {
+                            // At most count tasks can run, including this one.
+                            var worker = available.remove();
+                            try {
+                                return encode(index, shape, metadata, options, source, worker, target);
+                            } finally {
+                                available.add(worker);
+                            }
+                        }));
                     }
                     data = pending.remove().get();
                 }
@@ -383,17 +420,18 @@ public final class RasterWriter {
     }
 
     private static ByteBuffer encode(long index, TiffLayout.Shape shape, RasterMetadata metadata, Options options,
-            Tiles source, TiffBlockEncoder encoder) throws IOException {
+            TileReader source, Worker worker, ByteBuffer output) throws IOException {
         int x = (int) (index % shape.across()) * options.tileWidth;
         int y = (int) (index / shape.across()) * options.tileHeight;
         int width = Math.min(options.tileWidth, shape.width() - x);
         int height = Math.min(options.tileHeight, shape.height() - y);
-        return encoder.encode(tile(source, metadata, x, y, width, height), width, height);
+        var samples = tile(source, metadata, x, y, width, height, worker.input);
+        return worker.encoder.encode(samples, width, height, output);
     }
 
-    private static RasterSamples tile(Tiles source, RasterMetadata metadata, int x, int y, int width, int height)
-            throws IOException {
-        var samples = source.read(x, y, width, height);
+    private static RasterSamples tile(TileReader source, RasterMetadata metadata, int x, int y, int width, int height,
+            RasterReader.ReadBuffers work) throws IOException {
+        var samples = source.read(x, y, width, height, work);
         if (samples == null || samples.type() != metadata.sampleType()
                 || samples.size() != width * height * metadata.bandCount()) {
             throw new IOException("Missing or mismatched tile at " + x + "," + y);
@@ -403,7 +441,7 @@ public final class RasterWriter {
 
     /** Temporary TIFF levels, following Hop CogOutput and OverviewPyramid. */
     private static long writeOverviews(FileChannel output, TiffLayout finalLayout, List<TiffLayout.Shape> shapes,
-            RasterMetadata metadata, Options options, Tiles source, Encoders encoders, Path parent)
+            RasterMetadata metadata, Options options, TileReader source, Encoders encoders, Path parent)
             throws IOException {
         // Build the pyramid losslessly. Encode each JPEG level only once, in final COG order.
         boolean jpeg = options.compression == TiffCompression.JPEG;
@@ -421,10 +459,10 @@ public final class RasterWriter {
                 try (var file = FileChannel.open(stored.path, StandardOpenOption.WRITE);
                         var preceding = level == 1 ? null : RasterReader.open(stores.files.get(level - 2).path)) {
                     layout.writeFront(file);
-                    Tiles previous = preceding == null ? source : preceding::readBands;
+                    TileReader previous = preceding == null ? source : tiles(preceding);
                     var previousShape = shapes.get(level - 1);
                     writeImage(file, layout, layout.directories.getFirst(), layout.dataStart, metadata, temporary,
-                            (x, y, w, h) -> overviewTile(previous, previousShape, metadata, options, x, y, w, h),
+                            (x, y, w, h, work) -> overviewTile(previous, previousShape, metadata, options, x, y, w, h, work),
                             jpeg ? lossless : encoders);
                 }
             }
@@ -437,7 +475,7 @@ public final class RasterWriter {
                 if (jpeg) {
                     try (var input = RasterReader.open(stored.path)) {
                         position = writeImage(output, finalLayout, directory, position, metadata, options,
-                                input::readBands, encoders);
+                                tiles(input), encoders);
                     }
                     continue;
                 }
@@ -466,8 +504,8 @@ public final class RasterWriter {
         }
     }
 
-    private static RasterSamples overviewTile(Tiles source, TiffLayout.Shape previous, RasterMetadata metadata,
-            Options options, int x, int y, int width, int height) throws IOException {
+    private static RasterSamples overviewTile(TileReader source, TiffLayout.Shape previous, RasterMetadata metadata,
+            Options options, int x, int y, int width, int height, RasterReader.ReadBuffers work) throws IOException {
         int bands = metadata.bandCount();
         var target = new RasterSamples(metadata.sampleType(), width * height * bands);
         double[] valid = options.overview == Overview.AVERAGE ? new double[4] : null;
@@ -480,7 +518,7 @@ public final class RasterWriter {
                 long originX = 2L * x + (long) dx * options.tileWidth;
                 if (originX >= previous.width()) break;
                 int columns = Math.min(options.tileWidth, previous.width() - (int) originX);
-                var samples = tile(source, metadata, (int) originX, (int) originY, columns, rows);
+                var samples = tile(source, metadata, (int) originX, (int) originY, columns, rows, work);
                 for (int row = 0; row < rows; row += 2) {
                     for (int col = 0; col < columns; col += 2) {
                         int from = (row * columns + col) * bands;

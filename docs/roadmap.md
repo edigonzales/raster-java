@@ -1,9 +1,9 @@
 # Raster Java – Produktumfang und Etappen
 
-**Stand** — R9.1 ist auf der JVM unter macOS ARM64 mit lokalem
+**Stand** — R9.2 ist auf der JVM unter macOS ARM64 mit lokalem
 Maven-Snapshot abgenommen. Die letzte Native-Abnahme gilt für R9.
-Java-API und CLI unterstützen Rasterformeln sowie den parallelen
-JPEG-Export von RGB-Orthofotos. R10 ist die nächste Etappe.
+Java-API und CLI verwenden beim parallelen Export und beim Mosaik
+Arbeitspuffer je Worker wieder. R10 ist die nächste Etappe.
 R6 verwendete swissALTI3D als Geländereferenz. Die [Nachweise](implementation-log.md)
 trennen die lokalen Prüfungen von der Linux-CI. Die [Snapshot-Publikation](entwicklung.md#snapshot-publikation)
 wurde vor R6 lokal und mit einem manuellen Upload nach SOGEO geprüft.
@@ -53,6 +53,7 @@ den Katalog. Aircompressor 2.0.3 liest ZSTD und schreibt die Standardstufe.
 | [R8](#r8--rasterrechner) | Pixelweise Formeln in Java und CLI. |
 | [R9](#r9--jpeg-und-ycbcr) | JPEG für RGB-Orthofotos lesen und schreiben. |
 | [R9.1](#r91--jpeg-export-auf-der-jvm) | JPEG-Export beschleunigen und mit GDAL vergleichen. |
+| [R9.2](#r92--paralleler-export-und-speicher) | Puffer je Worker wiederverwenden, fertige Tiles begrenzt vorhalten und JVM-Speicherprofile vergleichen. |
 | R10 | `terrainvis` (künftig `terrain`) integrieren und grosse parallele Arbeitslasten prüfen. |
 | R11 | Apache Hop Raster Type und Vector/Raster mit ihren gemeinsamen Schnittstellen prüfen und den Backend-Wechsel eingrenzen. |
 
@@ -87,6 +88,19 @@ Erweiterungen ohne Etappenzuteilung.
   mit R9 und GDAL vergleichen. Zeit, Spitzen-RSS, Speicher für die
   Zwischenstufen, Dateigrösse und Farbfehler messen. Serielle und
   parallele Ausgaben samt Overviews vergleichen. Nur JVM-Abnahme.
+
+## R9.2 – Paralleler Export und Speicher
+
+- Die [Versuche zu Parallelität und Speicher](implementation-log.md#parallelität-und-speicher-nach-r91-auf-der-jvm-20122026)
+  auf den gemeinsamen Writer von Java-API und CLI übertragen. Interne
+  Zielarrays und Arbeitspuffer je Worker wiederverwenden. Öffentlich
+  gelesene Windows behalten eigene Arrays, jeder ZSTD-Frame eigenen Zustand.
+- Fertige Tiles mit begrenztem Vorlauf in unveränderter Reihenfolge
+  schreiben. Ausgabepuffer vom Encoder trennen. Fehler, Randkacheln,
+  Mosaike und Overviews prüfen.
+- Speicherarmes JVM-Profil prüfen und dokumentieren. Lesen, Export und
+  Mosaik mit denselben 16 swissALTI3D-Kacheln gegen R9.1 und GDAL messen,
+  kalt und warm mit Spitzen-RSS. Ausschliesslich JVM.
 
 ## R7.5 – Float32 und ZSTD lesen
 

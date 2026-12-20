@@ -84,20 +84,20 @@ final class JpegEncoder {
     private final int[] block = new int[64], scratch = new int[64];
     private final int[] cb = new int[64], cr = new int[64];
     private final int[] dc = new int[3];
-    private final ByteBuffer output;
+    private ByteBuffer output;
     private long bits;
     private int pending;
 
-    JpegEncoder(RasterWriter.Options options, int bound) {
+    JpegEncoder(RasterWriter.Options options) {
         width = options.tileWidth();
         height = options.tileHeight();
         q = quantizers(options.jpegQuality());
-        output = ByteBuffer.allocate(bound);
     }
 
     private static final byte[] SCAN = hex("03 012200 021101 031101 ffda000c 03 0100 0211 0311 003f00");
 
-    ByteBuffer encode(byte[] rgb, int columns, int rows) {
+    ByteBuffer encode(byte[] rgb, int columns, int rows, ByteBuffer target) {
+        output = target;
         bits = 0;
         pending = 0;
         Arrays.fill(dc, 0);

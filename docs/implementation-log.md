@@ -4261,3 +4261,271 @@ Beim Abschluss die Auswertungsbefehle redaktionell präzisiert.
 UTF-8, lokale Links und Anker, Skill-Verweise und Frontmatter mit
 `python3 /tmp/r7-mosaic/docs.py` und beide Diff-Prüfungen bestanden.
 Temporäre Raster, Versuchscode und Binaries entfernt.
+
+## R9.2 – Paralleler Export und Speicher (20.12.2026)
+
+`git switch -c codex/r92-parallel` ab `240b2d2` mit sauberem Index und
+Arbeitsbaum. Umsetzung der [Vorschläge nach R9.1](#folgerungen-für-eine-mögliche-nächste-etappe)
+für Java-API und CLI. Ausschliesslich JVM gemäss Auftrag.
+
+### Umsetzung und Prüfung
+
+- Der Writer vergibt pro gleichzeitig bearbeitetem Tile exklusiv einen
+  Encoder und Lesepuffer. Direkte Reader und Mosaike verwenden intern das
+  Sample-Array für gleich grosse Fenster und die Puffer für Transfer,
+  LZW, DEFLATE und ZSTD wieder. Öffentliche Reads liefern eigene Arrays.
+  Kein geteiltes Wörterbuch zwischen ZSTD-Frames, keine ThreadLocals.
+- Encoder nach dem Kodieren freigeben, Ausgabepuffer erst nach geordnetem
+  Schreiben. Bei N parallelen Workern bis zu 2N ausstehende Tiles für
+  NONE, N + 1 für komprimierte Ausgaben. Das kostet beim Test mit acht
+  Workern bis zu 2 MiB zusätzliche rohe oder einen weiteren komprimierten
+  Ausgabepuffer. Kein zweiter Satz Encoder für den Vorlauf. Seriell
+  weiter ein Tile. Keine Änderung öffentlicher Signaturen oder Vorgaben.
+- R9.1 vor den Änderungen mit `./gradlew installDist` gesichert. Für R9.2
+  GraalVM 25 und lokaler Maven-Snapshot. `zsh "$D/build" "$D"` im
+  Repository mit `D=/tmp/r92.snUTUm5c`. `./gradlew dependencies --configuration runtimeClasspath`
+  bestätigte CRS Java 0.1.0-SNAPSHOT und Aircompressor 2.0.3.
+  `./gradlew test --tests '*RasterWriterTest' --tests '*RasterReaderTest' --tests '*MosaicTest' --tests '*JpegTest'`
+  mit 67 Tests bestanden. Die neue COG-Fixture brauchte zunächst noch
+  ein Grid und den Modell-GeoKey. Geprüft sind u.a. ein blockiertes
+  erstes Tile bei bereits freiem Encoder, Randwerte, Array-Eigentum
+  sowie bytegleiche serielle und parallele COGs.
+- `./gradlew clean check` mit 102 Tests ohne Auslassung und
+  `./gradlew installDist javadoc` bestanden. Bekannte Unsafe-Warnung
+  von Aircompressor. `gdalpython -u src/test/reference/verify.py --java21 "$JAVA21" --jar build/install/raster/lib/raster-java-*.jar --runtime-lib-dir build/install/raster/lib --cli build/install/raster/bin/raster`
+  bestand mit JAR und installierter JVM-CLI einschliesslich HTTP, COG,
+  JPEG, BigTIFF über 4 GiB, Mosaik und Rasterrechner.
+
+### Daten und Messung
+
+- Apple M5 (4 + 6 Kerne), 24 GiB, macOS 27.0.1 ARM64. Temurin 21.0.10,
+  GDAL 3.13.3 aus QGIS über Python 3.12. In `$D` mit
+  `xargs -P4 -n1 curl -fsSL --retry 2 -O </tmp/r74/urls` dieselben
+  16 [swissALTI3D-Kacheln](#swissalti3d--vergleich-mit-gdal-19122026)
+  geladen. `python3 inputs.py` bestätigte die STAC-Prüfsummen aller
+  254’686’007 Bytes. LZW, 2025, 2606–2609 und 1227–1230, 0,5 m.
+- Wie im [Vorversuch](#parallelität-und-speicher-nach-r91-auf-der-jvm-20122026)
+  mit R9.1 und GDAL die ZSTD-Quellen J1, J3 und G1 erzeugt. J1 und J3
+  aus der Java-CLI mit Stufe 1 und 3, G1 mit GDAL Stufe 1.
+  J1 nutzt den Stream, J3 und G1 den direkten Decoder. Ein Float32-Band,
+  8000 × 8000, Predictor 3, Tiles 256 × 256, keine Overviews.
+- `zsh prepare` mit `javac -cp "$LIB/*" Bench.java` gegen die
+  installierten JARs. Die JVM-CLI erzeugte mit acht Workern das Mosaik
+  (S+JIT2) und den unkomprimierten Export von J3 (S24) bytegleich zu
+  R9.1. `gdalpython verify.py j1.tif j3.tif g1.tif base.tif gd.tif mref.tif cli-export.tif cli-mos.tif`
+  bestätigte gegen die Originale alle Rohbits, Masken, Grid, EPSG:2056,
+  PixelIsArea, NoData −9999, Meter und Bandattribute.
+- `zsh series` mit `python3 measure.py` jeweils für `read`, `export`, `mos`
+  und separat `diag`. Externer Java-Aufrufer `Bench` bzw. `gdalpython gd.py`.
+  Warmer Dateicache, keine konkurrierenden Tests, Builds oder Benchmarks.
+  Je Zeitreihe ein geprüfter Vorlauf, dann in gemischter Reihenfolge
+  drei neue Prozesse zu je sechs Aufrufen. Kalt ist der erste Aufruf
+  ohne Prozessstart, warm sind die letzten drei. Öffnen, Worker-Start,
+  Verarbeitung und Schliessen mit `System.nanoTime` bzw. `perf_counter_ns`.
+  Median und Spannweite von drei kalten und neun warmen Zeiten, Durchsatz
+  warm. RSS aus `os.wait4` als Median/Maximum der drei Prozessspitzen
+  über je sechs Aufrufe, bei GDAL einschliesslich Python.
+- R9.1 und R9.2 mit `-Xmx32m`, H64 mit `-Xmx64m`. JIT2 begrenzt
+  Compiler-Threads mit `-XX:CICompilerCount=2`, S+JIT2 ergänzt
+  `-XX:+UseSerialGC`. S24 verwendet `-Xmx24m -XX:+UseSerialGC`.
+  GDAL 16 und 32 setzen `GDAL_CACHEMAX` in MiB. Java-Heap und
+  GDAL-Blockcache begrenzen verschiedene Teile des Prozessspeichers.
+
+### Öffentliche Leseaufrufe
+
+`python3 stats.py read`. Pro Worker ein Reader, zusammen 32 Tile-Zeilen
+und 1024 beschnittene Windows mit `readBands` bzw. `ReadRaster`.
+GDAL intern ein Thread. Vorläufe per Positionsschreiben und `cmp -s`
+gegen die Rohbits aus dem VRT geprüft. Im Zeitlauf die Summe der
+ersten Rohwerte aller Windows verglichen.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| J1 | 1 | R9.1 | 427,1 | 396,6–441,3 | 248,5 | 242,6–250,1 | 257,5 | 94,9/95,2 |
+| J1 | 1 | R9.2 | 409,1 | 401,2–435,6 | 244,0 | 242,9–255,5 | 262,3 | 95,2/95,3 |
+| J1 | 1 | GDAL 16 | 254,9 | 253,0–264,1 | 242,3 | 241,8–242,7 | 264,2 | 72,7/73,1 |
+| J1 | 4 | R9.1 | 311,5 | 290,4–314,0 | 95,7 | 91,4–100,4 | 668,9 | 108,0/108,1 |
+| J1 | 4 | R9.2 | 334,4 | 287,1–335,5 | 97,5 | 88,6–113,1 | 656,2 | 106,4/137,7 |
+| J1 | 4 | GDAL 16 | 78,9 | 74,6–79,1 | 77,4 | 72,0–81,0 | 826,9 | 79,8/81,3 |
+| J1 | 8 | R9.1 | 344,8 | 337,2–364,0 | 120,6 | 116,4–201,2 | 530,6 | 108,8/111,7 |
+| J1 | 8 | R9.2 | 358,1 | 324,6–373,4 | 121,9 | 116,8–134,8 | 524,8 | 107,4/107,7 |
+| J1 | 8 | GDAL 16 | 52,4 | 50,1–55,5 | 49,6 | 47,8–50,5 | 1289,9 | 85,0/85,8 |
+| J3 | 1 | R9.1 | 457,7 | 437,8–468,9 | 271,2 | 268,8–279,2 | 236,0 | 94,9/95,8 |
+| J3 | 1 | R9.2 | 465,4 | 442,4–469,5 | 276,3 | 269,3–284,8 | 231,6 | 95,5/95,6 |
+| J3 | 1 | GDAL 16 | 292,7 | 282,5–310,6 | 280,1 | 279,4–283,0 | 228,5 | 72,8/73,0 |
+| J3 | 4 | R9.1 | 334,6 | 318,3–347,6 | 93,1 | 89,0–102,8 | 687,4 | 99,5/99,6 |
+| J3 | 4 | R9.2 | 313,3 | 307,6–317,2 | 92,3 | 87,9–97,0 | 693,4 | 101,8/114,0 |
+| J3 | 4 | GDAL 16 | 89,0 | 85,7–89,6 | 87,2 | 83,6–92,9 | 734,1 | 78,6/78,7 |
+| J3 | 8 | R9.1 | 347,7 | 300,4–444,6 | 77,3 | 73,4–82,6 | 828,4 | 100,6/104,9 |
+| J3 | 8 | R9.2 | 334,0 | 332,1–349,3 | 76,6 | 72,2–83,2 | 836,0 | 102,1/102,6 |
+| J3 | 8 | GDAL 16 | 58,5 | 57,4–62,8 | 56,4 | 55,0–59,1 | 1133,8 | 86,0/86,6 |
+| G1 | 4 | R9.1 | 271,6 | 239,2–288,8 | 91,8 | 84,9–99,5 | 697,1 | 106,8/106,9 |
+| G1 | 4 | R9.2 | 237,6 | 234,5–244,2 | 88,7 | 81,0–97,6 | 721,9 | 98,0/104,0 |
+| G1 | 4 | GDAL 16 | 77,3 | 76,6–79,4 | 76,2 | 74,4–81,2 | 839,5 | 82,0/82,5 |
+
+Ohne Export bleiben die warmen Zeiten nahe bei R9.1. Beim Lesen von
+J1 benötigt die JVM mit acht Workern mehr Zeit als mit vier.
+Für J3 bringt die Verdoppelung einen Gewinn von rund 17 %.
+
+### Export nach unkomprimiertem GeoTIFF
+
+`python3 stats.py export`. Gleiche Quellen, 256 × 256 Tiles ohne
+Overviews. `RasterWriter.write` bzw. `gdal.Translate` mit
+`NUM_THREADS=N` beim Öffnen und Schreiben. Neuer Zielpfad je Aufruf,
+einschliesslich atomarer Veröffentlichung bei Java, ohne explizites
+`fsync`. Jedes Ergebnis nach Prozessende mit `cmp -s` byteweise mit
+der geprüften Referenz des jeweiligen Writers verglichen.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| J1 | 1 | R9.1 | 456,9 | 450,0–469,4 | 307,5 | 298,7–334,9 | 208,1 | 94,5/94,9 |
+| J1 | 1 | R9.2 | 445,2 | 443,6–463,0 | 304,7 | 295,9–314,5 | 210,0 | 94,8/94,8 |
+| J1 | 1 | GDAL 16 | 302,1 | 296,5–317,4 | 290,2 | 285,3–293,0 | 220,5 | 84,9/84,9 |
+| J1 | 4 | R9.1 | 368,0 | 322,2–382,8 | 143,2 | 134,4–154,1 | 446,8 | 116,1/128,0 |
+| J1 | 4 | R9.2 | 339,5 | 336,5–341,7 | 116,6 | 111,6–135,8 | 548,9 | 115,4/130,7 |
+| J1 | 4 | R9.2 S+JIT2 | 354,1 | 349,3–387,4 | 111,8 | 107,2–119,7 | 572,4 | 99,8/99,9 |
+| J1 | 4 | R9.2 S24 | 334,6 | 306,0–349,0 | 124,2 | 119,4–129,8 | 515,4 | 97,5/100,2 |
+| J1 | 4 | GDAL 16 | 139,2 | 136,0–164,1 | 132,8 | 129,6–152,5 | 481,8 | 87,3/96,8 |
+| J1 | 8 | R9.1 | 411,1 | 380,3–432,1 | 191,2 | 178,9–204,5 | 334,8 | 130,0/134,5 |
+| J1 | 8 | R9.2 | 366,5 | 333,9–385,7 | 128,2 | 122,7–134,6 | 499,2 | 110,9/117,4 |
+| J1 | 8 | R9.2 S+JIT2 | 393,1 | 330,7–452,1 | 112,9 | 109,1–119,7 | 566,7 | 101,8/103,4 |
+| J1 | 8 | R9.2 S24 | 450,9 | 435,4–479,6 | 202,7 | 194,8–219,6 | 315,7 | 100,7/102,3 |
+| J1 | 8 | GDAL 16 | 115,0 | 114,6–116,7 | 114,0 | 107,1–200,9 | 561,2 | 90,7/94,0 |
+| J3 | 1 | R9.1 | 522,8 | 520,9–532,6 | 324,4 | 314,5–340,3 | 197,3 | 92,2/100,4 |
+| J3 | 1 | R9.2 | 516,3 | 514,0–529,8 | 325,3 | 319,0–329,7 | 196,7 | 95,8/96,2 |
+| J3 | 1 | GDAL 16 | 334,1 | 334,0–356,0 | 325,0 | 321,9–341,1 | 196,9 | 84,8/84,9 |
+| J3 | 4 | R9.1 | 377,6 | 373,3–390,3 | 142,7 | 134,5–155,0 | 448,6 | 102,9/103,0 |
+| J3 | 4 | R9.2 | 341,6 | 324,5–379,2 | 114,0 | 109,8–129,5 | 561,3 | 109,9/113,9 |
+| J3 | 4 | R9.2 S+JIT2 | 399,0 | 378,7–445,8 | 109,6 | 105,5–122,2 | 583,9 | 99,3/100,2 |
+| J3 | 4 | R9.2 S24 | 314,5 | 309,4–318,9 | 109,3 | 107,4–113,3 | 585,7 | 90,0/100,0 |
+| J3 | 4 | GDAL 16 | 148,1 | 148,1–191,8 | 142,7 | 139,5–146,4 | 448,5 | 87,5/91,0 |
+| J3 | 8 | R9.1 | 404,2 | 395,0–410,5 | 179,0 | 159,3–186,1 | 357,5 | 106,2/139,0 |
+| J3 | 8 | R9.2 | 365,4 | 348,9–465,7 | 95,9 | 90,3–105,2 | 667,3 | 112,5/128,4 |
+| J3 | 8 | R9.2 S+JIT2 | 434,6 | 405,7–486,1 | 83,7 | 81,4–88,1 | 764,4 | 93,2/93,5 |
+| J3 | 8 | R9.2 S24 | 359,7 | 355,1–361,2 | 90,0 | 85,3–114,8 | 710,8 | 91,6/107,2 |
+| J3 | 8 | GDAL 16 | 128,1 | 125,7–145,7 | 114,0 | 113,1–128,4 | 561,4 | 93,9/93,9 |
+| G1 | 4 | R9.1 | 345,7 | 340,6–349,3 | 134,2 | 132,2–144,0 | 476,8 | 106,5/110,9 |
+| G1 | 4 | R9.2 | 305,0 | 287,4–307,4 | 110,4 | 105,2–116,7 | 579,9 | 111,4/111,7 |
+| G1 | 4 | GDAL 16 | 170,5 | 143,0–345,3 | 132,3 | 129,5–135,8 | 483,7 | 92,2/92,4 |
+
+Vier Worker sparen warm je nach Quelle 18–20 % Zeit gegenüber R9.1.
+Mit acht Workern sinkt die Zeit bei J3 um 46 % auf 95,9 ms. GDAL
+braucht 114,0 ms. S+JIT2 erreicht 83,7 ms bei ähnlichem Spitzen-RSS
+wie GDAL. Der erste Aufruf dauert selbst ohne das Profil deutlich
+länger als bei GDAL. Die JVM mit 32 MiB Heap und Standard-GC liegt
+beim RSS nicht durchgehend unter R9.1. Bei J3 mit vier Workern steigt
+die maximale Spitze von 103,0 auf 113,9 MiB.
+
+Bei J1 sind vier Worker ohne weitere Optionen günstiger als acht.
+S24 läuft zwar mit beiden Quellen, kostet bei J1 mit acht Workern
+aber rund 58 % mehr Zeit als R9.2 mit 32 MiB Heap und Standard-GC.
+
+### Mosaik aus 16 LZW-Originalen
+
+`python3 stats.py mos`. Je Aufruf `RasterOperations.mosaic` bzw. wie
+[bei R7](#swissalti3d--vergleich-mit-gdal-19122026) ein VRT mit Einheit
+Meter anlegen, `gdal.Translate` ausführen und VRT löschen. Threadzahl
+bei GDAL für VRT und GTiff separat gesetzt. ZSTD Stufe 1, Predictor 3,
+256 × 256, keine Overviews. Die Encoderstrategien bei Stufe 1
+unterscheiden sich. Nach jedem Prozess alle Ausgaben byteweise
+gegen J1 (113’871’030 Bytes) bzw. die eigens geprüfte GDAL-Referenz
+(109’478’390 Bytes) verglichen.
+
+| Quelle | Worker | Variante | Kalt ms | Min.–Max. | Warm ms | Min.–Max. | MPixel/s | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| LZW | 4 | R9.1 | 710,2 | 705,1–751,7 | 449,5 | 439,4–480,1 | 142,4 | 171,9/184,3 |
+| LZW | 4 | R9.2 | 705,2 | 699,8–724,0 | 435,2 | 429,1–461,4 | 147,1 | 185,3/192,3 |
+| LZW | 4 | R9.2 S+JIT2 | 782,0 | 747,7–797,7 | 435,9 | 414,6–510,7 | 146,8 | 103,5/111,0 |
+| LZW | 4 | GDAL 16 | 626,9 | 614,2–642,0 | 606,7 | 601,6–616,0 | 105,5 | 123,9/125,5 |
+| LZW | 4 | GDAL 32 | 396,0 | 380,2–396,9 | 382,2 | 371,8–397,0 | 167,5 | 139,7/144,4 |
+| LZW | 8 | R9.1 | 721,7 | 695,0–726,8 | 385,5 | 368,6–470,3 | 166,0 | 179,8/184,7 |
+| LZW | 8 | R9.2 | 699,4 | 696,2–781,8 | 367,5 | 350,6–380,0 | 174,2 | 176,2/188,2 |
+| LZW | 8 | R9.2 S+JIT2 | 865,9 | 803,7–871,4 | 355,3 | 346,2–392,3 | 180,2 | 105,4/106,1 |
+| LZW | 8 | R9.1 S+JIT2 | 876,7 | 854,9–892,7 | 387,7 | 369,4–414,4 | 165,1 | 104,1/105,9 |
+| LZW | 8 | R9.2 JIT2 | 888,5 | 799,1–923,3 | 362,9 | 349,0–377,1 | 176,3 | 108,3/111,5 |
+| LZW | 8 | R9.2 H64 | 701,0 | 664,9–703,3 | 361,3 | 337,6–391,8 | 177,2 | 215,3/224,5 |
+| LZW | 8 | GDAL 16 | 592,8 | 574,7–593,6 | 564,8 | 550,7–610,2 | 113,3 | 142,2/143,8 |
+| LZW | 8 | GDAL 32 | 352,2 | 348,7–352,4 | 318,1 | 308,0–326,0 | 201,2 | 164,1/165,0 |
+
+Beim Mosaik ist der Zeitgewinn kleiner als beim Export. Mit acht
+Workern sinkt der warme Median gegenüber R9.1 um knapp 5 %, mit
+S+JIT2 auf beiden Ständen um gut 8 %. Die Zeitspannen überlappen
+sich. Der maximale RSS steigt mit den normalen JVM-Optionen leicht.
+S+JIT2 senkt ihn bei R9.2 von 188,2 auf 106,1 MiB, kostet aber beim
+ersten Aufruf rund 167 ms. Schon JIT2 allein erreicht 111,5 MiB.
+64 MiB Heap bringen hier wenig zusätzliche Geschwindigkeit.
+
+GDAL mit 32 MiB Cache ist bei acht Workern kalt und warm am schnellsten.
+R9.2 mit S+JIT2 braucht warm 12 % mehr Zeit bei 36 % weniger maximalem
+RSS. Mit 16 MiB Cache benötigt GDAL warm 564,8 ms und damit deutlich
+länger als beide Java-Stände. Für wiederholte Aufrufe bei begrenztem
+Prozessspeicher ist S+JIT2 eine Option. Für einzelne CLI-Aufrufe
+spricht die längere Kaltzeit gegen eine generelle Umstellung.
+
+### Allokationen und Garbage Collection
+
+`python3 stats.py diag`. Separat je ein Prozess mit sechs Aufrufen.
+`-Dalloc=true -Xlog:gc:file=gc.log`, Differenz von
+`ThreadMXBean.getTotalThreadAllocatedBytes()` über alle Threads,
+Median der letzten drei Aufrufe in MiB je Raster. Anzahl GC-Pausen, Full GC,
+Pausensumme und höchster protokollierter Heap vor einer GC über
+den ganzen Prozess. J1 und J3 stehen für Export, LZW für Mosaik.
+
+| Aufgabe | Worker | Variante | MiB warm | GC | Full GC | Pausen ms | Heap vor GC MiB |
+|---|---:|---|---:|---:|---:|---:|---:|
+| J1 | 4 | R9.1 | 808,0 | 613 | 1 | 155,0 | 31 |
+| J1 | 4 | R9.2 | 479,5 | 240 | 2 | 75,7 | 31 |
+| J1 | 8 | R9.1 | 853,4 | 1194 | 163 | 539,9 | 31 |
+| J1 | 8 | R9.2 | 481,6 | 758 | 59 | 283,2 | 31 |
+| J3 | 4 | R9.1 | 609,4 | 622 | 2 | 158,5 | 31 |
+| J3 | 4 | R9.2 | 157,5 | 92 | 0 | 28,4 | 28 |
+| J3 | 8 | R9.1 | 680,8 | 1055 | 126 | 450,9 | 31 |
+| J3 | 8 | R9.2 | 162,5 | 172 | 5 | 57,3 | 31 |
+| LZW | 4 | R9.1 | 441,8 | 183 | 0 | 60,1 | 28 |
+| LZW | 4 | R9.2 | 136,6 | 82 | 0 | 29,7 | 28 |
+| LZW | 4 | R9.2 S+JIT2 | 137,6 | 104 | 2 | 33,4 | 28 |
+| LZW | 8 | R9.1 | 464,7 | 340 | 5 | 117,9 | 31 |
+| LZW | 8 | R9.2 | 162,1 | 146 | 3 | 57,8 | 31 |
+| LZW | 8 | R9.2 S+JIT2 | 162,3 | 126 | 5 | 54,8 | 30 |
+
+Bei acht Workern fallen pro warmem Mosaik rund 65 % weniger neu
+allokierte Bytes an. Beim J3-Export sind es 76 %, bei J1 44 %.
+Auch die Summe der GC-Pausen fällt jeweils kleiner aus.
+Speicher für lebende Daten, JVM und Compiler fällt weiterhin an.
+Der Vorlauf kostet zusätzliche Ausgabepuffer. Die Messwerte belegen
+keine allgemeine Senkung des RSS allein durch weniger Allokationen.
+
+`zsh report` je Messreihe formatierte die Zahlen mit Dezimalkomma.
+Insgesamt 399 Lesevorgänge und 882 Schreibvorgänge einschliesslich
+Vorläufen und Diagnosen. `zsh supp` prüfte das gemessene JAR per
+`cmp` und die installierte JVM-CLI mit 32 MiB Heap. Vier benachbarte
+Kacheln der Reihe 1227 mit GDAL als ZSTD, DEFLATE, NONE und LZW
+gespeichert. Serielle und parallele ZSTD-COGs mit einem und vier
+Workern bytegleich. Alle Rohbits und Masken im Hauptbild und auf
+fünf Nearest-Stufen sowie Georeferenz und Bandangaben gegen GDAL
+und die erwartete Auswahl links oben geprüft. Bei absichtlich
+beschädigtem ZSTD-Block 4 scheiterte `translate --threads 4 --replace`
+mit eindeutiger Meldung, unverändertem Ziel und ohne temporäre Reste.
+
+### Abschluss
+
+Unabhängiger Review am Baum `a63e16f8` ohne relevante Befunde.
+Im separaten Indexexport alle 67 gezielten Tests bestanden und das
+JAR bytegleich neu gebaut. Alle 77 Tabellenzeilen nachgerechnet,
+STAC-Prüfsummen und das README-Mosaik gegen die Originale geprüft.
+Weitere acht COGs aus zweibandigen UInt32-Quellen mit wechselnder
+Byte-Reihenfolge und Bandanordnung gegen GDAL geprüft. Bei beschädigtem
+LZW-Block blieb das Ziel unverändert.
+
+Anschliessender Vereinfachungsreview am selben Baum ohne offene
+Befunde. `RasterOperations.mosaic` und `RasterWriter.write` genügen
+auch der CLI. Der interne `TileReader` reicht die Puffer an Reader,
+Mosaik und Overview-Berechnung weiter, ohne sie im öffentlichen
+Callback vorauszusetzen. Keine neue API, Dependency oder Migration.
+Temporäre Raster, Versuchscode und Binaries entfernt.
+
+`python3 /tmp/r7-mosaic/docs.py` für UTF-8, Links, Anker, Skill-Verweise
+und Frontmatter sowie `git diff --check` und `git diff --cached --check`
+bestanden. JVM-Abnahme auf macOS ARM64 mit lokalem Snapshot.
+Kein Native-Build oder Native-Vergleich gemäss Auftrag. Linux, AOT
+und ein kalter Dateicache wurden nicht untersucht.

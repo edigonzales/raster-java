@@ -396,7 +396,7 @@ public final class RasterOperations {
 
     // Workers borrow one reader at a time. Keep only returned readers and
     // recycle the oldest one on a miss. The writer joins workers before close.
-    private static final class Mosaic implements RasterWriter.Tiles, Closeable {
+    private static final class Mosaic implements RasterWriter.TileReader, Closeable {
         private final List<LocalTiffSource.Identity> files;
         private final List<Window> windows;
         private final RasterMetadata output;
@@ -453,7 +453,8 @@ public final class RasterOperations {
             return index;
         }
 
-        @Override public RasterSamples read(int x, int y, int width, int height) throws IOException {
+        @Override public RasterSamples read(int x, int y, int width, int height, RasterReader.ReadBuffers work)
+                throws IOException {
             var tile = new Window(x, y, width, height);
             RasterSamples result = null;
             BitSet filled = null;
@@ -472,7 +473,7 @@ public final class RasterOperations {
                     }
                     var data = reader.metadata();
                     var pixels = reader.readBands(left - area.column(), top - area.row(),
-                            right - left, bottom - top, cache);
+                            right - left, bottom - top, cache, work);
                     if (result == null) {
                         if (right - left == width && bottom - top == height
                                 && nextSource(tile, i + 1) == windows.size()) {

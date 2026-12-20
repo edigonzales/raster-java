@@ -19,25 +19,24 @@ final class TiffBlockEncoder implements AutoCloseable {
     private final int sampleBytes;
     private final int bands;
     private final int rowBytes;
-    private final ByteBuffer raw;
+    private final ByteBuffer scratch;
     private final byte[] shuffled;
-    private final byte[] compressed;
     private final Deflater deflater;
     private final ZstdCompressor zstd;
     private final FastZstdEncoder fastZstd;
     private final Lzw lzw;
     private final JpegEncoder jpeg;
 
-    TiffBlockEncoder(RasterMetadata metadata, RasterWriter.Options options, int tileBytes, int codecBound) {
+    TiffBlockEncoder(RasterMetadata metadata, RasterWriter.Options options, int tileBytes) {
         compression = options.compression();
         predictor = options.predictor();
         sampleBytes = metadata.sampleType().bytes();
         bands = metadata.bandCount();
         rowBytes = options.tileWidth() * bands * sampleBytes;
-        jpeg = compression == TiffCompression.JPEG ? new JpegEncoder(options, codecBound) : null;
-        raw = jpeg == null ? ByteBuffer.allocate(tileBytes).order(ByteOrder.LITTLE_ENDIAN) : null;
+        jpeg = compression == TiffCompression.JPEG ? new JpegEncoder(options) : null;
+        scratch = jpeg == null && compression != TiffCompression.NONE
+                ? ByteBuffer.allocate(tileBytes).order(ByteOrder.LITTLE_ENDIAN) : null;
         shuffled = predictor == 3 ? new byte[rowBytes] : null;
-        compressed = jpeg != null || compression == TiffCompression.NONE ? null : new byte[codecBound];
         deflater = compression == TiffCompression.DEFLATE ? new Deflater() : null;
         zstd = options.zstdLevel() == 3 ? new ZstdCompressor() : null;
         fastZstd = compression == TiffCompression.ZSTD && zstd == null
@@ -61,8 +60,9 @@ final class TiffBlockEncoder implements AutoCloseable {
         };
     }
 
-    ByteBuffer encode(RasterSamples samples, int width, int height) throws IOException {
-        if (jpeg != null) return jpeg.encode(samples.bytes(), width, height);
+    ByteBuffer encode(RasterSamples samples, int width, int height, ByteBuffer output) throws IOException {
+        if (jpeg != null) return jpeg.encode(samples.bytes(), width, height, output);
+        ByteBuffer raw = scratch == null ? output.order(ByteOrder.LITTLE_ENDIAN) : scratch;
         byte[] bytes = raw.array();
         int rowSamples = width * bands;
         int lineBytes = rowSamples * sampleBytes;
@@ -76,18 +76,19 @@ final class TiffBlockEncoder implements AutoCloseable {
                 samples.copyTo(raw, row * rowSamples, rowSamples);
                 if (lineBytes != rowBytes) Arrays.fill(bytes, at + lineBytes, at + rowBytes, (byte) 0);
             }
-            if (predictor != 1) predict(height);
+            if (predictor != 1) predict(raw, height);
         }
         if (height != bytes.length / rowBytes) Arrays.fill(bytes, height * rowBytes, bytes.length, (byte) 0);
+        byte[] compressed = output.array();
         int size = switch (compression) {
             case NONE -> bytes.length;
             case JPEG -> throw new AssertionError();
-            case DEFLATE -> deflate(bytes);
+            case DEFLATE -> deflate(bytes, compressed);
             case LZW -> lzw.encode(bytes, compressed);
             case ZSTD -> fastZstd != null ? fastZstd.compress(raw, compressed)
                     : zstd.compress(bytes, 0, bytes.length, compressed, 0, compressed.length);
         };
-        return ByteBuffer.wrap(compressed == null ? bytes : compressed, 0, size);
+        return output.clear().limit(size);
     }
 
     private void predictFloat32(float[] values, int width, int height, byte[] bytes) {
@@ -108,7 +109,7 @@ final class TiffBlockEncoder implements AutoCloseable {
         }
     }
 
-    private void predict(int height) {
+    private void predict(ByteBuffer raw, int height) {
         int stride = bands * sampleBytes;
         for (int at = 0; at < height * rowBytes; at += rowBytes) {
             if (predictor == 3) {
@@ -139,7 +140,7 @@ final class TiffBlockEncoder implements AutoCloseable {
         }
     }
 
-    private int deflate(byte[] data) throws IOException {
+    private int deflate(byte[] data, byte[] compressed) throws IOException {
         deflater.reset();
         deflater.setInput(data);
         deflater.finish();

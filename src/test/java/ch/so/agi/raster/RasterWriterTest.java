@@ -18,7 +18,9 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -122,6 +124,70 @@ class RasterWriterTest {
             for (int i = 0; i < values.length; i++) {
                 assertEquals(bits[i % bits.length], Float.floatToRawIntBits(values[i]));
             }
+        }
+    }
+
+    @Test
+    void completedTilesWaitForEarlierOutputWithoutHoldingTheEncoder() throws IOException {
+        var file = dir.resolve("ordered.tif");
+        var data = RasterMetadata.numeric(147, 16, SampleType.UInt32, OptionalDouble.empty(),
+                List.of(NO_BAND_METADATA));
+        for (var codec : List.of(TiffCompression.NONE, TiffCompression.DEFLATE)) {
+            var options = new RasterWriter.Options(RasterWriter.Container.AUTO, false, codec, 1,
+                    16, 16, RasterWriter.Overview.NEAREST, true);
+            var third = new CountDownLatch(1);
+            RasterWriter.write(file, data, options, (x, y, w, h, work) -> {
+                if (x == 0) {
+                    try {
+                        assertTrue(third.await(10, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new InterruptedIOException();
+                    }
+                }
+                if (x == 32) third.countDown();
+                var samples = new RasterSamples(SampleType.UInt32, w * h);
+                Arrays.fill(samples.ints(), ~x);
+                return samples;
+            }, List.of(), 2, null);
+            try (var reader = RasterReader.open(file)) {
+                int[] pixels = reader.readBands(0, 0, 147, 16).ints();
+                for (int i = 0; i < pixels.length; i++) assertEquals(~(i % 147 / 16 * 16), pixels[i]);
+            }
+        }
+    }
+
+    @Test
+    void parallelExportsPreserveReaderResultsEdgesAndOverviews() throws IOException {
+        var file = dir.resolve("source.tif");
+        var data = metadata(131, 73, SampleType.Float32, OptionalDouble.empty(), projected(),
+                List.of(NO_BAND_METADATA));
+        var input = new RasterWriter.Options(RasterWriter.Container.AUTO, false, TiffCompression.ZSTD,
+                3, 32, 16, RasterWriter.Overview.NEAREST, false);
+        RasterWriter.write(file, data, input, (x, y, w, h) -> {
+            var samples = new RasterSamples(SampleType.Float32, w * h);
+            for (int i = 0; i < samples.size(); i++) samples.floats()[i] = (y + i / w) * 131 + x + i % w;
+            return samples;
+        });
+        try (var reader = RasterReader.open(file)) {
+            var first = reader.readBands(0, 0, 16, 16).floats();
+            var other = reader.readBands(16, 16, 16, 16).floats();
+            var serial = dir.resolve("serial.tif");
+            var parallel = dir.resolve("parallel.tif");
+            for (var codec : List.of(TiffCompression.NONE, TiffCompression.LZW, TiffCompression.ZSTD)) {
+                var options = new RasterWriter.Options(RasterWriter.Container.AUTO, true, codec,
+                        codec == TiffCompression.NONE ? 1 : 3, 16, 16, RasterWriter.Overview.NEAREST, true);
+                RasterWriter.write(serial, reader, options);
+                RasterWriter.write(parallel, reader, options, 4);
+                assertEquals(-1, Files.mismatch(serial, parallel));
+                try (var result = RasterReader.open(parallel)) {
+                    var pixels = result.readBands(0, 0, 131, 73).floats();
+                    for (int i = 0; i < pixels.length; i++) assertEquals((float) i, pixels[i]);
+                    assertEquals(72 * 131 + 130, result.readOverview(0, 65, 36, 1, 1).value(0));
+                }
+            }
+            assertEquals(0, first[0]);
+            assertEquals(16 * 131 + 16, other[0]);
         }
     }
 

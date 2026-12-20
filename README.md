@@ -249,6 +249,25 @@ Prozessoren. Du kannst auch mehr anfordern. Der Speicherbedarf hängt von
 Kachelgrösse, Bandzahl, parallelen Aufgaben und Anzahl der Dateien ab.
 Die [Java-API](docs/bibliothek.md#mosaik) beschreibt Grenzen und Farbwerte.
 
+### Optionales Speicherprofil für die JVM
+
+Für wiederholte Mosaike in derselben HotSpot-JVM kannst du Serial GC
+und zwei Compiler-Threads ausprobieren. Beim
+[swissALTI3D-Vergleich](docs/implementation-log.md#r92--paralleler-export-und-speicher-20122026)
+sank damit der Spitzenverbrauch des Prozesses. Der erste Aufruf dauerte
+länger. Übergib die Optionen beim Start deiner Java-Anwendung oder für
+einen einzelnen Lauf der JVM-CLI über `JAVA_OPTS`. Das Beispiel setzt
+passende lokale swissALTI3D-Kacheln voraus.
+
+```sh
+JAVA_OPTS="-Xmx32m -XX:CICompilerCount=2 -XX:+UseSerialGC" \
+  ./bin/raster mosaic gesamt.tif swiss*.tif --compression zstd --predictor 3 --zstd-level 1 --threads 8 --tile 256,256
+```
+
+Die 32 MiB begrenzen nur den Java-Heap. Grössere Tiles, mehr Bänder
+oder andere Codecs können mehr Heap oder weniger Worker erfordern.
+Die Standardoptionen bleiben unverändert.
+
 ### Mit Rasterwerten rechnen
 
 `calc` wertet pro Pixel eine Formel aus. Das erste Beispiel wandelt das

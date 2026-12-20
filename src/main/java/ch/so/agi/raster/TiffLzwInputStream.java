@@ -40,6 +40,11 @@ final class TiffLzwInputStream extends InputStream {
         return this;
     }
 
+    @Override
+    public void close() {
+        input = null; // A writer worker can outlive this input file.
+    }
+
     private void clearTable() {
         next = FIRST;
         width = 9;

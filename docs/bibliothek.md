@@ -114,7 +114,8 @@ Breite und Höhe sind positiv. Das Fenster muss vollständig im Raster liegen.
 `readBand` liest ein einzelnes Band mit Index ab 0. `readBands` liest alle
 Bänder in einem Aufruf und legt sie zeilenweise und innerhalb jedes Pixels
 in der ursprünglichen Bandreihenfolge ab. Die
-Rückgabe enthält ein primitives Array in der gespeicherten Breite. Bei den
+Rückgabe enthält ein eigenes primitives Array in der gespeicherten Breite.
+Weitere Leseaufrufe und Exporte verändern dieses Array nicht. Bei den
 unsigned Typen enthält es die originalen Bits und `value(index)` liefert
 den vorzeichenlosen Zahlenwert exakt als `double`. `readFloat` liest das
 erste Float32-Band direkt als `float[]`.
@@ -202,10 +203,22 @@ in beiden Durchläufen dieselben Werte liefern.
 Für einen Reader oder eine berechnete Sicht kann
 `RasterWriter.write(target, source, options, workers)` mehrere Tiles
 gleichzeitig lesen und kodieren. Die positive Anzahl ist auf die
-verfügbaren Prozessoren begrenzt. Pro Worker fallen Ein- und Ausgabepuffer
-sowie ein Encoder an. Alle Quellen bis zur Rückkehr offen und unverändert
-halten. Der Writer schreibt die Tiles in Zeilenfolge. Ohne Worker-Angabe
-und bei der Callback-Variante mit `RasterMetadata` bleibt der Export seriell.
+verfügbaren Prozessoren und die Zahl der Tiles begrenzt. Halte alle
+Quellen bis zur Rückkehr offen und unverändert. Ohne Worker-Angabe
+und beim Callback mit `RasterMetadata` bleibt der Export seriell.
+
+Beim direkten Export aus einem `RasterReader` und beim Mosaik verwendet
+jeder Worker interne Lese- und Sample-Puffer wieder. Sie gehören zum
+Schreibvorgang. Für kleinere Randfenster, zusammengesetzte Tiles und
+Overviews können weitere Arrays anfallen. Berechnete Sichten liefern
+weiterhin eigene Ergebnisse.
+
+Der Writer schreibt fertige Tiles in Zeilenfolge. Bei N parallelen
+Workern verwendet er pro Kodierung höchstens N Encoder und bis zu
+2N Ausgabepuffer für unkomprimierte oder N + 1 für komprimierte Tiles.
+Der Vorlauf bleibt auf die Anzahl der Tiles begrenzt. Seriell genügt
+ein Ausgabepuffer. Für verlustfreie Zwischenstufen von JPEG-COGs
+verwendet der Writer separate Puffer und Encoder.
 
 Standard sind gekacheltes TIFF, automatische Containerwahl, DEFLATE,
 Predictor 1 und 256×256 Pixel pro Tile. Der Writer speichert Little
@@ -463,7 +476,9 @@ Veröffentlichung. Gleichzeitig sind höchstens so viele Originaldateien
 offen wie Worker. Jeder Worker liest die überlappenden Quellfenster
 nacheinander und komprimiert eine Ausgabekachel. Die Schreibreihenfolge
 ist fest. Deckt genau eine Quelle die Kachel vollständig ab, verwendet
-die Methode das gelesene Fenster direkt.
+die Methode das gelesene Fenster direkt. Für die
+[Ausgabepuffer](#tiff-bigtiff-und-cog-schreiben) gelten dieselben
+Grenzen wie beim Export eines einzelnen Rasters.
 
 Die Liste der Eingaben und ihre Lage bleiben im Speicher. Für seitlich
 benachbarte Kacheln teilen sich alle Worker pro Mosaik bis zu 17 Puffer
